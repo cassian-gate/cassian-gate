@@ -2073,6 +2073,136 @@ def rp29_name_as_read():
          "rc=%d/%d err=%s" % (rc1, rc2, (err1 or err2).strip()[:200]))
 
 
+# --------------------------------------------------------------------------- #
+# Rev 5 §10.10 (the ruling of 2026-11-27 20:30 on HOLD-13): RP-32 (a string or #
+# key holding a lone surrogate, refused when its file is loaded; 46-S10-R13),  #
+# RP-33 (an endpoint name the file system cannot open reads as a missing file; #
+# REQ-46-38's text) and RP-34 (a rendered 'router bgp' number Python cannot    #
+# convert reads as 'router bgp x' does). The cases' JSON carries the escape    #
+# \ud800, as json.dump writes it.                                              #
+# --------------------------------------------------------------------------- #
+_LONE = "\ud800"
+_SURR = 'holds a lone surrogate ("\\ud800"), which is not valid Unicode text. '
+
+
+def _rp32_device(e):
+    """A device named with a lone surrogate, so named everywhere, with one
+    session to a peer on no link (rev 5 RP-32)."""
+    _add_device(e, _LONE, asn=65009, router_id="9.9.9.9")
+    e["bgp_sessions"].append(
+        {"local_device": _LONE, "peer_ip": "198.51.100.9", "remote_asn": 65010})
+
+
+def _rp32_key(path):
+    """export[path...] gains a key that is a lone surrogate."""
+    def mutate(e):
+        node = e
+        for k in path:
+            node = node[k]
+        node[_LONE] = 1
+    return mutate
+
+
+def _rendered_asn(device, tail):
+    """rendered/<device>.conf with its 'router bgp' line set to 'router bgp <tail>'."""
+    def edit(rdir):
+        path = os.path.join(rdir, device + ".conf")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        with open(path, "w", encoding="utf-8") as f:
+            for ln in lines:
+                if ln.strip().startswith("router bgp "):
+                    ln = "router bgp " + tail
+                f.write(ln + "\n")
+    return edit
+
+
+# (case, backend, mutation, rendered/ edit, rendered/ copied?, the message after
+# "Invalid NetBox import: <source>/" and before " and re-run.")
+RP32_33_CASES = [
+    ("RP-32a", "netbox", _set(["cables", 0, "a", "interface"], _LONE), None, True,
+     "netbox_export.json: the string at cables[0].a.interface " + _SURR + "Correct the export"),
+    ("RP-32b", "netbox", _rp32_device, None, True,
+     "netbox_export.json: the string at devices[2].name " + _SURR + "Correct the export"),
+    ("RP-32c", "netbox-dump", _add("devices", _nb_device(9, _LONE, status="planned")), None, False,
+     "dcim_devices.json: the string at [2].display " + _SURR + "Capture the bundle again"),
+    ("RP-32d", "netbox", _rp32_key(["devices", 0]), None, True,
+     "netbox_export.json: the key at devices[0] " + _SURR + "Correct the export"),
+    ("RP-32e", "netbox-dump", _at(("manifest", "schema", "file"), _LONE), None, False,
+     "manifest.json: the string at schema.file " + _SURR + "Capture the bundle again"),
+    ("RP-32g", "netbox", _rp32_key([]), None, True,
+     "netbox_export.json: the key at the top level " + _SURR + "Correct the export"),
+    ("RP-32h", "netbox-dump", _at(("cables",), _LONE), None, False,
+     "dcim_cables.json: the string at the top level " + _SURR + "Capture the bundle again"),
+    ("RP-33", "netbox-dump", _at(("manifest", "endpoints", "dcim/devices"), "a" * 256), None, False,
+     "a" * 256 + ": the manifest names this file for dcim/devices, and it is missing. "
+     "Capture the bundle again"),
+]
+
+
+def rp32_33_rejections():
+    """Rev 5 §10.10 (RP-32, RP-33): each case exits 2 with its whole message
+    in §6.6's template, leaves no output directory, and never prints
+    "importer defect"."""
+    for case, backend, mutate, edit, rendered, text in RP32_33_CASES:
+        r, scratch, src, out = _template_case(backend, mutate, edit, rendered)
+        try:
+            want = "Invalid NetBox import: %s/%s and re-run." % (src, text)
+            msg = r.stderr
+            _rec("PF-2 " + case + " rejected at exit 2 in the template, no output directory, "
+                 "no importer defect (rev 5 §10.10)",
+                 r.returncode == 2 and want in msg and not os.path.exists(out)
+                 and "importer defect" not in msg,
+                 "rc=%d out=%s msg=%s" % (r.returncode, os.path.exists(out),
+                                          (msg.strip() or r.stdout)[:300]))
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _rp32_deep(b):
+    """leaf1's local_context_data gains a key outside 'cassian' holding lists
+    nested 900 deep; the devices file is written raw."""
+    b["devices"][0]["local_context_data"]["deep"] = "__DEEP__"
+    b["devices"] = _json.dumps(b["devices"], indent=1).replace(
+        '"__DEEP__"', "[" * 900 + "]" * 900)
+
+
+def rp32_deep_document():
+    """RP-32 (rev 5 §10.10: "the walk itself ends at exit 0 or exit 2 on any
+    document the parser accepts"): bundleA with a free-form key nested 900
+    deep imports at exit 0 with the golden pair."""
+    r, scratch, src, out = _bundle_case(_rp32_deep)
+    try:
+        _rec("PF-1 RP-32f a free-form key nested 900 deep: the walk ends, exit 0, the pair is "
+             "golden/siteA (rev 5 §10.10)",
+             r.returncode == 0 and _golden_equal(out),
+             "rc=%d err=%s" % (r.returncode, r.stderr.strip()[-300:]))
+    finally:
+        shutil.rmtree(scratch, ignore_errors=True)
+
+
+def rp34_router_bgp_number():
+    """RP-34 (the ruling on HOLD-13): a rendered 'router bgp' number of 4,301
+    digits gives the outcome of the same input with 'router bgp x': exit 0
+    and the same pair."""
+    seen = []
+    for tail in ("9" * 4301, "x"):
+        r, scratch, src, out = _template_case("netbox", None, _rendered_asn("leaf1", tail), True)
+        try:
+            pair = []
+            for rel in ("topology.yaml", os.path.join("tests", "starter_invariants.yaml")):
+                p = os.path.join(out, rel)
+                pair.append(open(p, "rb").read() if os.path.isfile(p) else None)
+            seen.append((r.returncode, pair, r.stderr.strip()[-200:]))
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+    (rc1, pair1, err1), (rc2, pair2, err2) = seen
+    _rec("PF-1 RP-34 a rendered 'router bgp' number of 4,301 digits reads as 'router bgp x': "
+         "exit 0, the same pair (rev 5 §10.10)",
+         rc1 == 0 and rc2 == 0 and pair1 == pair2 and None not in pair1,
+         "rc=%d/%d err=%s" % (rc1, rc2, err1 or err2))
+
+
 def _pf11_seeded_triples(stdout):
     """(L, X, AS) of each active session in the seeded export's sessions file,
     read from the file itself, less those the import names as excluded: the
@@ -2217,6 +2347,9 @@ def main():
     rp18_no_docker()
     rp25_to_27_rejections()
     rp29_name_as_read()
+    rp32_33_rejections()
+    rp32_deep_document()
+    rp34_router_bgp_number()
     pf11_render_seeded()
     failed = [n for n, ok, _ in checks if not ok]
     for n, ok, detail in checks:

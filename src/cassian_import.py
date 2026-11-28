@@ -317,6 +317,43 @@ def _reject_rendered(conf, reason: str) -> None:
             "Correct or remove the rendered config")
 
 
+def _lone_surrogate(doc):
+    """RP-32 (the ruling on HOLD-13; rev 5 §10.10): the first object key or
+    string, in document order, that holds a lone surrogate (a code point from
+    U+D800 to U+DFFF left in it after the parse), as (what, path, text), or
+    None. The path starts at the document's root: '<key>', then '.<key>'
+    below it and '[<i>]' for a list position (46-S10-R13). The walk keeps
+    its own stack, so a document nested as deep as the parser accepts ends
+    with a result, not at Python's recursion limit."""
+    stack = [("string", doc, "")]
+    while stack:
+        what, node, path = stack.pop()
+        if isinstance(node, str):
+            if any(0xD800 <= ord(c) <= 0xDFFF for c in node):
+                return what, path, node
+        elif isinstance(node, dict):
+            entries = []
+            for k, v in node.items():
+                entries.append(("key", k, path))
+                entries.append(("string", v, f"{path}.{k}" if path else str(k)))
+            stack.extend(reversed(entries))
+        elif isinstance(node, list):
+            stack.extend(reversed([("string", v, f"{path}[{i}]") for i, v in enumerate(node)]))
+    return None
+
+
+def _reject_lone_surrogate(where: tuple, doc, action: str) -> None:
+    """RP-32: a loaded file that holds a lone surrogate anywhere is refused,
+    naming the file and the first place (46-S10-R13). A key of the root
+    object, or a file that is one string, is at 'the top level'."""
+    hit = _lone_surrogate(doc)
+    if hit:
+        what, path, text = hit
+        place = path if path else "the top level"
+        _reject(where, f"the {what} at {place} holds a lone surrogate ({json.dumps(text)}), "
+                "which is not valid Unicode text", action)
+
+
 def _list_or_omitted(export: dict, key: str, loc) -> list:
     """RP-10 (ruling 2): a contract list key is a list, or omitted; null reads
     as omitted; any other value, falsy included, is rejected (shipped text)."""
@@ -540,6 +577,7 @@ class NetBoxBackend(ImporterBackend):
             data = json.loads(export_path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
             _reject(where, f"not valid JSON ({exc})", "Correct the export")
+        _reject_lone_surrogate(where, data, "Correct the export")  # RP-32, at load
         if not isinstance(data, dict):
             _reject(
                 where,
@@ -585,7 +623,12 @@ class NetBoxBackend(ImporterBackend):
                 if line.startswith("router bgp "):
                     tail = line[len("router bgp "):].strip()
                     if tail.isdigit():
-                        asn = int(tail)
+                        # RP-34 (the ruling on HOLD-13): a number Python cannot
+                        # convert is read as `router bgp x` is, giving no asn.
+                        try:
+                            asn = int(tail)
+                        except ValueError:
+                            pass
                 elif line.startswith("bgp router-id "):
                     router_id = line[len("bgp router-id "):].strip() or None
             out[device] = {"asn": asn, "router_id": router_id}
@@ -1324,6 +1367,7 @@ class NetBoxDumpBackend(NetBoxBackend):
             manifest = json.loads(path.read_text(encoding="utf-8"))
         except Exception as exc:  # noqa: BLE001
             _reject((str(path), ""), f"not valid JSON ({exc})", "Capture the bundle again")
+        _reject_lone_surrogate((str(path), ""), manifest, "Capture the bundle again")  # RP-32
         if not isinstance(manifest, dict):
             _reject((str(path), ""), "the manifest must be a JSON object", "Capture the bundle again")
         where = (str(path), "manifest")
@@ -1387,13 +1431,20 @@ class NetBoxDumpBackend(NetBoxBackend):
             path = source_dir / manifest["endpoints"][endpoint]
             self.files[endpoint] = str(path)
             where = (str(path), "")
-            if not path.is_file():
+            try:
+                present = path.is_file()
+            except OSError:
+                # RP-33 (the ruling on HOLD-13; B-38): a name the file system
+                # cannot open reads as a missing file.
+                present = False
+            if not present:
                 _reject(where, f"the manifest names this file for {endpoint}, "
                         f"and it is missing", "Capture the bundle again")
             try:
                 items = json.loads(path.read_text(encoding="utf-8"))
             except Exception as exc:  # noqa: BLE001
                 _reject(where, f"not valid JSON ({exc})", "Capture the bundle again")
+            _reject_lone_surrogate(where, items, "Capture the bundle again")  # RP-32, at load
             if not isinstance(items, list) or not all(isinstance(o, dict) for o in items):
                 _reject(where, f"must be a JSON list of {endpoint} objects",
                         "Capture the bundle again")
