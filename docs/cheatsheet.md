@@ -71,7 +71,7 @@ cassian import <source> --out <dir> --backend netbox # --backend defaults to net
 cassian import <source> --out <dir> --backend netbox-dump   # NetBox dump bundle (manifest + endpoint files) -> topology + starter invariants
 ```
 
-Input is Cassian's **defined contract**, not a raw NetBox API dump (BGP/static-routes are plugin-only). See [Brownfield Importer](brownfield-importer.md).
+`--backend netbox` reads Cassian's **defined contract** (`netbox_export.json`), not a raw NetBox API dump; `--backend netbox-dump` reads a bundle captured from the NetBox REST API (a manifest and four endpoint files). See [Brownfield Importer](brownfield-importer.md).
 
 ### Execution (Validation)
 

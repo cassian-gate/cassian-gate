@@ -53,8 +53,10 @@ bundle/                          # --backend netbox-dump
 * `rendered/*.conf` (optional, either backend) — rendered **FRR** configs, one
   per device, named for the device. They **corroborate `asn` and `router_id`
   only**: a value they give is used where the source has none, and a value that
-  disagrees with the source is rejected. They supply nothing else. `frr` is the
-  only platform supported in this release; any other platform value is rejected.
+  disagrees with the source is rejected. They supply nothing else. Each must be
+  UTF-8 text, and a `bgp router-id` it gives must be an IPv4 address; otherwise
+  the import is rejected at exit 2, naming the file. `frr` is the only platform
+  supported in this release; any other platform value is rejected.
 
 There is no fallback between the two layouts. Selecting a backend on the other
 layout is rejected at exit 2, for example:
@@ -107,21 +109,30 @@ Field reference:
 | Object | Keys | Rules |
 |---|---|---|
 | top level | `site`, `devices`, `cables`, `bgp_sessions`, `static_routes` | `site.name` is required; `devices` must be a non-empty list |
-| a device | `name`, `platform`, `asn`, `router_id` | `platform` must be `frr`; `asn` an integer and `router_id` an IPv4 address, each optional unless the device has a BGP session; device names unique |
+| a device | `name`, `platform`, `asn`, `router_id` | `platform` must be `frr`; `asn` an integer and `router_id` an IPv4 address, each optional unless the device has a BGP session; device names unique, and none holds `:` (a link end is written `<node>:<interface>`) |
 | a cable | `a`, `b`, `a_ip`, `b_ip` | each end is `{device, interface}` on a declared device; the interface name is a Linux interface name (1 to 15 bytes; no `/`, `:` or whitespace; not `.` or `..`); `a_ip` and `b_ip` both or neither, two distinct addresses of one IPv4 subnet, each written address/length |
 | a BGP session | `local_device`, `peer_ip`, `remote_asn` | `local_device` a declared device; `peer_ip` an IPv4 address; `remote_asn` an integer, **required**; one session per local device and peer address |
 | a static route | `device`, `prefix` | `device` a declared device; `prefix` an IPv4 network with no host bits set; one per device and prefix |
 
 * **Every key is checked.** A key the table does not list is rejected at exit 2,
   naming the file, the object and the key. A value of the wrong type (for
-  example `"65001"` or `true` for an integer) is rejected, never coerced.
+  example `"65001"` or `true` for an integer, or a number for a site, device or
+  interface name, a device reference, `router_id`, `a_ip` or `b_ip`) is
+  rejected, never coerced.
 * **A device with a BGP session needs both `asn` and `router_id`**, from the
   export or from its rendered config; the generated configuration renders BGP
   only when both are present. A device with no session needs neither.
 * **Every entry present is checked.** Only `devices` must be non-empty; the
-  other lists may be empty or omitted. An entry that breaks a rule above is
-  rejected at exit 2 with a message naming the file, the entry and the fix; it is
-  never skipped.
+  other lists may be empty or omitted. A list key holds a JSON list or is
+  omitted: `null` is read as omitted, and any other value that is not a list
+  (`false`, `0`, `""` or `{}` included) is rejected at exit 2. An entry that
+  breaks a rule above is rejected at exit 2 with a message naming the file, the
+  entry and the fix; it is never skipped.
+* **`null` on a value.** `null` on `router_id`, `a_ip` or `b_ip` is read as the
+  key omitted; `null` on `asn`, `remote_asn`, `site` or a cable end is rejected
+  at exit 2.
+* **Surrounding spaces.** Device names and references, `router_id`, `peer_ip`
+  and `site.name` are trimmed, and `platform` is trimmed and lower-cased.
 
 ### How a session's peer is resolved
 
@@ -171,8 +182,9 @@ captured from the REST API of NetBox **4.6.8** with the **`netbox-bgp` plugin
 
 * The manifest's keys are exactly these six. An unknown key, a `format` other
   than 1, or a NetBox or plugin version outside the proven set is rejected at
-  exit 2. `schema.source` is `published` or `plugin serializer`; the reader
-  records the schema's identity and does not open `schema.json`.
+  exit 2. `schema` carries `file`, `sha256` and `source`, and `source` is
+  `published` or `plugin serializer`. The manifest names the schema; the reader
+  does not check `file` or `sha256`, and does not open `schema.json`.
 * Each endpoint file is a JSON list of that endpoint's objects, pages already
   merged by the capture. A named file that is missing or is not a list is
   rejected.
@@ -187,15 +199,16 @@ it is excluded and named, by the names its nested objects carry, never by a
 numeric ID. A session's remote address is read from the session itself and need
 not be in the bundle (an ISP peer, or another site's interface). IDs are used
 only to match a reference to a device: two objects with one ID, one interface ID
-with two names, and a device object without a `local_context_data` key are
-rejected at exit 2.
+with two names, a device object without a `local_context_data` key, and an IP
+address object without a `vrf` key (an address in the global table carries
+`vrf: null`) are rejected at exit 2.
 
 ### The field map
 
 | Contract field | Read from (NetBox 4.6.8, `netbox-bgp` 0.19.0) | Rule |
 |---|---|---|
 | `site.name` | the manifest's `site`; every device's `site.slug` equals it | another site → exit 2 |
-| device `name` | `dcim/devices[].name` | null or empty → exit 2; duplicate names → exit 2 |
+| device `name` | `dcim/devices[].name` | null, empty or not a string → exit 2; holding `:` → exit 2; duplicate names → exit 2 |
 | device platform | `platform.slug` through the table `frr` → `frr` | null or unmapped → exit 2 |
 | device `asn` | `local_as` of the device's kept sessions, all agreeing; or a rendered config | disagreement → exit 2; required on a device with a session |
 | device `router_id` | `local_context_data.cassian.router_id`, or a rendered config | not an IPv4 address → exit 2; required on a device with a session |
@@ -207,6 +220,11 @@ rejected at exit 2.
 A device whose only sessions are excluded by the filter needs no `asn` or
 `router_id`, and an excluded session's `local_as` takes no part in the `asn`
 check.
+
+The reader trims the manifest's `site`, a device's `site.slug`, a nested
+device's `name`, `remote_address.address` and `status.value`, and it trims and
+lower-cases `platform.slug`. It rejects `cassian.router_id: null`, as it rejects
+any value there that is not an IPv4 address written without padding.
 
 ### Static routes and router IDs: `local_context_data.cassian`
 
@@ -230,7 +248,8 @@ data**:
   exit 2: Cassian Gate checks only that a declared route is present, not its
   next hop. A prefix is an IPv4 network with no host bits set, once per device.
 * Other top-level keys of `local_context_data` belong to other tools; the reader
-  neither reads nor names them.
+  does not read them, and names one only where it holds a lone surrogate
+  ([Guarantees](#guarantees)).
 * A `local_context_data` of `null`, which NetBox writes for a device with no
   context data, reads as `cassian` absent. A value that is neither `null` nor a
   JSON object is rejected at exit 2.
@@ -244,7 +263,9 @@ the capture): the keys it **reads**, and the keys it **knows and does not read**
 A key in neither list is rejected at exit 2, naming the file, the object and the
 key. A key it does not read is never descended into, so a free-form field
 (`custom_fields`, `tags`, `comments`, `description`, and `local_context_data`
-outside `cassian`) is one entry and is not inspected.
+outside `cassian`) is one entry and is not key-checked; only the check for a
+lone surrogate, which covers every loaded file whole
+([Guarantees](#guarantees)), reaches inside it.
 
 * **Interface objects (ruling `46-S4-R1`).** NetBox's schema types a cable
   termination's `object`, and an IP address's `assigned_object`, as an untyped
@@ -449,6 +470,11 @@ an `excluded:` line; nothing is guessed at.
   one message in the form `Invalid NetBox import: <file>: <object>: <issue>.
   <corrective action> and re-run.`, naming the input file, the object and the
   fix. The importer never emits a partial or invalid pair.
+* **Valid text.** Each JSON file is checked whole as soon as it is parsed: a key
+  or string anywhere in it that holds a lone surrogate (a code point from U+D800
+  to U+DFFF on its own, written in JSON as an escape such as `\ud800`; it is
+  not valid Unicode text) is rejected at exit 2, naming the file and the first
+  such place.
 
 ## Status and roadmap
 
