@@ -299,6 +299,24 @@ def _reject_not_text(where: tuple, field: str, value) -> None:
     _reject(where, f"'{field}' must be a string (got {json.dumps(value)})", "Correct the export")
 
 
+def _is_ipv4_address(text: str) -> bool:
+    """RP-25 (the ruling on HOLD-6; rev 5 §10.8): the model's own test for a
+    router_id, ipaddress.IPv4Address, on the value as read."""
+    try:
+        ipaddress.IPv4Address(text)
+    except ValueError:
+        return False
+    return True
+
+
+def _reject_rendered(conf, reason: str) -> None:
+    """RP-27 (the ruling on HOLD-7; 46-S10-R12): a rendered config that cannot
+    be read as UTF-8 text, named by its path, with one of three fixed
+    reasons."""
+    _reject((str(conf), ""), f"cannot be read as UTF-8 text ({reason})",
+            "Correct or remove the rendered config")
+
+
 def _list_or_omitted(export: dict, key: str, loc) -> list:
     """RP-10 (ruling 2): a contract list key is a list, or omitted; null reads
     as omitted; any other value, falsy included, is rejected (shipped text)."""
@@ -552,7 +570,17 @@ class NetBoxBackend(ImporterBackend):
             device = conf.stem
             asn = None
             router_id = None
-            for raw in conf.read_text(encoding="utf-8").splitlines():
+            # RP-27 (the ruling on HOLD-7; 46-S10-R12): every .conf is read, and
+            # one that cannot be read as UTF-8 text is refused, naming the file.
+            try:
+                text = conf.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                _reject_rendered(conf, "its bytes are not UTF-8")
+            except IsADirectoryError:
+                _reject_rendered(conf, "it is a directory")
+            except OSError:
+                _reject_rendered(conf, "it cannot be opened")
+            for raw in text.splitlines():
                 line = raw.strip()
                 if line.startswith("router bgp "):
                     tail = line[len("router bgp "):].strip()
@@ -585,7 +613,9 @@ class NetBoxBackend(ImporterBackend):
         # below (the shipped text) instead of failing inside the key.
         for i, dev in sorted(
             enumerate(devices),
-            key=lambda p: str(p[1].get("name") or "") if isinstance(p[1], dict) else "",
+            # RP-29 (the ruling on HOLD-9): the nodes are ordered by the device
+            # name as read, that is, trimmed, as it is read below.
+            key=lambda p: _text(p[1].get("name")) if isinstance(p[1], dict) else "",
         ):
             if not isinstance(dev, dict):
                 _reject(
@@ -603,6 +633,17 @@ class NetBoxBackend(ImporterBackend):
                     loc.device(i),
                     "a device is missing 'name'",
                     "Every device requires a name. Correct the export",
+                )
+            if ":" in name:
+                # RP-26 (the ruling on HOLD-6; 46-S10-R11): a node name cannot
+                # hold ':', since a link end is written <node>:<interface>; the
+                # name is the one read (trimmed). _validate_emitted_pair is not
+                # touched.
+                _reject(
+                    loc.device(i),
+                    f"device name '{name}' holds ':'; a node name cannot, because "
+                    "a link end is written <node>:<interface>",
+                    "Correct the export",
                 )
             if name in names:
                 _reject(
@@ -631,7 +672,26 @@ class NetBoxBackend(ImporterBackend):
                     "Correct the export",
                 )
             export_rid = _text(rid) or None
+            if export_rid is not None and not _is_ipv4_address(export_rid):
+                # RP-25 (the ruling on HOLD-6; 46-S10-R10): a router_id from
+                # the export that does not parse as an IPv4 address, refused
+                # where it is taken, before corroboration (reading i), in
+                # 46-S10-R8's form. _validate_emitted_pair is not touched.
+                _reject(
+                    loc.device(i),
+                    f"'router_id' must be an IPv4 address (got {json.dumps(rid)})",
+                    "Correct the export",
+                )
             rendered_rid = (rendered.get(name) or {}).get("router_id")
+            if rendered_rid is not None and not _is_ipv4_address(rendered_rid):
+                # RP-25: the same for the router_id of the device's rendered
+                # config, naming that file (46-S10-R10).
+                _reject(
+                    (conf, ""),
+                    f"'bgp router-id' must be an IPv4 address "
+                    f"(got {json.dumps(rendered_rid)})",
+                    "Correct the rendered config",
+                )
             router_id = self._corroborate(
                 loc.device(i), conf, "router_id", export_rid, rendered_rid
             )

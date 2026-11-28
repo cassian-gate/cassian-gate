@@ -1914,6 +1914,165 @@ def rp18_no_docker():
         shutil.rmtree(empty, ignore_errors=True)
 
 
+# --------------------------------------------------------------------------- #
+# Rev 5 §10.8 (the rulings of 2026-11-27 18:22 on HOLD-6, HOLD-7 and HOLD-9): #
+# RP-25 (a router_id that is not an IPv4 address, from the export or from a   #
+# rendered config; 46-S10-R10), RP-26 (a device name holding ':';             #
+# 46-S10-R11), RP-27 (a rendered config that cannot be read as UTF-8 text;    #
+# 46-S10-R12) and RP-29 (the nodes ordered by the device name as read). Each  #
+# case is built inline from siteA's export or bundleA, with siteA's rendered/ #
+# copied and then edited in the scratch source; no fixture is edited.         #
+# --------------------------------------------------------------------------- #
+def _rendered_rid(device, value):
+    """rendered/<device>.conf with its 'bgp router-id' line set to `value`."""
+    def edit(rdir):
+        path = os.path.join(rdir, device + ".conf")
+        with open(path, encoding="utf-8") as f:
+            lines = f.read().splitlines()
+        with open(path, "w", encoding="utf-8") as f:
+            for ln in lines:
+                if ln.strip().startswith("bgp router-id "):
+                    ln = " bgp router-id " + value
+                f.write(ln + "\n")
+    return edit
+
+
+def _rendered_bytes(name, data):
+    """rendered/<name> holding the raw bytes `data`."""
+    def edit(rdir):
+        with open(os.path.join(rdir, name), "wb") as f:
+            f.write(data)
+    return edit
+
+
+def _rendered_dir(name):
+    """A directory named rendered/<name>."""
+    def edit(rdir):
+        os.makedirs(os.path.join(rdir, name))
+    return edit
+
+
+def _rendered_dangling(name):
+    """rendered/<name>, a link to a file that does not exist."""
+    def edit(rdir):
+        os.symlink(os.path.join(rdir, "no-such-file"), os.path.join(rdir, name))
+    return edit
+
+
+def _template_case(backend, mutate=None, edit=None, rendered=True):
+    """siteA's export (backend netbox) or bundleA (netbox-dump), mutated, with
+    siteA's rendered/ copied and edited, written to a scratch source and
+    imported in a subprocess; returns (result, scratch, source, out)."""
+    scratch = tempfile.mkdtemp(prefix="rp25_")
+    src = os.path.join(scratch, "src")
+    out = os.path.join(scratch, "out")
+    os.makedirs(src)
+    if backend == "netbox":
+        export = _site_a()
+        if mutate:
+            mutate(export)
+        with open(os.path.join(src, "netbox_export.json"), "w", encoding="utf-8") as f:
+            _json.dump(export, f, indent=1)
+    else:
+        b = _bundle()
+        if mutate:
+            mutate(b)
+        for key, name in _BUNDLE_FILES:
+            with open(os.path.join(src, name), "w", encoding="utf-8") as f:
+                _json.dump(b[key], f, indent=1)
+    if rendered:
+        rdir = os.path.join(src, "rendered")
+        shutil.copytree(os.path.join(POS, "rendered"), rdir)
+        if edit:
+            edit(rdir)
+    r = subprocess.run(
+        [sys.executable, "-c",
+         "import sys;sys.path.insert(0,%r);"
+         "from cassian_import import run_import;"
+         "run_import(%r,%r,backend=%r)" % (_SRC, src, out, backend)],
+        capture_output=True, text=True,
+    )
+    return r, scratch, src, out
+
+
+_RID = "'router_id' must be an IPv4 address (got %s). Correct the export"
+_BGP_RID = "'bgp router-id' must be an IPv4 address (got %s). Correct the rendered config"
+_UTF8 = "cannot be read as UTF-8 text (%s). Correct or remove the rendered config"
+_COLON = ("device name 'a:b' holds ':'; a node name cannot, because a link end is written "
+          "<node>:<interface>. Correct the export")
+_FF = b"router bgp 65001\n\xff\n"
+_NO_RID = _at(("devices", 0, "local_context_data", "cassian", "router_id"), _DROP)
+
+# (case, backend, mutation, rendered/ edit, rendered/ copied?, the message after
+# "Invalid NetBox import: <source>/" and before " and re-run.")
+RP25_27_CASES = [
+    ("RP-25a", "netbox", _set(["devices", 0, "router_id"], "1.1.1"), None, False,
+     "netbox_export.json: devices[0] 'leaf1': " + _RID % '"1.1.1"'),
+    ("RP-25b", "netbox", _set(["devices", 0, "router_id"], "x"), None, False,
+     "netbox_export.json: devices[0] 'leaf1': " + _RID % '"x"'),
+    ("RP-25c", "netbox", _set(["devices", 0, "router_id"], "1.1.1.1/32"), None, False,
+     "netbox_export.json: devices[0] 'leaf1': " + _RID % '"1.1.1.1/32"'),
+    ("RP-25d", "netbox", _drop(["devices", 0, "router_id"]), _rendered_rid("leaf1", "x"), True,
+     "rendered/leaf1.conf: " + _BGP_RID % '"x"'),
+    ("RP-25e", "netbox-dump", _NO_RID, _rendered_rid("leaf1", "x"), True,
+     "rendered/leaf1.conf: " + _BGP_RID % '"x"'),
+    ("RP-25f", "netbox", None, _rendered_rid("leaf1", "x"), True,
+     "rendered/leaf1.conf: " + _BGP_RID % '"x"'),
+    ("RP-26a", "netbox", _name_as("a:b"), None, True,
+     "netbox_export.json: devices[0] 'a:b': " + _COLON),
+    ("RP-26b", "netbox-dump", _dev1_name("a:b"), None, False,
+     "dcim_devices.json: dcim/devices object id 1 (a:b): " + _COLON),
+    ("RP-27a", "netbox", None, _rendered_bytes("leaf1.conf", _FF), True,
+     "rendered/leaf1.conf: " + _UTF8 % "its bytes are not UTF-8"),
+    ("RP-27b", "netbox-dump", None, _rendered_bytes("leaf1.conf", _FF), True,
+     "rendered/leaf1.conf: " + _UTF8 % "its bytes are not UTF-8"),
+    ("RP-27c", "netbox", None, _rendered_dir("n1.conf"), True,
+     "rendered/n1.conf: " + _UTF8 % "it is a directory"),
+    ("RP-27d", "netbox", None, _rendered_dangling("n2.conf"), True,
+     "rendered/n2.conf: " + _UTF8 % "it cannot be opened"),
+]
+
+
+def rp25_to_27_rejections():
+    """Rev 5 §10.8 (RP-25 to RP-27): each case exits 2 with its whole message
+    in §6.6's template (the file, the object where there is one, the text,
+    're-run'), leaves no output directory, and never prints "importer defect"
+    (the self-check is not reached)."""
+    for case, backend, mutate, edit, rendered, text in RP25_27_CASES:
+        r, scratch, src, out = _template_case(backend, mutate, edit, rendered)
+        try:
+            want = "Invalid NetBox import: %s/%s and re-run." % (src, text)
+            msg = r.stderr
+            _rec("PF-2 " + case + " rejected at exit 2 in the template, no output directory, "
+                 "no importer defect (rev 5 §10.8)",
+                 r.returncode == 2 and want in msg and not os.path.exists(out)
+                 and "importer defect" not in msg,
+                 "rc=%d out=%s msg=%s" % (r.returncode, os.path.exists(out),
+                                          (msg.strip() or r.stdout)[:300]))
+        finally:
+            shutil.rmtree(scratch, ignore_errors=True)
+
+
+def _rp29_third(name):
+    """siteA's export plus a third device, named `name`, on no link."""
+    def mutate(e):
+        _add_device(e, name)
+    return mutate
+
+
+def rp29_name_as_read():
+    """RP-29 (the ruling on HOLD-9; the page's "all source iteration is
+    sorted"): devices[2].name = " n3" gives the pair of the same export with
+    the name unpadded, byte for byte: the nodes are ordered by the name as
+    read."""
+    rc1, pair1, err1 = _pair_bytes(_mutated(_rp29_third(" n3")))
+    rc2, pair2, err2 = _pair_bytes(_mutated(_rp29_third("n3")))
+    _rec("PF-1 RP-29 devices[2].name ' n3' orders the nodes as 'n3' does: exit 0, the "
+         "same pair (rev 5 §10.8)",
+         rc1 == 0 and rc2 == 0 and pair1 == pair2 and None not in pair1,
+         "rc=%d/%d err=%s" % (rc1, rc2, (err1 or err2).strip()[:200]))
+
+
 def _pf11_seeded_triples(stdout):
     """(L, X, AS) of each active session in the seeded export's sessions file,
     read from the file itself, less those the import names as excluded: the
@@ -2056,6 +2215,8 @@ def main():
     pf8_seeded_export()
     rp16_seeded_reversed()
     rp18_no_docker()
+    rp25_to_27_rejections()
+    rp29_name_as_read()
     pf11_render_seeded()
     failed = [n for n, ok, _ in checks if not ok]
     for n, ok, detail in checks:
