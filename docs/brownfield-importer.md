@@ -53,10 +53,14 @@ bundle/                          # --backend netbox-dump
 * `rendered/*.conf` (optional, either backend) — rendered **FRR** configs, one
   per device, named for the device. They **corroborate `asn` and `router_id`
   only**: a value they give is used where the source has none, and a value that
-  disagrees with the source is rejected. They supply nothing else. Each must be
-  UTF-8 text, and a `bgp router-id` it gives must be an IPv4 address; otherwise
-  the import is rejected at exit 2, naming the file. `frr` is the only platform
-  supported in this release; any other platform value is rejected.
+  disagrees with the source is rejected. They supply nothing else. A file gives
+  the value of its last `router bgp <number>` line and of its last
+  `bgp router-id <value>` line. Every `rendered/*.conf` entry must be a readable
+  UTF-8 text file, whether or not a device has its name; and where a node of the
+  topology has the file's name, the `bgp router-id` the file gives must be an
+  IPv4 address. Otherwise the import is rejected at exit 2, naming the file.
+  `frr` is the only platform supported in this release; any other platform
+  value is rejected.
 
 There is no fallback between the two layouts. Selecting a backend on the other
 layout is rejected at exit 2, for example:
@@ -184,7 +188,9 @@ captured from the REST API of NetBox **4.6.8** with the **`netbox-bgp` plugin
   than 1, or a NetBox or plugin version outside the proven set is rejected at
   exit 2. `schema` carries `file`, `sha256` and `source`, and `source` is
   `published` or `plugin serializer`. The manifest names the schema; the reader
-  does not check `file` or `sha256`, and does not open `schema.json`.
+  does not check the value of `file` or of `sha256`, and does not open
+  `schema.json`. Only the check for a lone surrogate, which covers every loaded
+  file whole ([Guarantees](#guarantees)), reaches those two values.
 * Each endpoint file is a JSON list of that endpoint's objects, pages already
   merged by the capture. A named file that is missing or is not a list is
   rejected.
@@ -199,9 +205,11 @@ it is excluded and named, by the names its nested objects carry, never by a
 numeric ID. A session's remote address is read from the session itself and need
 not be in the bundle (an ISP peer, or another site's interface). IDs are used
 only to match a reference to a device: two objects with one ID, one interface ID
-with two names, a device object without a `local_context_data` key, and an IP
-address object without a `vrf` key (an address in the global table carries
-`vrf: null`) are rejected at exit 2.
+with two names, and a device object without a `local_context_data` key are
+rejected at exit 2. An IP address assigned to a `dcim.interface` must carry a
+`vrf` key (an address in the global table carries `vrf: null`): without the key
+it is rejected at exit 2, unless the filter has already excluded it for its
+device or for its own status.
 
 ### The field map
 
@@ -347,6 +355,11 @@ inside the site. It runs in this order:
   unseen.
 * **What the filter does not see:** an interface's `enabled` flag. A disabled
   interface that carries a connected cable and an active address becomes a link.
+* **An address that is not on a device interface.** An IP address whose
+  `assigned_object_type` is not `dcim.interface` (a VM interface, an FHRP group,
+  or no assigned object) is not read for links. The load checks apply to the
+  address object, though its `assigned_object` is not key-checked; the filter
+  does not read it, and it has no `excluded:` line.
 * **When the filter leaves too little.** If no device is in service after the
   filter, the import is rejected at exit 2, naming the first excluded device and
   its reason. If the filter excludes one address of a link and keeps the other,
@@ -454,9 +467,11 @@ tests:
 
 The section is present exactly when it holds a check.
 
-Nothing is dropped silently. Input the importer cannot read correctly is
-**rejected** at exit 2; an object outside its scope is **excluded and named** on
-an `excluded:` line; nothing is guessed at.
+With one exception, no object is dropped silently. Input the importer cannot
+read correctly is **rejected** at exit 2; an object outside its scope is
+**excluded and named** on an `excluded:` line; nothing is guessed at. The
+exception is an IP address that is not on a device interface, which the reader
+leaves unread and unnamed ([The reader's filter](#the-readers-filter)).
 
 ## Guarantees
 
