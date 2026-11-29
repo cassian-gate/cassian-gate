@@ -1574,6 +1574,14 @@ PF2_BUNDLE_CASES = [
      ["dcim/cables object id 1 (leaf1:-<->spine1:eth1): 'a_terminations[0].object.name' "
       "must be a string (got 7). Correct the object in NetBox, then capture the bundle "
       "again"], _CAB),
+    # RP-36 (the ruling of 2026-11-28, 22:53; 46-S10-R2's address form): the cable
+    # carries the name as the string "7" and the address as the number 7, so
+    # REQ-46-40 passes and the address's own check is the one that answers.
+    ("RP-8c", _all(_at(("cables", 0, "a_terminations", 0, "object", "name"), "7"),
+                   _at(("ips", 0, "assigned_object", "name"), 7)),
+     ["ipam/ip-addresses object id 1 (leaf1:- 10.0.0.1/30): 'assigned_object.name' "
+      "must be a string (got 7). Correct the object in NetBox, then capture the bundle "
+      "again"], _IPS),
     # Rev 5 §10.3 (ruling 3) through the reader: a kept device whose name is
     # not a string, set wherever it is nested (RP-11; 46-S10-R4); a kept
     # address with no vrf key (RP-13; 46-S10-R6).
