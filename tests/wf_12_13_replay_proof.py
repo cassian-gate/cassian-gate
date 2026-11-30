@@ -273,6 +273,7 @@ for _s, _p in (
         ("§4.14", "importer/importer_behavior_proof.py"),
         ("§4.14", "importer/backend_seam_proof.py"),
         ("§4.14", "importer/preservation_proof.py"),
+        ("§4.6", "importer/import_deploy_proof.py"),
         ("Phase 2 §4.4", "two_run_injected_difference_proof.py"),
         ("Phase 2 §4.4", "two_run_verdict_substitution_proof.py"),
         ("Phase 2 §4.4", "two_run_config_vs_behaviour_proof.py"),
