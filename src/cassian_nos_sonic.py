@@ -1037,6 +1037,35 @@ def _peers_from_summary(raw: str) -> "dict[str, str]":
     return out
 
 
+def _peer_names_from_summary(raw: str) -> "dict[str, str]":
+    """{peer_ip: peerName} from the same summary read, walked as `_peers_from_summary` walks it.
+
+    Rule B23 (REQ-45E-72) matches the requested peer as FRR's handler does: an entry whose `peerName` equals the
+    peer first, else one whose address is in the request's `peer_ips` (`cassian_nos_frr` L1124-L1126). This reads
+    the first arm's field. The guest's EVPN summary carries no `peerName` (probe record 01 §6.1), so on this image
+    every value is "" and the second arm decides; the arm is kept so that both providers match by one rule.
+    Returns {} for anything unparseable, as `_peers_from_summary` does.
+    """
+    try:
+        data = json.loads((raw or "").strip())
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    candidates = []
+    if isinstance(data.get("peers"), dict):
+        candidates.append(data["peers"])
+    for value in data.values():
+        if isinstance(value, dict) and isinstance(value.get("peers"), dict):
+            candidates.append(value["peers"])
+    out: "dict[str, str]" = {}
+    for peers in candidates:
+        for peer_ip, meta in peers.items():
+            if isinstance(meta, dict):
+                out.setdefault(str(peer_ip), str(meta.get("peerName") or "").strip())
+    return out
+
+
 def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
                      expected_peers: "tuple[str, ...]") -> None:
     """Bounded wait until every DECLARED peer reads Established.
@@ -1471,7 +1500,8 @@ def _evpn_capability_value(raw: str, peer_ip: str) -> str:
 
 
 def _evpn_session_reads(rt: "Runtime", lab: str, node: str,
-                        peer_ips: "list[str] | tuple[str, ...]") -> "tuple[dict[str, str], dict[str, str]]":
+                        peer_ips: "list[str] | tuple[str, ...]", peer_name: str = "",
+                        detail: bool = False) -> "tuple":
     """REQ-45E-72's signal for each of `peer_ips` (45E-S11-R1): ({peer: FSM state}, {peer: capability value}).
 
     One read of the EVPN summary first; then the neighbour read only for a peer that reads `Established`. A peer
@@ -1483,19 +1513,37 @@ def _evpn_session_reads(rt: "Runtime", lab: str, node: str,
     a summary that answered and does not list a peer leaves it out, as before (`not-present` in U7). A neighbour
     read with no answer gives the capability value `no-answer`. `_peers_from_summary`, which `convergence_wait`
     shares, is not changed: the distinction is made here, before it is called.
+
+    DETAIL (rule B23; rider rev 15 §4, a Chat-3-tier choice under 45E-S11-R1 and 45E-S14-R1). With `detail`, a third
+    item hands back what B23's handler needs from the same reads, so that a session check makes one summary read:
+    the summary read's return code, whether it answered and whether it printed anything; each listed peer's
+    `peerName`; and, for each neighbour read with no answer, its return code and whether it printed anything.
+    `peer_name` adds FRR's first match arm to the neighbour reads: a listed peer whose `peerName` equals it is read
+    as a peer of `peer_ips` is. The session wait passes neither, so its reads and its two items are as before.
     """
     rc, raw = _sonic_read(rt, lab, node, _EVPN_SUMMARY_ARGV)
+    info = {"rc": rc, "answered": False, "printed": bool((raw or "").strip()), "names": {}, "no_answer": {}}
     if _evpn_json_answer(rc, raw) is None:
-        return ({str(ip): _EVPN_NO_ANSWER for ip in peer_ips}, {str(ip): "not-read" for ip in peer_ips})
+        out = ({str(ip): _EVPN_NO_ANSWER for ip in peer_ips}, {str(ip): "not-read" for ip in peer_ips})
+        return out + (info,) if detail else out
     states = _peers_from_summary(raw)
+    info["answered"] = True
+    info["names"] = _peer_names_from_summary(raw)
+    want = list(peer_ips)
+    if peer_name:
+        want += [ip for ip in sorted(info["names"]) if info["names"][ip] == peer_name and ip not in want]
     caps: "dict[str, str]" = {}
-    for ip in peer_ips:
+    for ip in want:
         if states.get(ip) == "Established":
             nrc, nraw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(ip)))
-            caps[ip] = _EVPN_NO_ANSWER if _evpn_json_answer(nrc, nraw) is None else _evpn_capability_value(nraw, ip)
+            if _evpn_json_answer(nrc, nraw) is None:
+                caps[ip] = _EVPN_NO_ANSWER
+                info["no_answer"][ip] = {"rc": nrc, "printed": bool((nraw or "").strip())}
+            else:
+                caps[ip] = _evpn_capability_value(nraw, ip)
         else:
             caps[ip] = "not-read"
-    return states, caps
+    return (states, caps, info) if detail else (states, caps)
 
 
 def _push_evpn_fragment(rt: "Runtime", lab: str, node: str, lines: "list[str]") -> None:
@@ -2303,6 +2351,78 @@ def _sonic_collect_route_prefix(rt, lab, node, req: "ObservationRequest") -> "Ob
     )
 
 
+# §4.5-e addendum 01, rule B23 (REQ-45E-72, -84; §2 rows 72, 84 and 86; rulings 45E-S11-R1, 45E-S12-R2, 45E-S13-R1,
+# 45E-S14-R1 to -R3). Wired below with NO capability token (45E-S13-R1): `_nos_collect` refuses the kind before
+# `provider.collect` is reached until rule B26 declares it, in one commit with rule B22's read-back.
+_EVPN_SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
+
+
+def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B23: `evpn_bgp_session_up` on a SONiC vantage, read as FRR's handler reads it, plus the negotiated family.
+
+    One EVPN summary read, through the reader the session wait shares (`_evpn_session_reads`, 45E-S11-R1): one entry
+    per listed peer with FRR's keys (`neighbor`, `peerName`, `state`, `node`) and `l2VpnEvpn`. The requested peer is
+    matched as FRR's handler matches it (`cassian_nos_frr` L1124-L1126): an entry whose `peerName` equals `peer`, else
+    one whose `neighbor` is in `peer_ips`. For a matched entry whose `state` is `Established` the reader makes the
+    neighbour read for the address the summary keys it by; `present` is true only when that read's `l2VpnEvpn` is
+    `advertisedAndReceived` (row 72). Every other entry carries `not-read` (row 84). An entry's `state` is the
+    summary's FSM state, unchanged. `failedPeers`, `pfxRcd`, `addressFamilyInfo` and the text summary are never read
+    as the signal (SA2-6.2). The keys and value types of `data` and `evidence` are FRR's handler's (row 77).
+
+    NO ANSWER. The summary read follows FRR's handling of the same read (45E-S14-R1): a non-zero exit is carried in
+    `evidence.rc`; output that is empty or not a JSON object gives `parse_error` with no entries; either way the
+    engine's misuse checks, unedited, end the run at exit 2. A neighbour read with no answer (row 86) is a collection
+    failure (45E-S14-R2): `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the
+    entry's `l2VpnEvpn` `no-answer` (45E-S14-R3), and a reason that names the read and the peer.
+
+    COVERAGE LIMIT (PBE-P2-8): the shapes are FRR 8.5.4's on sonic-vm:202405 (D26; probe record 01 §6.1, §6.3; the
+    session-15 capture record §3). A read that exits 0 printing nothing is not told apart from one that printed only
+    white space. A summary read that exits non-zero gives no entries, whatever it printed. STDOUT only (F-45C-C3-20).
+    """
+    peer = str(req.params.get("peer") or "").strip()
+    peer_ips = sorted({str(ip).strip() for ip in (req.params.get("peer_ips") or []) if str(ip).strip()})
+    states, caps, info = _evpn_session_reads(rt, lab, node, peer_ips, peer_name=peer, detail=True)
+    rc = info["rc"]
+    entries: list = []
+    present = False
+    parse_error = ""
+    if not info["answered"]:
+        if rc == 0:
+            parse_error = ("the EVPN summary read printed output that is not a JSON object" if info["printed"]
+                           else "the EVPN summary read printed nothing")
+    else:
+        names = info["names"]
+        for nbr in states:
+            matched = (bool(peer) and names.get(nbr, "") == peer) or nbr in peer_ips
+            entries.append({
+                "neighbor": nbr,
+                "peerName": names.get(nbr, ""),
+                "state": states[nbr],
+                "node": node,
+                "l2VpnEvpn": caps.get(nbr, "not-read") if matched else "not-read",
+            })
+            if matched and states[nbr] == "Established" and caps.get(nbr) == _EVPN_NEGOTIATED:
+                present = True
+        entries.sort(key=lambda e: (e["neighbor"], e["peerName"], e["state"], e["node"]))
+        for nbr in sorted(info["no_answer"]):
+            failed = info["no_answer"][nbr]
+            if failed["rc"] != 0:
+                parse_error = f"`vtysh` exited {failed['rc']} reading the EVPN neighbour {nbr}"
+            elif not failed["printed"]:
+                parse_error = f"the EVPN neighbour read for {nbr} printed nothing"
+            else:
+                parse_error = f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+            present = False
+            break
+    probe_ok = bool(info["answered"]) and not info["no_answer"]
+    return Observation(
+        kind=req.kind,
+        data={"peer": peer, "present": present, "neighbors": entries},
+        evidence=dict({"cmd": _EVPN_SUMMARY_CMD, "rc": rc, "parse_error": parse_error, "neighbors": entries},
+                      probe_ok=probe_ok),
+    )
+
+
 _SONIC_COLLECT_HANDLERS = {
     "bgp_neighbor": _sonic_collect_bgp_neighbor,
     "bgp_session_up": _sonic_collect_bgp_session_up,
@@ -2317,6 +2437,8 @@ _SONIC_COLLECT_HANDLERS = {
     "route_absent": _sonic_collect_route_table,
     # H1-b3 script 1b: wired with no capability token (D-4; Q13 (a)).
     "route_prefix": _sonic_collect_route_prefix,
+    # §4.5-e addendum 01, rule B23 (packet 5): wired with no capability token (45E-S13-R1); rule B26 declares it.
+    "evpn_bgp_session_up": _sonic_collect_evpn_bgp_session_up,
 }
 
 
