@@ -2564,6 +2564,72 @@ def _sonic_collect_evpn_routes(rt, lab, node, req: "ObservationRequest") -> "Obs
     )
 
 
+# §4.5-e addendum 01, rule B25 (REQ-45E-78; §2 row 78; rulings 45E-S13-R1, 45E-S19-R1). Wired below with NO capability
+# token (45E-S13-R1): `_nos_collect` refuses `evpn_mac_route_text` before `provider.collect` is reached until rule B26
+# declares it, in one commit with rule B22's read-back.
+_EVPN_ROUTE_TEXT_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route")
+_EVPN_ROUTE_TEXT_CMD = "vtysh -c 'show bgp l2vpn evpn route'"
+_EVPN_ROUTE_TEXT_EXCERPT_CHARS = 2000
+# The guest's route line (probe record 01 §6.1 to §6.3): the status column, then the prefix, with no space after an
+# internal route's status (` *>i[2]:...`; a local route's column ends in a space, ` *> [2]:...`) and no ` RD <rd>`
+# suffix. A type-2 MAC prefix is `[2]:[0]:[48]:[<mac>]`, with or without an IP suffix (`:[32]:[<ip>]`).
+_RE_SONIC_EVPN_MAC_ROUTE_LINE = re.compile(
+    r"^[ \t*>=sdhirSR]*\[2\]:\[0\]:\[48\]:\[([0-9a-f:]{17})\]", re.IGNORECASE
+)
+
+
+def _sonic_collect_evpn_routes_text(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B25: the supplementary text leg, `evpn_mac_route_text`, on a SONiC vantage (REQ-45E-78; row 78).
+
+    The engine issues it only when the JSON leg found no matching route (`cassian_engine.py`, the
+    `kind="evpn_mac_route_text"` request). One read of `show bgp l2vpn evpn route` on the guest, parsed in the guest's
+    own form (probe record 01 §6.1 to §6.3): a route line is the status column, then the prefix, with no space after an
+    internal route's status (` *>i[2]:...`) and no ` RD <rd>` suffix; the lines under it (the next hop, the
+    communities) carry no prefix. Each type-2 MAC prefix, `[2]:[0]:[48]:[<mac>]` with or without an IP suffix, is one
+    record with FRR's keys (row 77): `mac` (lower case), `vni` (the test's, as FRR's text leg gives it), `route_type`
+    2 (an int, rule B07 of the base) and `node`. `data` is `records` and `parse_error`; `evidence` is `cmd`, `excerpt`
+    and `returncode`, as FRR's text handler gives them (`cassian_nos_frr._collect_evpn_routes_text`). It decides
+    nothing: the composition, the parse_error merge and the return-code misuse exit stay core.
+
+    NO ANSWER (45E-S19-R1): the read follows FRR's handling of the same read. The return code travels in
+    `evidence.returncode`, so a non-zero exit ends the run through the engine's unedited misuse check (exit 2); output
+    with no route line gives no records and no `parse_error`, so the JSON leg's answer stands; a parse exception gives
+    `parse_error` `text_parse=<e>`. With the handler's token removed the engine's misuse exit applies, as for any
+    provider without it (rule B25); that leg lands with rule B26, which declares the token (45E-S19-R2).
+
+    It reads no validity: no `valid_macs` key, whatever the request asks, and `evpn_mac_route_valid` stays undeclared
+    on SONiC (rule B25).
+
+    COVERAGE LIMIT (PBE-P2-8): the form is FRR 8.5.4's on sonic-vm:202405 (D26). Route type 2 only, as FRR's text leg:
+    type-3 and type-5 lines give no record. A line on which the prefix does not follow the status column is not
+    read. STDOUT only (F-45C-C3-20).
+    """
+    vni_i = req.params.get("vni_i")
+    rc, out = _sonic_read(rt, lab, node, _EVPN_ROUTE_TEXT_ARGV)
+    records: list = []
+    parse_error = ""
+    try:
+        for line in str(out or "").splitlines():
+            m = _RE_SONIC_EVPN_MAC_ROUTE_LINE.match(line)
+            if not m:
+                continue
+            mac_val = str(m.group(1) or "").strip().lower()
+            if not mac_val:
+                continue
+            records.append({"mac": mac_val, "vni": vni_i, "route_type": 2, "node": node})
+    except Exception as e:
+        parse_error = f"text_parse={e}"
+    return Observation(
+        kind=req.kind,
+        data={"records": records, "parse_error": parse_error},
+        evidence={
+            "cmd": _EVPN_ROUTE_TEXT_CMD,
+            "excerpt": str(out or "")[:_EVPN_ROUTE_TEXT_EXCERPT_CHARS],
+            "returncode": rc,
+        },
+    )
+
+
 _SONIC_COLLECT_HANDLERS = {
     "bgp_neighbor": _sonic_collect_bgp_neighbor,
     "bgp_session_up": _sonic_collect_bgp_session_up,
@@ -2584,6 +2650,8 @@ _SONIC_COLLECT_HANDLERS = {
     "evpn_vni_route_present": _sonic_collect_evpn_routes,
     "evpn_mac_route_present": _sonic_collect_evpn_routes,
     "evpn_mac_route_absent": _sonic_collect_evpn_routes,
+    # §4.5-e addendum 01, rule B25 (packet 7): wired with no capability token (45E-S13-R1); rule B26 declares it.
+    "evpn_mac_route_text": _sonic_collect_evpn_routes_text,
 }
 
 
