@@ -2423,6 +2423,147 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
     )
 
 
+# §4.5-e addendum 01, rule B24 (REQ-45E-73 to -75, -77; §2 rows 73 to 75 and 77; ruling 45E-S13-R1). Wired below with
+# NO capability token (45E-S13-R1): `_nos_collect` refuses the three kinds before `provider.collect` is reached until
+# rule B26 declares them, in one commit with rule B22's read-back.
+_EVPN_ROUTE_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route json")
+_EVPN_ROUTE_CMD = "vtysh -c 'show bgp l2vpn evpn route json'"
+_EVPN_MAC_ROUTE_KINDS = ("evpn_mac_route_present", "evpn_mac_route_absent")
+_RE_EVPN_ROUTE_TYPE_DIGITS = re.compile(r"[0-9]+")
+
+
+def _evpn_route_type_int(value):
+    """The canonical `route_type` of an EVPN route entry, as FRR's provider gives it (rule B07 of the base,
+    REQ-45E-21): an int is used as is; a string of ASCII digits is converted with int(); any other value stays as
+    received."""
+    if isinstance(value, str) and _RE_EVPN_ROUTE_TYPE_DIGITS.fullmatch(value):
+        return int(value)
+    return value
+
+
+def _sonic_collect_evpn_routes(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B24: `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent` on a SONiC vantage.
+
+    One read of `show bgp l2vpn evpn route json` on the guest (rows 73 to 75), parsed as FRR's handler parses the same
+    read (`cassian_nos_frr._collect_evpn_routes`), with FRR's keys and value types (row 77): `data` is `mac`, `vni_i`,
+    `present` and `evidence_entries`, each entry `mac`, `vni`, `route_type` (an int, rule B07 of the base) and
+    `node`; `evidence` is `cmd`, `rc`, `parse_error` and `probe_ok`.
+
+    SHAPE, measured on the guest (probe record 01 §6.1 to §6.3): the read is one object per route distinguisher, plus
+    `numPrefix` and `numPaths`; an RD object holds `rd` and one object per prefix, whose `paths` is a list of lists
+    of paths. A path carries `mac` and `routeType` (an int) and no `vni`, so the VNI is the RD's route target
+    (`RT:<asn>:<vni>`), taken as FRR's handler takes it. The guest leaves out FRR 10.7.1's per-RD and per-prefix
+    counters; nothing here reads them.
+
+    MATCH, as FRR's: `evpn_vni_route_present` is present when an entry carries the requested VNI; the two MAC kinds
+    when an entry carries the requested MAC and VNI with route type 2. Entries are deduplicated by (mac, vni,
+    route_type, node) in the order read, and the MAC kinds keep only entries that carry a MAC.
+
+    NO ANSWER. "A read with no answer follows FRR's handling of the same read" (rule B24): the return code is carried
+    in `evidence.rc`; `probe_ok` is false for a non-zero exit, or for output that is not JSON, empty output included
+    (`_output_is_not_json`); output that does not parse gives the parser's own message as `parse_error`, and JSON
+    that is not an object gives `unexpected_evpn_json_shape`. The engine decides from there, as it does for FRR.
+
+    It asserts nothing about forwarding and takes no value from an FRR peer's output (rule B24). It reads no
+    validity: `evpn_mac_route_valid` has no handler here and stays undeclared on SONiC (rule B25).
+
+    COVERAGE LIMIT (PBE-P2-8): the shape is FRR 8.5.4's on sonic-vm:202405 (D26). The VNI is the first route target
+    an RD object carries, as in FRR's handler: an RD whose routes carried route targets for two VNIs would give every
+    entry under it the first. STDOUT only (F-45C-C3-20).
+    """
+    mac = str(req.params.get("mac") or "").strip().lower()
+    vni_i = req.params.get("vni_i")
+    rc, out = _sonic_read(rt, lab, node, _EVPN_ROUTE_ARGV)
+    probe_ok = (rc in (0, None))
+    raw = str(out or "").strip()
+    evidence_entries: list = []
+    present = False
+    parse_error = ""
+
+    def _append_entry(mac_val, vni_val, state_val):
+        nonlocal present
+        rec = {
+            "mac": str(mac_val or "").strip().lower(),
+            "vni": vni_val,
+            "route_type": state_val,
+            "node": node,
+        }
+        if req.kind in _EVPN_MAC_ROUTE_KINDS and not rec["mac"]:
+            return
+        evidence_entries.append(rec)
+        if req.kind == "evpn_vni_route_present":
+            if rec["vni"] == vni_i:
+                present = True
+        elif rec["mac"] == mac and rec["vni"] == vni_i:
+            if state_val is None or str(state_val).lower() in ("2", "2-evpn", "macip", "type2"):
+                present = True
+
+    try:
+        doc = json.loads(raw) if raw else {}
+        seen = set()
+        if not isinstance(doc, dict):
+            raise ValueError("unexpected_evpn_json_shape")
+        for rd_key, rd_val in doc.items():
+            if rd_key in ("numPrefix", "numPaths") or not isinstance(rd_val, dict):
+                continue
+            vni_ctx = None
+            m_rt = re.search(r"RT:\d+:(\d+)", json.dumps(rd_val), flags=re.IGNORECASE)
+            if m_rt:
+                try:
+                    vni_ctx = int(m_rt.group(1))
+                except Exception:
+                    vni_ctx = None
+            for prefix_key, prefix_val in rd_val.items():
+                if prefix_key == "rd" or not isinstance(prefix_val, dict):
+                    continue
+                for path_group in list(prefix_val.get("paths") or []):
+                    if not isinstance(path_group, list):
+                        continue
+                    for entry in path_group:
+                        if not isinstance(entry, dict):
+                            continue
+                        mac_val = None
+                        for key in ("mac", "macAddr", "macaddr"):
+                            val = entry.get(key)
+                            if isinstance(val, str) and val.strip():
+                                mac_val = val.strip().lower()
+                                break
+                        vni_val = None
+                        val = entry.get("vni")
+                        if val is not None and str(val).strip() != "":
+                            try:
+                                vni_val = int(val)
+                            except Exception:
+                                vni_val = None
+                        if vni_val is None:
+                            vni_val = vni_ctx
+                        state_val = entry.get("routeType")
+                        if state_val is None:
+                            state_val = entry.get("type")
+                        if isinstance(state_val, str):
+                            state_val = state_val.strip()
+                        state_val = _evpn_route_type_int(state_val)
+                        if req.kind == "evpn_vni_route_present" and vni_val is None:
+                            continue
+                        if req.kind in _EVPN_MAC_ROUTE_KINDS and not mac_val:
+                            continue
+                        sig = (mac_val, vni_val, state_val, node)
+                        if sig in seen:
+                            continue
+                        seen.add(sig)
+                        _append_entry(mac_val, vni_val, state_val)
+    except Exception as e:
+        parse_error = str(e)
+
+    if _output_is_not_json(out):
+        probe_ok = False
+    return Observation(
+        kind=req.kind,
+        data={"mac": mac, "vni_i": vni_i, "present": present, "evidence_entries": evidence_entries},
+        evidence=dict({"cmd": _EVPN_ROUTE_CMD, "rc": rc, "parse_error": parse_error}, probe_ok=probe_ok),
+    )
+
+
 _SONIC_COLLECT_HANDLERS = {
     "bgp_neighbor": _sonic_collect_bgp_neighbor,
     "bgp_session_up": _sonic_collect_bgp_session_up,
@@ -2439,6 +2580,10 @@ _SONIC_COLLECT_HANDLERS = {
     "route_prefix": _sonic_collect_route_prefix,
     # §4.5-e addendum 01, rule B23 (packet 5): wired with no capability token (45E-S13-R1); rule B26 declares it.
     "evpn_bgp_session_up": _sonic_collect_evpn_bgp_session_up,
+    # §4.5-e addendum 01, rule B24 (packet 6): wired with no capability token (45E-S13-R1); rule B26 declares them.
+    "evpn_vni_route_present": _sonic_collect_evpn_routes,
+    "evpn_mac_route_present": _sonic_collect_evpn_routes,
+    "evpn_mac_route_absent": _sonic_collect_evpn_routes,
 }
 
 
