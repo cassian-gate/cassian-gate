@@ -125,6 +125,20 @@ Sections:
              and `expected_bgp_peers`, bound with the names `cmd_test` binds); the FRR participants keep
              the inline wait. Negative control: without rule B17's three lines the call carries the
              linked BGP speakers, () for a fabric node, and P-B17 is red.
+  P-B30      (§4.5-e addendum 01, rule B30; REQ-45E-88; handover §15.2 row 88, §6.7.2 L418) the P-7
+             fabric, whose EVPN leaves are the sonic-vm leaf1 and the FRR leaf2, its participants as rule
+             B10 selects them and the sonic-vm leaf waited through its provider: the live body's poll
+             reads host2's MAC on both leaves, leaf1 included, on each attempt, with its kind, bound,
+             interval and three-consecutive rule unchanged; summary.precheck and timing.precheck carry
+             the leaf's wait (leg sonic-vm) and the poll, the leaf in its `leaves`. A MAC absent on the
+             sonic-vm leaf only times the poll out naming that leaf, and an absence there restarts the
+             count. The poll's read reaches the leaf by its own type: the presence read hands
+             `_nos_ntype(topo, src)` to `_nos_collect` (an exact segment of the engine, once), and the
+             engine's `_nos_collect` with leaf1's resolved type drives SONiC's `collect` against a
+             stand-in guest, the second read-back (`show running-config bgpd`) before the route read.
+             Non-vacuity: the live body with the sonic-vm leaf left out of the poll turns the positive
+             and the absent legs red; FRR's type handed for leaf1 makes no read-back, and the path leg
+             is red. The engine is not edited (handover §14.1 names no engine site for row 88).
 
 Coverage limits (PBE-P2-8): lab-free; the fake clock stands in for wall time;
 the stubs stand in for the runtime, for `wait_for_bgp` (except where P-RECORD
@@ -146,6 +160,10 @@ show the CI acceptance S24-R5 requires (the EVPN step green on consecutive
 attempts, then green x2) -- that is read from CI, not from here. Nor does it show
 that 3 consecutive attempts outlast the churn a CI fabric shows: BL-P2-4.5c-220's
 withdrawal mechanism is not measured (session-28 rulings note).
+P-B30 (rule B30) stubs the poll's presence read, as every poll leg does; its path leg drives
+the real `_nos_collect` and SONiC's `collect` against a stand-in guest answering from two
+committed captures, so it shows the reads made and their order, not that a SONiC guest
+learns or keeps the MAC: the live proof's P-15 reads that from a guest (handover §15.2 row 88).
 
 Reports only; writes nothing. Exit 0 = GREEN, 1 = RED.
 """
@@ -1177,6 +1195,137 @@ if _b17_new is not None and _b17_old is not None:
               "speakers), P-B17 red")
     check("P-B17 NV without rule B17's lines the call carries the linked BGP speakers, () for a fabric node",
           _nc == [("leaf1", 30, ())], str(_nc))
+
+# --- P-B30 (§4.5-e addendum 01, rule B30; REQ-45E-88; handover §15.2 row 88, §6.7.2 L418) ---------------
+_B30_MAC, _B30_VNI = "00:11:22:33:44:66", 10100
+_B30_DECL = [{"host": "host2", "mac": _B30_MAC, "vni": _B30_VNI}]
+_B30_EVAL = lambda leaf: ("eval", leaf, _B30_MAC, _B30_VNI, "evpn_mac_route_present")  # noqa: E731
+_B30_LEAVES_LINE = '_evpn_leaves = sorted(str(_l) for _l in (_evpn_fab.get("leaf_nodes") or []))'
+_B30_SKIP_SONIC = ('_evpn_leaves = sorted(str(_l) for _l in (_evpn_fab.get("leaf_nodes") or []) if any('
+                   '_n.get("name") == _l and _n.get("type") == "frr" for _n in topo.get("nodes", [])))')
+# The presence read's dispatch, as `_evaluate_invariant_attempt` makes it for the EVPN kinds: the vantage's own type.
+_B30_DISPATCH = (
+    '        if inv_type in ("evpn_mac_route_present", "evpn_mac_route_absent", "evpn_mac_route_valid", '
+    '"evpn_vni_route_present"):\n'
+    '            mac = str(t.get("_mac") or "").strip().lower()\n'
+    '            vni_i = t.get("_vni_i")\n'
+    '            # Provider seam (REQ-45b-4): the parse filters by observation kind,\n'
+    '            # which the request carries.\n'
+    '            try:\n'
+    '                _obs = _nos_collect(\n'
+    '                    rt, lab, src, _nos_ntype(topo, src),\n'
+    '                    ObservationRequest(kind=inv_type, params={"mac": mac, "vni_i": vni_i}),\n')
+_B30_FX = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01")
+_B30_CAPTURE_MAC = "00:11:22:33:48:01"  # the one MAC of the converged route capture, [005] (VNI 10100)
+
+
+def _b30_settle(outcome, absent=()):
+    return {"kind": "evpn-route-poll", "leaves": ["leaf1", "leaf2"], "declared": _B30_DECL, "k_required": 3,
+            "bound_s": 30, "interval_s": 1, "outcome": outcome, "absent_at_last": list(absent)}
+
+
+def _b30_run(body, present):
+    """The live body on the P-7 fabric, rule B10's participants, the sonic-vm leaf waited through `_Prov`;
+    returns (evals, exited, msg, record)."""
+    by_name = {n["name"]: n for n in _b17["nodes"]}
+    parts = [by_name[name] for name, _ips in (cassian_engine._precheck_fabric_participants(_b17) or [])]
+    rec = []
+    trace, exited, msg, _el = _run(body, _b17, present, parts=parts, providers={"sonic-vm": _Prov()}, rec=rec,
+                                   epi=_b17_new)
+    return [e for e in trace if e[0] == "eval"], exited, msg, rec[0]
+
+
+class _B30Guest:
+    """A stand-in SONiC guest: the running configuration with the EVPN block, and the converged route read."""
+
+    def __init__(self):
+        self.calls = []
+        self.answers = {"show running-config bgpd": "evpn_running_config_block.out",
+                        "show bgp l2vpn evpn route json": "evpn_route_converged.out"}
+
+    def exec(self, lab, node, argv, check=False, capture_output=False, **_kw):
+        self.calls.append(tuple(argv))
+        name = self.answers.get(str(list(argv)[-1]))
+        out = io.open(os.path.join(_B30_FX, name), encoding="utf-8").read() if name else ""
+        return _CP(out, 0 if name else 1)
+
+
+def _b30_path(ntype):
+    """The engine's `_nos_collect` for leaf1 with `ntype`: (guest reads, present)."""
+    from cassian_nos_types import ObservationRequest
+    guest = _B30Guest()
+    obs = cassian_engine._nos_collect(
+        guest, "lab", "leaf1", ntype,
+        ObservationRequest(kind="evpn_mac_route_present", params={"mac": _B30_CAPTURE_MAC, "vni_i": _B30_VNI}),
+        "P-B30 precheck MAC poll")
+    return guest.calls, bool((obs.data or {}).get("present"))
+
+
+_B30_READS = [("vtysh", "-c", "show running-config bgpd"), ("vtysh", "-c", "show bgp l2vpn evpn route json")]
+check("P-B30 the P-7 fabric's EVPN leaves are the sonic-vm leaf1 and the FRR leaf2, one declared host (host2, VNI 10100)",
+      sorted(_b17["fabric"]["evpn"]["leaf_nodes"]) == ["leaf1", "leaf2"]
+      and cassian_engine._nos_ntype(_b17, "leaf1") == "sonic-vm" and cassian_engine._nos_ntype(_b17, "leaf2") == "frr"
+      and [(a.get("host"), a.get("mac")) for a in _b17["fabric"]["evpn"]["host_attachments"]] == [("host2", _B30_MAC)],
+      "%s %s" % (_b17["fabric"]["evpn"]["leaf_nodes"], _b17["fabric"]["evpn"]["host_attachments"]))
+check("P-B30 the live body names the poll's leaves once, as the NV below edits them",
+      LIVE_BODY.count(_B30_LEAVES_LINE) == 1, str(LIVE_BODY.count(_B30_LEAVES_LINE)))
+if _b17_new is not None and LIVE_BODY.count(_B30_LEAVES_LINE) == 1:
+    _skip_body = LIVE_BODY.replace(_B30_LEAVES_LINE, _B30_SKIP_SONIC, 1)
+    # positive: every attempt reads host2's MAC on leaf1 (sonic-vm), then on leaf2; three in a row accept.
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, ALL)
+    _b30_pos = _ev == [_B30_EVAL("leaf1"), _B30_EVAL("leaf2")] * 3 and not _x
+    check("P-B30 the poll reads host2's MAC on the sonic-vm leaf1 and on leaf2, each attempt, through the presence "
+          "read's kind; three in a row accept", _b30_pos, "%s exited=%s %s" % (_ev, _x, _m))
+    _wait_names = [name for name, _ips in (cassian_engine._precheck_fabric_participants(_b17) or [])]
+    check("P-B30 summary.precheck carries leaf1's wait (leg sonic-vm) among the participants' waits and the poll, "
+          "leaf1 in its leaves; passed",
+          _r.summary["session_wait"] == [
+              {"node": n, "leg": ("sonic-vm" if n == "leaf1" else "frr"), "bound_s": 30, "interval_s": 1,
+               "outcome": "established"} for n in _wait_names]
+          and _r.summary["settle"] == _b30_settle("accepted") and _r.summary["outcome"] == "passed"
+          and _r.summary["failure"] is None, str(_r.summary))
+    check("P-B30 timing.precheck carries leaf1's wait (elapsed measured, attempts not reported) and the poll's "
+          "attempts (3, 3 consecutive)",
+          [w for w in _r.timing["session_wait"] if w["node"] == "leaf1"]
+          == [{"node": "leaf1", "elapsed_ms": 3000, "attempts": None, "attempts_reported": False}]
+          and _r.timing["settle"] == {"elapsed_ms": 2000, "attempts": 3, "final_consecutive": 3}, str(_r.timing))
+    # the poll acts on the sonic-vm leaf's read: absent there only, it times out at the bound naming that leaf.
+    _only1 = lambda n, leaf, mac: (True, leaf != "leaf1")  # noqa: E731
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, _only1)
+    _b30_abs = (_x and ("  leaf1: host2 %s (VNI %d) is not in the EVPN MAC-route read\n" % (_B30_MAC, _B30_VNI)) in _m
+                and "  leaf2:" not in _m
+                and _r.summary["settle"] == _b30_settle("timeout-absent", [{"leaf": "leaf1", "host": "host2",
+                                                                            "mac": _B30_MAC, "vni": _B30_VNI}])
+                and _r.summary["failure"] == "evpn-route-timeout" and _r.timing["settle"]["attempts"] == 31)
+    check("P-B30 host2's MAC absent on the sonic-vm leaf only: the poll times out at its bound (31 attempts), naming "
+          "leaf1 and not leaf2; evpn-route-timeout", _b30_abs, "%s | %s" % (_m, _r.summary["settle"]))
+    # the three-consecutive rule holds on the sonic-vm leaf: an absence there at attempt 1 restarts the count.
+    _gap = lambda n, leaf, mac: (True, not (leaf == "leaf1" and n == 1))  # noqa: E731
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, _gap)
+    check("P-B30 an absence on the sonic-vm leaf at attempt 1 restarts the count: accepted after 5 attempts, interval 1 s",
+          not _x and _r.summary["settle"] == _b30_settle("accepted")
+          and _r.timing["settle"] == {"elapsed_ms": 4000, "attempts": 5, "final_consecutive": 3},
+          "exited=%s %s | %s" % (_x, _m, _r.timing))
+    # NV: the live body with the sonic-vm leaf left out of the poll.
+    _ev, _x, _m, _r = _b30_run(_skip_body, ALL)
+    _nv_pos = _ev == [_B30_EVAL("leaf1"), _B30_EVAL("leaf2")] * 3 and not _x
+    _ev, _x, _m, _r = _b30_run(_skip_body, _only1)
+    _nv_abs = _x and ("  leaf1: host2 %s (VNI %d)" % (_B30_MAC, _B30_VNI)) in _m
+    if not _nv_pos and not _nv_abs:
+        print("MUTATION-FAIL: the sonic-vm leaf left out of the poll -> P-B30's positive and absent legs red")
+    check("P-B30 NV the sonic-vm leaf left out of the poll: the positive leg's reads and the absent leg's timeout are "
+          "both not met", (not _nv_pos) and (not _nv_abs), "positive met=%s absent met=%s" % (_nv_pos, _nv_abs))
+# the same collection path, by the leaf's own type.
+check("P-B30 the presence read hands the vantage's own type to _nos_collect (`_nos_ntype(topo, src)`), once in the engine",
+      ENGINE_SRC.count(_B30_DISPATCH) == 1, str(ENGINE_SRC.count(_B30_DISPATCH)))
+_b30_reads, _b30_present = _b30_path(cassian_engine._nos_ntype(_b17, "leaf1"))
+check("P-B30 the engine's _nos_collect for leaf1 by its resolved type: the second read-back, then the route read; "
+      "the capture's MAC present", _b30_reads == _B30_READS and _b30_present, "%s %s" % (_b30_reads, _b30_present))
+_nv_reads, _nv_present = _b30_path("frr")
+if _nv_reads != _B30_READS:
+    print("MUTATION-FAIL: FRR's type handed for leaf1 -> no read-back, the path leg red")
+check("P-B30 NV FRR's type handed for leaf1 makes no read-back (the path leg's reads not met)",
+      _nv_reads != _B30_READS and ("vtysh", "-c", "show running-config bgpd") not in _nv_reads, str(_nv_reads))
 
 fails =[n for n, ok, _d in checks if not ok]
 for n, ok, d in checks:
