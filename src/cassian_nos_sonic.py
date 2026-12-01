@@ -1075,6 +1075,66 @@ def _peer_names_from_summary(raw: str) -> "dict[str, str]":
     return out
 
 
+# Rule B29 (REQ-45E-87; 45E-S21-R1): the ConfigDB read that tells an EVPN participant. The measured form: on the
+# stock guest it exits 0 and prints nothing (addendum 01 probe record 01 §4, L75, calls [008]-[013]).
+_VXLAN_TUNNEL_ARGV = ("sonic-cfggen", "-d", "--var-json", "VXLAN_TUNNEL")
+
+
+def _evpn_tunnel_participant(rt: "Runtime", lab: str, node: str) -> "tuple[bool | None, str]":
+    """45E-S21-R1, -R2: (participant, reason) from one read of `_VXLAN_TUNNEL_ARGV`.
+
+    Exit 0 with nothing printed is no tunnel table: (False, ""). A JSON object is the table: True when it holds the key
+    `_CASSIAN_VTEP_NAME`, False otherwise -- a tunnel under any other name, such as an operator's own, is not a
+    participant's (S2-11). Anything else is no answer, never "no tunnel": (None, the read's own text, 45E-S21-R4), and
+    the caller polls again. "Nothing printed" is no byte at all, as measured; output that is only white space is
+    output, and it is not a JSON object.
+
+    COVERAGE LIMIT (PBE-P2-8): the stock guest's empty answer is measured; the bytes a present table prints are not
+    (probe record 01 L87 records only that each table read back as loaded). Any JSON object is read as the table;
+    the live proof's P-15 reads the guest's own form.
+    """
+    rc, raw = _sonic_read(rt, lab, node, _VXLAN_TUNNEL_ARGV)
+    if rc != 0:
+        return None, f"`sonic-cfggen` exited {rc} reading the VXLAN tunnel table"
+    if raw == "":
+        return False, ""
+    try:
+        table = json.loads(raw)
+    except Exception:
+        table = None
+    if not isinstance(table, dict):
+        return None, "the VXLAN tunnel table read printed output that is not a JSON object"
+    return _CASSIAN_VTEP_NAME in table, ""
+
+
+def _evpn_convergence_pending(rt: "Runtime", lab: str, node: str,
+                              declared: "tuple[str, ...]") -> "list[str]":
+    """45E-S21-R2 to -R4: what keeps a participant's EVPN leg from being done at this poll; [] when it is done.
+
+    One read of the running configuration first, found as `_evpn_block_found` finds it with no peer required. A read
+    with no answer (45E-S13-R2: a non-zero exit, or nothing but white space) gives 45E-S13-R3's text; an answer
+    without the block gives U8's reason. Only when the block is found, one neighbour read per declared peer (D32),
+    through the single-sourced `_evpn_neighbor_argv`, `_evpn_json_answer` and `_evpn_capability_value`: a peer
+    counts when it reads `advertisedAndReceived`; any other value prints `<ip>:NoNeg` (U17); a read with no answer
+    prints `<ip>:no-answer`. No EVPN summary read is made: the BGP summary already read every peer Established.
+    """
+    rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+    if rc != 0:
+        return [f"`vtysh` exited {rc} reading the running configuration"]
+    if not (running or "").strip():
+        return ["the running configuration read printed nothing"]
+    if not _evpn_block_found(running, ()):
+        return [_EVPN_NOT_IN_RUNNING_CONFIG]
+    pending: "list[str]" = []
+    for ip in declared:
+        nrc, nraw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(ip)))
+        if _evpn_json_answer(nrc, nraw) is None:
+            pending.append(f"{ip}:{_EVPN_NO_ANSWER}")
+        elif _evpn_capability_value(nraw, ip) != _EVPN_NEGOTIATED:
+            pending.append(f"{ip}:NoNeg")
+    return pending
+
+
 def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
                      expected_peers: "tuple[str, ...]") -> None:
     """Bounded wait until every DECLARED peer reads Established.
@@ -1101,6 +1161,19 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
     Established. It asserts nothing about the stock peers, which remain in the
     device's own tables; how declared state relates to stock state is routed
     to §4.5-d (BL-P2-4.5c-9).
+
+    THE EVPN LEG (rule B29, REQ-45E-87; 45E-S21-R1 to -R4). At the first poll where every declared peer reads
+    Established, one read of the guest's ConfigDB tunnel table (`_VXLAN_TUNNEL_ARGV`) decides whether this node is an
+    EVPN participant: only a `VXLAN_TUNNEL` entry under `_CASSIAN_VTEP_NAME`, the one constant rule B19 generates
+    with, makes it one. A node that is not one returns at that poll, as at 9663477. For a participant each poll also
+    requires the EVPN block in the running configuration and, for each declared peer, the EVPN family negotiated
+    (`_evpn_convergence_pending`). A read with no answer is "not yet", polled again up to the caller's bound
+    (45E-S21-R2). On the bound, a participant whose declared peers are Established fails with the EVPN leg's own
+    reason and detail (U17; 45E-S21-R4); every other timeout keeps the text below. No argument, restart or node
+    mapping is added: the wait is reached from the precheck and the scenario `wait_for_bgp` step on `type` alone.
+
+    COVERAGE LIMIT (PBE-P2-8): the EVPN leg sees the lines in force and the family negotiated at one poll; a loss
+    after the wait returns is reported by the next EVPN read on this node (U8, U11), not here.
     """
     declared = tuple(str(p).strip() for p in (expected_peers or ()) if str(p).strip())
     if not declared:
@@ -1116,6 +1189,8 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
 
     deadline = time.time() + max(int(timeout), 0)
     observed: "dict[str, str]" = {}
+    participant: "bool | None" = None  # unknown until a tunnel read answers (45E-S21-R1)
+    evpn_pending: "list[str]" = []  # what held the EVPN leg at the last poll; empty when the BGP leg held it
     while True:
         # STDOUT ONLY (F-45C-C3-20): the guest's SSH banner lands on stderr and
         # merging it breaks every parse. `check=False` deliberately -- a
@@ -1124,11 +1199,34 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
         cp = rt.exec(lab, node, list(_BGP_SUMMARY_ARGV), check=False,
                      capture_output=True)
         observed = _peers_from_summary(cp.stdout or "")
+        evpn_pending = []
         if all(observed.get(p, "") == "Established" for p in declared):
-            return
+            if participant is None:
+                participant, no_answer = _evpn_tunnel_participant(rt, lab, node)
+                if participant is None:
+                    evpn_pending = [no_answer]
+            if participant is False:
+                return
+            if participant:
+                evpn_pending = _evpn_convergence_pending(rt, lab, node, declared)
+                if not evpn_pending:
+                    return
         if time.time() >= deadline:
             break
         time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+
+    if evpn_pending:
+        # 45E-S21-R4: the declared peers are Established and the EVPN leg is not done. U17's detail: `<ip>:NoNeg`
+        # for a peer not negotiated, U8's reason for an absent block; `<ip>:no-answer`, 45E-S13-R3's texts and the
+        # tunnel read's texts for a read with no answer. U7's remedy. The daemon read below is not made: the BGP
+        # summary answered.
+        _fail(
+            "SONiC BGP did not converge",
+            node,
+            f"declared peers are Established, but EVPN is not ready within {int(timeout)}s",
+            "per-neighbour state at timeout: " + "; ".join(evpn_pending),
+            "check the peer's EVPN configuration for this node, then run cassian up again",
+        )
 
     detail = "; ".join(
         "%s:%s" % (p, observed.get(p) or "not-present")
