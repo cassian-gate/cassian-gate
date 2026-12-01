@@ -59,7 +59,11 @@ Coverage limits (PBE-P2-8), stated rather than implied:
      boundedness and per-neighbour evidence at timeout. It does NOT prove the
      interval is exactly 1s in wall-clock terms -- the interval is asserted
      against the module constant, which is what the FRR leg's own 1s sleep is
-     compared to.
+     compared to. Rule B29's legs are the exception (45E-S21-R8): they run on
+     a fake clock, `_B29Clock`, set as the module's `time` for each call and
+     restored in `finally`, so they take no wall time and poll the same number
+     of times on every run. Their texts depend on `timeout`, not on elapsed
+     time.
   3. Nothing here observes a device. Rendering-to-acceptance is REQ-45C-22.
 """
 import ast
@@ -566,16 +570,34 @@ class _RtArgv:
         return _Cp(item[0], item[1])
 
 
+class _B29Clock:
+    """45E-S21-R8: a fake clock for rule B29's lab-free legs. `time()` reads a counter that only `sleep()` advances,
+    so a leg takes no wall time and polls the same number of times on every run. `_b29_run` sets it as the module's
+    `time` for one call and restores the real module in `finally`."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
 def _b29_run(answers, timeout=1):
     rt = _RtArgv(answers)
     err = io.StringIO()
     saved, sys.stderr = sys.stderr, err
+    saved_time = S.time
     code = None
     try:
+        S.time = _B29Clock()
         S.convergence_wait(rt, "lab", "s1", timeout, (_B29_PEER,))
     except SystemExit as e:
         code = e.code
     finally:
+        S.time = saved_time
         sys.stderr = saved
     return code, err.getvalue(), rt.calls
 
