@@ -25,7 +25,20 @@ Proof obligations:
                 (`_INVARIANT_TYPES` in cassian_model.py): 16 types since §4.5-e
                 (45E-S4-R4) -- enumerate the class, do not sample it
                 (Addendum rev 4, Rule 14).
-  P-UNSUP-NV    non-vacuity: the harness WOULD detect a non-exiting row.
+  P-UNSUP-AIM   §4.5-e addendum 01, S2-3 (REQ-45E-76; §15.2 row 76): no row drives one of the five tokens SONiC
+                declares (evpn_bgp_session_up, evpn_vni_route_present, evpn_mac_route_present,
+                evpn_mac_route_absent and the text-leg token evpn_mac_route_text) as undeclared on a node type
+                that declares it. The EVPN rows (their kind, and for the MAC kinds the text-leg token the denial
+                stub raises for) are re-aimed from sonic-vm to nft-fw, whose map declares none; the check reads
+                the real provider maps, so a row still aimed at sonic-vm is red.
+  P-UNSUP-TEXT  §4.5-e addendum 01, row 78 (REQ-45E-78; ruling 45E-S19-R2; the founder's ruling of 2026-11-24,
+                10:38): one leg with the text-leg token evpn_mac_route_text removed from a copy of SONiC's map,
+                driven through the engine's real `_nos_collect`, reaches the misuse record and exit 2 for each
+                MAC kind SONiC declares. Its control: the same copy with the token present reaches the provider's
+                collect and does not exit 2, so the leg is load-bearing. The leg sits OUTSIDE P-UNSUP-CAT's
+                catalogue enumeration, because the text-leg token is not a check kind.
+  P-UNSUP-NV    non-vacuity: the harness WOULD detect a non-exiting row; P-UNSUP-AIM's check is red on the
+                rows aimed as before S2-3 (every row on sonic-vm).
 
 Coverage limits (PBE-P2-8, stated in-file):
   - Lab-free: the provider seam is stubbed. This proves the CORE record path
@@ -40,10 +53,17 @@ Coverage limits (PBE-P2-8, stated in-file):
   - The unsupported state is modelled as a state dict carrying none of the keys
     the predicates read. That is the essential property the handlers produce;
     per-handler key sets are not reproduced individually.
+  - The node type a row names is the denial's label, not a provider lookup: outside P-UNSUP-AIM's five
+    tokens and P-UNSUP-TEXT, the rows model the denial on sonic-vm whatever SONiC's map declares. The
+    property proved, the core's record on a denial, does not depend on the real map; only the five tokens'
+    rows are bound to it (S2-3).
+  - P-UNSUP-TEXT stubs the provider's collect (a copy of SONiC's provider with its map and collect replaced);
+    it proves the core's denial path for the text leg, not SONiC's handler on a live guest.
 
 Exit 0 on all-pass; exit 1 on first failure.
 """
 import ast
+import dataclasses
 import os
 import sys
 import textwrap
@@ -92,9 +112,10 @@ class _FakeTime:
         return None
 
 
-def _denied_collect(*_a, **_k):
-    raise E.NosCapabilityUnsupported(
-        "sonic-vm", "evpn_mac_route_text", "capability not declared")
+def _denied_collect(rt, lab, node, ntype, request, seam):
+    # §4.5-e addendum 01, S2-3: the denial names the node type the row is aimed at and the kind the branch
+    # requests (the text leg's `evpn_mac_route_text`), not a fixed sonic-vm.
+    raise E.NosCapabilityUnsupported(ntype, request.kind, "capability not declared")
 
 
 _ns["time"] = _FakeTime
@@ -103,6 +124,7 @@ _ns["lab"] = None
 _ns["topo"] = {"nodes": [{"name": "r1", "type": "sonic-vm"}]}
 _ns["_nos_collect"] = _denied_collect
 _ns["_nos_ntype"] = lambda *_a, **_k: "sonic-vm"
+# (`topo`, `_nos_ntype` and `_nos_collect` are set per row by `_drive`.)
 exec("def _rit(test_name, src, t, record_fn):\n" + textwrap.indent(_body, "    "), _ns)
 rit = _ns["_rit"]
 
@@ -140,6 +162,14 @@ DECLS = {
     "route_not_advertised_to": {"prefix": "1.1.1.1/32", "peer": "10.9.9.1"},
 }
 
+# §4.5-e addendum 01, S2-3 (REQ-45E-76): the five tokens SONiC declares, the MAC kinds whose branch requests the
+# text-leg token, and the node type each row is aimed at. The EVPN rows move to nft-fw, which declares no capability
+# (cassian_model's registry); every other row keeps sonic-vm (coverage limits).
+FIVE = ("evpn_bgp_session_up", "evpn_vni_route_present", "evpn_mac_route_present", "evpn_mac_route_absent",
+        "evpn_mac_route_text")
+TEXT_LEG_KINDS = ("evpn_mac_route_present", "evpn_mac_route_absent", "evpn_mac_route_valid")
+ROW_NTYPE = {k: ("nft-fw" if k.startswith("evpn_") else "sonic-vm") for k in DECLS}
+
 # Controls that cannot pass in a lab-free harness -- see coverage limits.
 CONTROL_UNAVAILABLE = {"route_advertised_to", "route_not_advertised_to"}
 
@@ -148,7 +178,13 @@ REPAIRED = ("bgp_as_path", "bgp_community", "bgp_session_up", "interface_state",
             "ospf_neighbor_up", "route_present", "route_absent")
 
 
-def _drive(inv_type, expect, state, evidence):
+def _drive(inv_type, expect, state, evidence, ntype=None, collect=None):
+    ntype = ntype or ROW_NTYPE[inv_type]
+    rit.__globals__["topo"] = {"nodes": [{"name": "r1", "type": ntype}]}
+    rit.__globals__["_nos_ntype"] = lambda *_a, **_k: ntype
+    rit.__globals__["_nos_collect"] = collect or _denied_collect
+    if evidence.get("reason") == "unsupported_provider_capability":
+        evidence = dict(evidence, node_type=ntype)
     cap = {}
 
     def record_fn(**kw):
@@ -167,10 +203,10 @@ def _drive(inv_type, expect, state, evidence):
     try:
         v = rit("t1", "r1", dict(t), record_fn)
         return {"exit": None, "verdict": v, "rec": cap.get("verdict"),
-                "error": str(cap.get("error") or "")}
+                "error": str(cap.get("error") or ""), "meta": dict(cap.get("meta") or {})}
     except SystemExit as exc:
         return {"exit": exc.code, "verdict": None, "rec": cap.get("verdict"),
-                "error": str(cap.get("error") or "")}
+                "error": str(cap.get("error") or ""), "meta": dict(cap.get("meta") or {})}
 
 
 # ---- P-UNSUP-CAT: enumerate the class, do not sample it -------------------
@@ -182,6 +218,40 @@ check("P-UNSUP-CAT the driven type set is exactly the catalogue's (Site A)",
       len(DECLS) == len(M._INVARIANT_TYPES) and set(DECLS) == set(M._INVARIANT_TYPES))
 check("P-UNSUP-CAT the seven repaired types are all driven",
       all(ty in DECLS for ty in REPAIRED))
+
+# ---- P-UNSUP-AIM: no row drives a token SONiC declares as undeclared on a type that declares it (S2-3) ----
+from cassian_nos_types import CAP_IMPL, CAP_UNSUP, Observation, capability_for  # noqa: E402
+
+_SP = M.NOS_PROVIDERS["sonic-vm"]
+
+
+def _driven_undeclared(inv_type):
+    """The tokens a row drives as undeclared: its kind, where it is one of the five, and for the MAC kinds the
+    text-leg token the denial stub raises for."""
+    return ([inv_type] if inv_type in FIVE else []) + (["evpn_mac_route_text"] if inv_type in TEXT_LEG_KINDS else [])
+
+
+def _aim_breaches(row_ntype):
+    """Rows whose node type, in the real registry, declares a token the row drives as undeclared."""
+    bad = {}
+    for k in DECLS:
+        prov = M.NOS_PROVIDERS[row_ntype(k)]
+        declared = [tok for tok in _driven_undeclared(k) if capability_for(prov, tok).state != CAP_UNSUP]
+        if declared:
+            bad[k] = (row_ntype(k), declared)
+    return bad
+
+
+check("P-UNSUP-AIM each of the five tokens is declared IMPL in SONiC's real map (REQ-45E-76)",
+      all(capability_for(_SP, tok).state == CAP_IMPL for tok in FIVE))
+check("P-UNSUP-AIM the re-aimed rows are exactly the EVPN kinds', on nft-fw, which declares no capability",
+      {k for k, nt in ROW_NTYPE.items() if nt != "sonic-vm"} == {k for k in DECLS if k.startswith("evpn_")}
+      and all(ROW_NTYPE[k] == "nft-fw" for k in DECLS if k.startswith("evpn_"))
+      and not dict(M.NOS_PROVIDERS["nft-fw"].capabilities))
+_aim = _aim_breaches(lambda k: ROW_NTYPE[k])
+check("P-UNSUP-AIM no row drives one of the five as undeclared on a node type that declares it", not _aim)
+if _aim:
+    print("  P-UNSUP-AIM breaches: %r" % (_aim,))
 
 # ---- P-UNSUP-ALL + P-UNSUP-CTRL -----------------------------------------
 results = {}
@@ -202,12 +272,61 @@ for inv_type in DECLS:
             check(f"P-UNSUP-CTRL {rid} reaches the predicate when supported",
                   ctrl["exit"] is None)
 
+# ---- P-UNSUP-TEXT: row 78, the text-leg token removed from SONiC's map (outside P-UNSUP-CAT) ----
+_TEXT_JSON_EV = {"cmd": "vtysh -c 'show bgp l2vpn evpn route json'", "rc": 0, "parse_error": ""}
+
+
+def _text_leg(inv_type, with_token):
+    """Drive the engine's real `_nos_collect` against a copy of SONiC's provider whose map lacks (or keeps) the
+    text-leg token and whose collect is stubbed. The JSON leg (stubbed) answers with no matching route, so the
+    branch requests the text leg. The real provider and `E.nos_provider_for` are restored before returning."""
+    caps = dict(_SP.capabilities)
+    if not with_token:
+        caps.pop("evpn_mac_route_text", None)
+    seen = []
+
+    def _stub_collect(rt, lab, node, request):
+        seen.append(request.kind)
+        return Observation(kind=request.kind,
+                           data={"records": [{"mac": "aa:bb:cc:dd:ee:ff", "vni": 100}], "parse_error": ""},
+                           evidence={"cmd": "vtysh -c 'show bgp l2vpn evpn route'", "excerpt": "", "returncode": 0})
+
+    copy = dataclasses.replace(_SP, capabilities=caps, collect=_stub_collect)
+    saved = E.nos_provider_for
+    E.nos_provider_for = lambda ntype, seam: copy if ntype == "sonic-vm" else saved(ntype, seam)
+    try:
+        res = _drive(inv_type, "pass", {}, _TEXT_JSON_EV, ntype="sonic-vm", collect=E._nos_collect)
+    finally:
+        E.nos_provider_for = saved
+    return res, seen, set(_SP.capabilities) - set(caps)
+
+
+for _k in ("evpn_mac_route_present", "evpn_mac_route_absent"):
+    _rm, _rm_seen, _rm_diff = _text_leg(_k, with_token=False)
+    _ct, _ct_seen, _ct_diff = _text_leg(_k, with_token=True)
+    check(f"P-UNSUP-TEXT {_k}: the copy differs from SONiC's map by the text-leg token alone",
+          _rm_diff == {"evpn_mac_route_text"} and not _ct_diff)
+    check(f"P-UNSUP-TEXT {_k}: token removed -> the misuse record (verdict fail, misuse) and exit 2",
+          _rm["exit"] == 2 and _rm["rec"] == "fail" and _rm["meta"].get("misuse") is True
+          and _rm["error"] == "unsupported EVPN VNI/MAC-route evidence provider capability")
+    check(f"P-UNSUP-TEXT {_k}: token removed -> the provider's collect is never reached (denied in core)",
+          _rm_seen == [])
+    check(f"P-UNSUP-TEXT {_k}: control, token present -> the provider's collect answers the text leg, no exit 2",
+          _ct["exit"] is None and _ct_seen == ["evpn_mac_route_text"])
+check("P-UNSUP-TEXT SONiC's real map and the engine's provider lookup are restored",
+      "evpn_mac_route_text" in _SP.capabilities and M.NOS_PROVIDERS["sonic-vm"] is _SP
+      and E.nos_provider_for is M.nos_provider_for)
+
 # ---- P-UNSUP-NV: the harness can fail ------------------------------------
 _nv = _drive("bgp_as_path", "fail", HEALTHY, SUPPORTED_EV)
 check("P-UNSUP-NV a supported row does NOT exit 2 (harness would detect it)",
       _nv["exit"] is None)
 check("P-UNSUP-NV the four-quadrant seam still operates under support",
       _drive("route_present", "pass", HEALTHY, SUPPORTED_EV)["verdict"] == "pass")
+_nv_aim = _aim_breaches(lambda k: "sonic-vm")
+check("P-UNSUP-NV P-UNSUP-AIM is red on the rows aimed as before S2-3 (every row on sonic-vm): the five's rows",
+      set(_nv_aim) == {"evpn_bgp_session_up", "evpn_vni_route_present", "evpn_mac_route_present",
+                       "evpn_mac_route_absent", "evpn_mac_route_valid"})
 
 ok = True
 for name, passed in checks:

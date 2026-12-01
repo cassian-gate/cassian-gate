@@ -728,8 +728,9 @@ The deferred list is **derived** from the node's provider capability declaration
 not maintained by hand. For `sonic-vm` the implemented set is currently `bgp_neighbor`
 and `route_prefix` tests and the invariant types `bgp_session_up`,
 `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`,
-`route_present`, `route_absent`, `route_advertised_to` and
-`route_not_advertised_to`. A `sonic-vm` node with an
+`route_present`, `route_absent`, `route_advertised_to`,
+`route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`,
+`evpn_mac_route_present` and `evpn_mac_route_absent`. A `sonic-vm` node with an
 explicit `runtime: container` is rejected at validation (exit 2): set `runtime: vm`,
 or omit it.
 

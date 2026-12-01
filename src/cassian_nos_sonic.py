@@ -291,6 +291,15 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     # declare them keeps today's silence and its legs are never called.
     "status_bgp_summary": impl(),
     "status_routes": impl(),
+    # §4.5-e addendum 01, rule B26 (REQ-45E-76; rulings 45E-S13-R1, 45E-S19-R2): the four EVPN kinds whose handlers
+    # rules B23 and B24 wired with no token, and the text-leg token of rule B25's handler, declared in one commit with
+    # rule B22's read-back, which every one of the five runs first (`collect`). `evpn_mac_route_valid` and
+    # `ospf_neighbor_up` stay undeclared; no token is declared for parity.
+    "evpn_bgp_session_up": impl(),
+    "evpn_vni_route_present": impl(),
+    "evpn_mac_route_present": impl(),
+    "evpn_mac_route_absent": impl(),
+    "evpn_mac_route_text": impl(),
 }
 
 
@@ -2352,8 +2361,8 @@ def _sonic_collect_route_prefix(rt, lab, node, req: "ObservationRequest") -> "Ob
 
 
 # §4.5-e addendum 01, rule B23 (REQ-45E-72, -84; §2 rows 72, 84 and 86; rulings 45E-S11-R1, 45E-S12-R2, 45E-S13-R1,
-# 45E-S14-R1 to -R3). Wired below with NO capability token (45E-S13-R1): `_nos_collect` refuses the kind before
-# `provider.collect` is reached until rule B26 declares it, in one commit with rule B22's read-back.
+# 45E-S14-R1 to -R3). Wired below with no capability token in its own packet (45E-S13-R1); rule B26 declares it, in one
+# commit with rule B22's read-back, which `collect` runs before this handler.
 _EVPN_SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
 
 
@@ -2424,8 +2433,8 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
 
 
 # §4.5-e addendum 01, rule B24 (REQ-45E-73 to -75, -77; §2 rows 73 to 75 and 77; ruling 45E-S13-R1). Wired below with
-# NO capability token (45E-S13-R1): `_nos_collect` refuses the three kinds before `provider.collect` is reached until
-# rule B26 declares them, in one commit with rule B22's read-back.
+# no capability token in its own packet (45E-S13-R1); rule B26 declares the three kinds, in one commit with rule B22's
+# read-back, which `collect` runs before this handler.
 _EVPN_ROUTE_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route json")
 _EVPN_ROUTE_CMD = "vtysh -c 'show bgp l2vpn evpn route json'"
 _EVPN_MAC_ROUTE_KINDS = ("evpn_mac_route_present", "evpn_mac_route_absent")
@@ -2564,9 +2573,9 @@ def _sonic_collect_evpn_routes(rt, lab, node, req: "ObservationRequest") -> "Obs
     )
 
 
-# §4.5-e addendum 01, rule B25 (REQ-45E-78; §2 row 78; rulings 45E-S13-R1, 45E-S19-R1). Wired below with NO capability
-# token (45E-S13-R1): `_nos_collect` refuses `evpn_mac_route_text` before `provider.collect` is reached until rule B26
-# declares it, in one commit with rule B22's read-back.
+# §4.5-e addendum 01, rule B25 (REQ-45E-78; §2 row 78; rulings 45E-S13-R1, 45E-S19-R1). Wired below with no capability
+# token in its own packet (45E-S13-R1); rule B26 declares `evpn_mac_route_text`, in one commit with rule B22's
+# read-back, which `collect` runs before this handler.
 _EVPN_ROUTE_TEXT_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route")
 _EVPN_ROUTE_TEXT_CMD = "vtysh -c 'show bgp l2vpn evpn route'"
 _EVPN_ROUTE_TEXT_EXCERPT_CHARS = 2000
@@ -2644,22 +2653,158 @@ _SONIC_COLLECT_HANDLERS = {
     "route_absent": _sonic_collect_route_table,
     # H1-b3 script 1b: wired with no capability token (D-4; Q13 (a)).
     "route_prefix": _sonic_collect_route_prefix,
-    # §4.5-e addendum 01, rule B23 (packet 5): wired with no capability token (45E-S13-R1); rule B26 declares it.
+    # §4.5-e addendum 01, rule B23 (packet 5); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
     "evpn_bgp_session_up": _sonic_collect_evpn_bgp_session_up,
-    # §4.5-e addendum 01, rule B24 (packet 6): wired with no capability token (45E-S13-R1); rule B26 declares them.
+    # §4.5-e addendum 01, rule B24 (packet 6); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
     "evpn_vni_route_present": _sonic_collect_evpn_routes,
     "evpn_mac_route_present": _sonic_collect_evpn_routes,
     "evpn_mac_route_absent": _sonic_collect_evpn_routes,
-    # §4.5-e addendum 01, rule B25 (packet 7): wired with no capability token (45E-S13-R1); rule B26 declares it.
+    # §4.5-e addendum 01, rule B25 (packet 7); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
     "evpn_mac_route_text": _sonic_collect_evpn_routes_text,
 }
 
 
+# §4.5-e addendum 01, rule B22 (REQ-45E-79 to -81, -86, -104; §2 rows 79 to 81, 86 and 104; §6.6 row U8; LD-5 as
+# narrowed by D-5; rulings 45E-S13-R1 to -R3). The second read-back: before each of the four EVPN kinds and the text
+# leg, `collect` reads the guest's `bgpd` running configuration and passes the request to its handler only when the
+# EVPN block is there. A restart of `bgp` removes the lines the push applied (U11), and the EVPN reads would then
+# answer from a guest that takes no part in the EVPN control plane.
+_EVPN_READ_BACK_KINDS = (
+    "evpn_bgp_session_up", "evpn_vni_route_present", "evpn_mac_route_present", "evpn_mac_route_absent",
+    "evpn_mac_route_text",
+)
+_EVPN_RUNNING_CONFIG_CMD = "vtysh -c 'show running-config bgpd'"
+# U8 (§6.6, row U8; REQ-45E-80): the reason a not-found read-back gives, word for word.
+_EVPN_NOT_IN_RUNNING_CONFIG = (
+    "the EVPN lines are not in the guest's running configuration (a restart of bgp removes them); run cassian up again"
+)
+# REQ-45E-104: the value of the marker's `read_back_marker` key. It names the marker as one; nothing reads the value.
+_EVPN_READ_BACK_MARKER = "the EVPN block is not in the guest's running configuration"
+_RE_EVPN_ROUTER_BGP = re.compile(r"router bgp [0-9]+")
+_RE_EVPN_ACTIVATE = re.compile(r"neighbor (\S+) activate")
+
+
+def _evpn_block_lines(running: str) -> "set[str] | None":
+    """The lines, stripped of their indentation, inside the `address-family l2vpn evpn` block of a top-level
+    `router bgp <asn>` block (no `vrf`), or None when there is no such block.
+
+    Parsed as `_absent_fragment_lines` parses the guest's form (probe record 01 §7: one space before
+    `address-family`, two before each line inside it, then ` exit-address-family`): lines inside the block, never
+    whole-file bytes or positions (D23). The request carries no ASN, so any top-level `router bgp <asn>` line opens
+    the block it is looked for in.
+    """
+    in_router = in_family = found = False
+    block: "set[str]" = set()
+    for text in (running or "").splitlines():
+        stripped = text.strip()
+        if not text.startswith(" "):
+            in_router = bool(_RE_EVPN_ROUTER_BGP.fullmatch(stripped))
+            in_family = False
+            continue
+        if not in_router:
+            continue
+        if not text.startswith("  "):
+            in_family = stripped == "address-family l2vpn evpn"
+            found = found or in_family
+            continue
+        if in_family:
+            block.add(stripped)
+    return block if found else None
+
+
+def _evpn_block_found(running: str, peer_ips: "list[str] | tuple[str, ...]") -> bool:
+    """REQ-45E-79's "found": the `address-family l2vpn evpn` line, `advertise-all-vni` and at least one
+    `neighbor <ip> activate` in the block, and, where the request carries a peer address, that peer's line: a
+    `neighbor <ip> activate` for an address of `peer_ips`, the addresses the session check matches its peer by
+    (rule B23; `cassian_nos_frr` L1124-L1126). The neighbour is taken as the guest prints it and compared as text:
+    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7)."""
+    block = _evpn_block_lines(running)
+    if block is None or "advertise-all-vni" not in block:
+        return False
+    activated = {m.group(1) for m in (_RE_EVPN_ACTIVATE.fullmatch(line) for line in block) if m}
+    if not activated:
+        return False
+    wanted = {str(ip).strip() for ip in (peer_ips or []) if str(ip).strip()}
+    return not wanted or bool(wanted & activated)
+
+
+def _evpn_read_back_marker() -> dict:
+    """REQ-45E-104: named as a marker (`read_back_marker`), no route and no session; `mac` and `vni` are None, so it
+    matches no MAC, no VNI and no peer. It lives in memory only: the engine's collection-failure record does not
+    carry it, and it is written to no artifact."""
+    return {"read_back_marker": _EVPN_READ_BACK_MARKER, "mac": None, "vni": None}
+
+
+def _evpn_read_back_failed(req: "ObservationRequest", rc: "Any", reason: str) -> "Observation":
+    """The observation a read-back that did not find the block, or got no answer, gives in place of the handler's
+    (rule B22; LD-5 as narrowed by D-5): `probe_ok` False; `reason` as `parse_error`, where the engine reads it --
+    `evidence` for the session kind and the three JSON route kinds, `data` for the text leg (S2-9); a return code of
+    0 or none; the read-back's command as `cmd`; and, for the session kind and the three JSON route kinds only, one
+    read-back marker in the list the engine reads for that kind (`evidence.neighbors`, `data.evidence_entries`), so
+    that the engine reaches its collection-failure record (`<kind> collection failed on '<node>': <reason>`) and the
+    run continues. The text leg carries no marker (D-5): its `records` stay empty. Each keeps its handler's keys."""
+    if req.kind == "evpn_mac_route_text":
+        return Observation(
+            kind=req.kind,
+            data={"records": [], "parse_error": reason},
+            evidence={"cmd": _EVPN_RUNNING_CONFIG_CMD, "excerpt": "", "returncode": rc},
+        )
+    if req.kind == "evpn_bgp_session_up":
+        return Observation(
+            kind=req.kind,
+            data={"peer": str(req.params.get("peer") or "").strip(), "present": False, "neighbors": []},
+            evidence=dict({"cmd": _EVPN_RUNNING_CONFIG_CMD, "rc": rc, "parse_error": reason,
+                           "neighbors": [_evpn_read_back_marker()]}, probe_ok=False),
+        )
+    return Observation(
+        kind=req.kind,
+        data={"mac": str(req.params.get("mac") or "").strip().lower(), "vni_i": req.params.get("vni_i"),
+              "present": False, "evidence_entries": [_evpn_read_back_marker()]},
+        evidence=dict({"cmd": _EVPN_RUNNING_CONFIG_CMD, "rc": rc, "parse_error": reason}, probe_ok=False),
+    )
+
+
+def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest") -> "Observation | None":
+    """Rule B22: one read of `show running-config bgpd` before the request's handler. None when the block is found;
+    otherwise the observation `_evpn_read_back_failed` gives.
+
+    NO ANSWER (row 86; 45E-S13-R2, -R3). A non-zero exit, or output that is empty or only white space, is no answer:
+    a collection failure with this read's own reason, `` `vtysh` exited <rc> reading the running configuration `` or
+    `the running configuration read printed nothing`, in the not-found observation's shape. A non-zero exit's code
+    travels in the reason; `rc` is None, so the engine's return-code misuse check is not what reports it. An answer
+    without the block gives the not-found observation with U8 as its reason (REQ-45E-79, -80).
+
+    It never pushes, restarts or waits (REQ-45E-81): a read-back that does not find the lines never re-applies them.
+
+    COVERAGE LIMITS (PBE-P2-8). It sees that the lines are in the running configuration, not that FRR acted on them.
+    It does not see a change that removes one peer's line and leaves the block, except the requested peer's line of
+    a session check. It does not see a loss between this read and the read it guards, within one test: with an empty
+    JSON list the run then ends in the engine's misuse exit (exit 2, attributed to normalisation), and otherwise the
+    test reads the JSON answer (S2-4); the next EVPN read reports the loss (U11). The engine never reads the text
+    leg's own usability flag, so the text leg's read-back cannot fail a record by itself: for the MAC kinds the
+    record comes from the JSON leg's read-back, which runs first in the same test. STDOUT only (F-45C-C3-20).
+    """
+    rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+    if rc != 0:
+        return _evpn_read_back_failed(req, None, f"`vtysh` exited {rc} reading the running configuration")
+    if not (running or "").strip():
+        return _evpn_read_back_failed(req, 0, "the running configuration read printed nothing")
+    peer_ips = req.params.get("peer_ips") if req.kind == "evpn_bgp_session_up" else ()
+    if _evpn_block_found(running, peer_ips or ()):
+        return None
+    return _evpn_read_back_failed(req, 0, _EVPN_NOT_IN_RUNNING_CONFIG)
+
+
 def collect(rt, lab, node, req: "ObservationRequest") -> "Observation":
-    """The single SONiC collection entry. A kind with no handler is refused."""
+    """The single SONiC collection entry. A kind with no handler is refused. Before the four EVPN kinds and the text
+    leg, rule B22's read-back runs first (`_evpn_read_back`)."""
     handler = _SONIC_COLLECT_HANDLERS.get(req.kind)
     if handler is None:
         return deferred_leg(f"collect:{req.kind}", "§4.5-d/-e")()
+    if req.kind in _EVPN_READ_BACK_KINDS:
+        failed = _evpn_read_back(rt, lab, node, req)
+        if failed is not None:
+            return failed
     return handler(rt, lab, node, req)
 
 

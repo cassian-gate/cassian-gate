@@ -44,6 +44,12 @@ Sections:
             startswith("son") that drops last_error after the copy) and V21b
             (last_error dropped for every NOS after the copy), each rebuilt
             in-process from the shipped engine source.
+  R-EVPN    §4.5-e addendum 01 (rows 73, 74 and 77's engine-path render; rule B26 declares the kinds): for
+            evpn_vni_route_present and evpn_mac_route_present, the engine's own run_invariant_test on a sonic-vm
+            vantage, over captured route reads, fails the check; its record renders observed state from SONiC's
+            read on s1 (rule B22's read-back first, which only SONiC's provider makes), and the rendered block equals
+            the one the engine renders for an frr vantage over the same bytes. NV: the frr vantage's own run, a
+            source node that is the FRR leaf, and dropped routes.
   R-NV      mutations that MUST fail: a dropped key and a renamed key per
             invariant kind, a dropped `observed` for bgp_neighbor and a dropped
             `routes` for route_prefix. Each
@@ -506,6 +512,136 @@ for _tag, _ins in (
     if _det:
         print("MUTATION-FAIL: %s (last_error dropped after the copy)" % _tag)
     check("R-ENGINE NV %s is detected by the engine-path leg" % _tag, _det)
+
+# ---------------------------------------------------------------- R-EVPN
+# §4.5-e addendum 01, rules B24 and B26 (rows 73, 74 and 77's engine-path render; the founder's ruling of 2026-11-24,
+# 10:38: the lab-free leg of rows 73 and 74 is RENDER's). Lands with rule B26, which declares the kinds. Inputs: the
+# COLL captures of tests/fixtures/sonic-4_5e-add01/ (route JSON [005], [014]; route text [015]; the running
+# configuration [017]). The engine's own run_invariant_test (cmd_test's nested functions, extracted from the shipped
+# engine source as tests/unusable_read_sweep_proof.py does) evaluates a failing check on a sonic-vm vantage and,
+# over the same bytes, on an frr vantage; the failed record renders through _format_test_summary.
+# COVERAGE LIMIT (PBE-P2-8): one image's captures; the engine's observed_state for these kinds is core-built from the
+# evidence entries (filtered to declared host MACs), so the parity shown is of that payload, not of _obs.data.
+FIX4 = os.path.join(_HERE, "fixtures", "sonic-4_5e-add01")
+
+
+def load4(name):
+    with open(os.path.join(FIX4, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+EVPN_RT_CONV = load4("evpn_route_converged.out")       # [005]: h1's MAC present in VNI 10100
+EVPN_RT_WDRN = load4("evpn_route_mac_withdrawn.out")    # [014]: h1's MAC withdrawn
+EVPN_TXT_WDRN = load4("evpn_route_text_mac_withdrawn.out")   # [015]
+EVPN_RUNCFG = load4("evpn_running_config_block.out")    # [017]: the EVPN block present
+EVPN_H1, EVPN_H2, EVPN_VNI, EVPN_NOVNI = "00:11:22:33:48:01", "00:11:22:33:48:02", 10100, 10200
+# kind -> (route JSON, the test's declared fields): each a failing check (expect pass)
+EVPN_CASES = {
+    "evpn_vni_route_present": (EVPN_RT_CONV, {"vni": EVPN_NOVNI}),             # row 73: VNI 10200 never configured
+    "evpn_mac_route_present": (EVPN_RT_WDRN, {"mac": EVPN_H1, "vni": EVPN_VNI}),  # row 74: h1's MAC withdrawn
+}
+
+
+class EvpnRt:
+    """Answers by argv: the running configuration ([017]), the route JSON read and the route text read ([015]);
+    records (node, argv)."""
+
+    def __init__(self, route_json):
+        self.route_json, self.calls = route_json, []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.calls.append((node, list(argv)))
+        cmd = " ".join(argv)
+        out = (EVPN_RUNCFG if "running-config" in cmd else self.route_json if cmd.endswith("route json")
+               else EVPN_TXT_WDRN if cmd.endswith("l2vpn evpn route") else "")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="banner")
+
+
+def _ct_children(src):
+    tree = ast.parse(src)
+    lines = src.splitlines(keepends=True)
+    ct = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_test"]
+    if len(ct) != 1:
+        return {}
+    return {n.name: textwrap.dedent("".join(lines[n.lineno - 1:n.end_lineno]))
+            for n in ct[0].body if isinstance(n, ast.FunctionDef)}
+
+
+_CT_CHILDREN = _ct_children(_ENG_SRC_R)
+
+
+def engine_evpn(kind, ntype):
+    """The engine's own record for a failing `kind` on an `ntype` vantage s1, over EVPN_CASES' bytes."""
+    route_json, fields = EVPN_CASES[kind]
+    rt, cap = EvpnRt(route_json), {}
+    ns = dict(E.__dict__)
+    for name, seg in _CT_CHILDREN.items():
+        try:
+            exec(compile(seg, "<R-EVPN:%s>" % name, "exec"), ns)
+        except Exception:  # noqa: BLE001 -- a child the harness does not need
+            pass
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw),
+              topo={"name": "r-evpn", "nodes": [{"name": "s1", "type": ntype}, {"name": "l2", "type": "frr"},
+                                                {"name": "h1", "type": "host", "mac": EVPN_H1},
+                                                {"name": "h2", "type": "host", "mac": EVPN_H2}],
+                    "links": [{"endpoints": ["l2:eth1", "s1:eth1"], "ipv4": ["10.0.0.0/31", "10.0.0.1/31"]}]},
+              retry_until=lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn()))
+    t = dict({"name": "r-" + kind, "kind": "invariant", "type": kind, "src": "s1", "expect": "pass",
+              "timeout_s": 0}, **fields)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-" + kind, src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return cap, rt
+
+
+def evpn_render(cap):
+    """The record as results.json carries it, rendered; returns (summary text, observed block)."""
+    rec = {"name": cap.get("name"), "kind": cap.get("kind"), "from": cap.get("src"), "to": cap.get("dst"),
+           "expected": cap.get("expected"), "observed": cap.get("observed"), "verdict": cap.get("verdict"),
+           "duration_ms": 0, "error": cap.get("error"), "evidence": cap.get("evidence"), "meta": cap.get("meta"),
+           "observed_state": cap.get("observed_state"), "observed_state_truncated": False}
+    text = T._format_test_summary(_results(rec))
+    return text, rendered_block(text)[0]
+
+
+def evpn_leg_ok(kind, cap, rt, frr_block):
+    """Rows 73, 74: the SONiC vantage's failed record renders observed state, from SONiC's own read (the read-back
+    of rule B22, which only SONiC's provider makes, then the route read, both on s1). Row 77: the rendered block
+    equals the one the engine renders for the frr vantage over the same bytes."""
+    text, block = evpn_render(cap)
+    os_ = cap.get("observed_state") or {}
+    nodes = {n for n, _a in rt.calls}
+    return (cap.get("verdict") == "fail" and "_raised" not in cap and bool(block)
+            and os_.get("source_node") == "s1" and os_.get("type") == kind
+            and rt.calls and rt.calls[0][1] == list(S._EVPN_RUNNING_CONFIG_ARGV) and nodes == {"s1"}
+            and ["vtysh", "-c", "show bgp l2vpn evpn route json"] in [a for _n, a in rt.calls]
+            and block == frr_block)
+
+
+for _k in EVPN_CASES:
+    _fcap, _frt = engine_evpn(_k, "frr")
+    _ftext, _fblock = evpn_render(_fcap)
+    check("R-EVPN %s: on an frr vantage over the same bytes, the engine fails the check and renders observed state "
+          "(the reference)" % _k, _fcap.get("verdict") == "fail" and bool(_fblock)
+          and all(" ".join(a) != "vtysh -c show running-config bgpd" for _n, a in _frt.calls))
+    _scap, _srt = engine_evpn(_k, "sonic-vm")
+    check("R-EVPN %s: on the sonic-vm vantage the engine's own failed record renders observed state, from SONiC's "
+          "read on s1 (the read-back first, then the route read), and the block equals the frr vantage's over the "
+          "same bytes (rows %s, 77)" % (_k, "73" if _k == "evpn_vni_route_present" else "74"),
+          evpn_leg_ok(_k, _scap, _srt, _fblock))
+    # R-NV for R-EVPN: an FRR-vantage record (no read-back), a record whose source node is the FRR leaf, and a block
+    # with the routes dropped are each detected.
+    _wrong_node = dict(_scap, observed_state=dict(_scap.get("observed_state") or {}, source_node="l2"))
+    _no_routes = dict(_scap, observed_state=dict(_scap.get("observed_state") or {}, evpn_routes=[]))
+    _nv = (not evpn_leg_ok(_k, _fcap, _frt, _fblock), not evpn_leg_ok(_k, _wrong_node, _srt, _fblock),
+           bool((_scap.get("observed_state") or {}).get("evpn_routes")) and not evpn_leg_ok(_k, _no_routes, _srt, _fblock))
+    for _lbl, _d in zip(("the FRR vantage's own run", "source_node the FRR leaf", "evpn_routes dropped"), _nv):
+        if _d:
+            print("MUTATION-FAIL: R-EVPN %s %s" % (_k, _lbl))
+    check("R-NV R-EVPN %s: the FRR vantage's own run, a source node that is the FRR leaf, and dropped routes are each "
+          "detected" % _k, all(_nv))
 
 # ---------------------------------------------------------------- summary
 for name, ok in checks:

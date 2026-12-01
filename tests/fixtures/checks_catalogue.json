@@ -613,8 +613,8 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'evpn_bgp_session_up' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
-          "state": "not implemented"
+          "reason": null,
+          "state": "implemented"
         }
       }
     },
@@ -696,8 +696,8 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'evpn_mac_route_absent' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
-          "state": "not implemented"
+          "reason": null,
+          "state": "implemented"
         }
       }
     },
@@ -779,8 +779,8 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'evpn_mac_route_present' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
-          "state": "not implemented"
+          "reason": null,
+          "state": "implemented"
         }
       }
     },
@@ -937,8 +937,8 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'evpn_vni_route_present' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
-          "state": "not implemented"
+          "reason": null,
+          "state": "implemented"
         }
       }
     },

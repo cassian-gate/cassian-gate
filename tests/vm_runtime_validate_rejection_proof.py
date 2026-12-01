@@ -383,6 +383,17 @@ def main():
                           "src": "s1", "prefix": "198.18.0.0/24"},
         "route_absent": {"kind": "invariant", "type": "route_absent",
                          "src": "s1", "prefix": "198.18.1.0/24"},
+        # §4.5-e addendum 01, rule B26 (REQ-45E-76; ruling 45E-S13-R5): the four EVPN kinds SONiC declares, one
+        # ACCEPT case each. The text-leg token is not a check kind. evpn_mac_route_valid stays undeclared and stays
+        # in (b)'s still-gated set (rule B31: refused as today).
+        "evpn_bgp_session_up": {"kind": "invariant", "type": "evpn_bgp_session_up",
+                                "src": "s1", "peer": "r1"},
+        "evpn_vni_route_present": {"kind": "invariant", "type": "evpn_vni_route_present",
+                                   "src": "s1", "vni": 100},
+        "evpn_mac_route_present": {"kind": "invariant", "type": "evpn_mac_route_present",
+                                   "src": "s1", "mac": "aa:bb:cc:dd:ee:ff", "vni": 100},
+        "evpn_mac_route_absent": {"kind": "invariant", "type": "evpn_mac_route_absent",
+                                  "src": "s1", "mac": "aa:bb:cc:dd:ee:ff", "vni": 100},
     }
     # (a) one case per flipped kind: validate-ACCEPT on a vm node.
     for _k, _t in _flip.items():
@@ -433,6 +444,14 @@ def main():
     _tm_univ = {"src": "s1", "prefix": "10.0.0.0/24", "dst": "10.0.0.1", "neighbor": "2.2.2.2",
                 "interface": "eth1", "peer": "r1", "mac": "aa:bb:cc:dd:ee:ff", "vni": 100,
                 "vtep": "10.0.0.9"}
+
+    # §4.5-e addendum 01, rule B26: once the four EVPN kinds are declared, the derived pool is evpn_mac_route_valid
+    # and interface_state. interface_state takes a closed key set and wants `node`, so the universe above is refused
+    # by its own input check before the runtime gate; it is declared as case (a) declares it, which reaches the gate.
+    def _tm_decl(ty):
+        if ty == "interface_state":
+            return {"node": "s1", "interface": "eth1"}
+        return dict(_tm_univ)
     check("Q25 (b)-NV too-much pool: at least two un-flipped invariant types (derived)",
           len(_tm_pool) >= 2)
     _saved = dict(_sp.capabilities)
@@ -453,9 +472,9 @@ def main():
         # fires first, case (g)).
         _tm_a, _tm_b = (_tm_pool + [None, None])[:2]
         _sp.capabilities[_tm_a] = _impl_tok()  # too-much: declare an un-flipped
-        _o2, _m2 = _validate(dict(_tm_univ, name="nv-tm-a", kind="invariant", type=_tm_a))
+        _o2, _m2 = _validate(dict(_tm_decl(_tm_a), name="nv-tm-a", kind="invariant", type=_tm_a))
         _ok2 = _o2 == "ok"
-        _o3, _m3 = _validate(dict(_tm_univ, name="nv-tm-b", kind="invariant", type=_tm_b))
+        _o3, _m3 = _validate(dict(_tm_decl(_tm_b), name="nv-tm-b", kind="invariant", type=_tm_b))
         _ok3 = _o3 == "die" and _tm_a not in _listed(_m3)[1] \
             and _tm_b in _listed(_m3)[1]
     finally:
