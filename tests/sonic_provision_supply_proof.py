@@ -51,6 +51,22 @@ found; two in-proof mutants restore packet 4's forms. COVERAGE LIMIT
 (PBE-P2-8): the stand-in's answers carry the shapes probe record 01 measured,
 but they are built here, not captured; the guest's own answers are the LIVE
 proof's (§15.2 rows 67 and 70).
+
+Rulings 45E-S24-R1 to -R4 (session-24 rulings notes 1 to 3; packet 13): before
+the push, `provision` waits, bounded, until the guest's running configuration
+carries a `neighbor <ip> remote-as` line for each session-set peer inside the
+`router bgp <asn>` block. The stand-in answers that read before the push from
+its own script, and the read-back after the push as before; a reconcile restart
+starts the script again. The S24 legs drive the wait both ways on the fake
+clock: neighbours that appear late, never, or only outside the block; reads
+with no answer, polled again and, at the bound, reported as no answer; the
+failure reporting the last read; two peers named in the order handed. Four
+in-proof mutants (the wait removed, R2's text for every bound, a whole-file
+match, a match on any `neighbor <ip>` line) turn their legs red. Three B21
+legs are re-aimed to the added read: the order (12 calls), its non-vacuity,
+and the second `provision`. COVERAGE LIMIT (PBE-P2-8): the stop state is the
+one the session-24 lab trials read (a `router bgp` block with no neighbour);
+the guest's own timing is the LIVE proof's.
 """
 import contextlib
 import inspect
@@ -750,15 +766,24 @@ _U7_REQUIRED = "required: check the peer's EVPN configuration for this node, the
 _U7 = (_NL.join(["ERROR: SONiC EVPN session did not negotiate after the push", "node: leaf1",
                  "reason: 172.16.0.0: Established, EVPN family advertised; after 30s (bound 30s)"]) + _NL
        + _U7_DETAIL + _U7_REQUIRED)
+# 45E-S24-R1: the running configuration before the push, derived from _RUNNING_OK: the EVPN block removed (what
+# bgpd holds once bgpcfgd has rendered the neighbour), and that with the neighbour removed too (the stop state the
+# session-24 lab trials read: `router bgp <asn>` and no `neighbor` line).
+_RUNNING_PRE = _RUNNING_OK.replace(_NL.join([" address-family l2vpn evpn", "  neighbor 172.16.0.0 activate",
+                                             "  advertise-all-vni", " exit-address-family"]) + _NL, "")
+_RUNNING_NO_NBR = _RUNNING_PRE.replace(" neighbor 172.16.0.0 remote-as 65100" + _NL, "")
 
 
 class _EvpnGuest(FakeRuntime):
     """Recording stand-in guest for rule B21. `polls`: the peer's (state, capability key) at each EVPN summary
-    read, the last repeating; a state of None leaves the peer out of the summary."""
+    read, the last repeating; a state of None leaves the peer out of the summary. `pre` (45E-S24-R1): the
+    (rc, stdout) answers to the running-configuration read before the push, in order, the last repeating; a
+    reconcile restart starts it again. After the push the same read answers `running` with `running_rc`."""
 
     def __init__(self, rib, push_rc=0, running=_RUNNING_OK, polls=(("Established", "advertisedAndReceived"),),
-                 running_rc=0, summary=None, neighbour=None):
+                 running_rc=0, summary=None, neighbour=None, pre=((0, _RUNNING_PRE),)):
         FakeRuntime.__init__(self, rib_script=[(0, rib)])
+        self.pre, self.pre_n, self.pushed = list(pre), 0, False
         self.push_rc, self.running, self.polls, self.summaries = push_rc, running, list(polls), 0
         # 45E-S11-R4's cases: the read-back's return code; for the summary and the neighbour read, an override
         # (rc, stdout, polls): stdout None keeps the built answer, so a non-zero exit with a full answer can be
@@ -775,9 +800,17 @@ class _EvpnGuest(FakeRuntime):
 
     def exec(self, lab, node, argv, check=False, capture_output=True, interactive=False, timeout_s=None):
         joined = " ".join(argv)
+        if tuple(argv) == S._BGP_RECONCILE_ARGV:
+            self.pre_n, self.pushed = 0, False
         if list(argv[:3]) == ["vtysh", "-c", "configure terminal"]:
             self.calls.append(list(argv))
+            self.pushed = True
             return _CP(rc=self.push_rc)
+        if list(argv) == _READBACK_ARGV and not self.pushed:
+            self.calls.append(list(argv))
+            rc, out = self.pre[min(self.pre_n, len(self.pre) - 1)]
+            self.pre_n += 1
+            return _CP(rc=rc, out=out)
         if list(argv) == _READBACK_ARGV:
             self.calls.append(list(argv))
             return _CP(rc=self.running_rc, out=self.running)
@@ -832,9 +865,9 @@ def _b21_order():
     g = _EvpnGuest(_leaf_rib())
     code, err, _clk = _b21_run(g)
     c, j = g.calls, _joined(g)
-    ok = (code is None and len(c) == 11 and c[3][:2] == ["sh", "-c"] and c[4][:3] == ["sudo", "config", "load"]
-          and tuple(c[5]) == S._BGP_RECONCILE_ARGV and j[6] == _RIB_JOINED and c[7] == _PUSH_MEASURED
-          and c[8] == _READBACK_ARGV and j[9] == _SUMMARY_JOINED and j[10] == _NBR_JOINED
+    ok = (code is None and len(c) == 12 and c[3][:2] == ["sh", "-c"] and c[4][:3] == ["sudo", "config", "load"]
+          and tuple(c[5]) == S._BGP_RECONCILE_ARGV and j[6] == _RIB_JOINED and c[7] == _READBACK_ARGV
+          and c[8] == _PUSH_MEASURED and c[9] == _READBACK_ARGV and j[10] == _SUMMARY_JOINED and j[11] == _NBR_JOINED
           and tuple(_READBACK_ARGV) == getattr(S, "_EVPN_RUNNING_CONFIG_ARGV", None))
     return ok, "exit %r; calls %d; heads %s; stderr %r" % (code, len(c), [x[:3] for x in c], err[-200:])
 
@@ -843,10 +876,10 @@ def _b21_order_nv():
     g = _EvpnGuest(_leaf_rib())
     _b21_run(g)
     c = list(g.calls)
-    if len(c) != 11:
+    if len(c) != 12:
         return False, "calls %d" % len(c)
-    swapped = c[:5] + [c[7], c[6], c[5]] + c[8:]
-    red = not (tuple(swapped[5]) == S._BGP_RECONCILE_ARGV and swapped[7] == _PUSH_MEASURED)
+    swapped = c[:5] + [c[8], c[6], c[7], c[5]] + c[9:]
+    red = not (tuple(swapped[5]) == S._BGP_RECONCILE_ARGV and swapped[8] == _PUSH_MEASURED)
     return red, "the order check reads the push before the restart as wrong: %s" % red
 
 
@@ -1010,8 +1043,202 @@ def _b21_second():
     rs = [i for i, x in enumerate(c) if tuple(x) == S._BGP_RECONCILE_ARGV]
     ps = [i for i, x in enumerate(c) if x == _PUSH_MEASURED]
     bs = [i for i, x in enumerate(c) if x == _READBACK_ARGV]
-    ok = (code is None and len(rs) == len(ps) == len(bs) == 2 and rs[0] < ps[0] < bs[0] < rs[1] < ps[1] < bs[1])
-    return ok, "restarts %r; pushes %r; read-backs %r" % (rs, ps, bs)
+    # 45E-S24-R1: each call reads the running configuration once before its push (the wait) and once after (the
+    # read-back).
+    ok = (code is None and len(rs) == len(ps) == 2 and len(bs) == 4
+          and rs[0] < bs[0] < ps[0] < bs[1] < rs[1] < bs[2] < ps[1] < bs[3] and bs[0] == ps[0] - 1 == bs[1] - 2
+          and bs[2] == ps[1] - 1 == bs[3] - 2)
+    return ok, "restarts %r; pushes %r; running-configuration reads %r" % (rs, ps, bs)
+
+
+# --- 45E-S24-R1 to -R4 (session-24 rulings notes 1 to 3; packet 13): the pre-push wait for the neighbours ---------
+_S24_HEAD = "ERROR: SONiC BGP did not take the session peers before the EVPN push" + _NL + "node: leaf1" + _NL
+# 45E-S24-R2's required action is, word for word, U5's and U6's.
+_S24_ABSENT_DETAIL = ("detail: the EVPN lines activate these peers and were not pushed, so this node takes no part in "
+                      "the EVPN control plane" + _NL)  # 45E-S24-R3
+_S24_NOANS_DETAIL = ("detail: nothing was read, so whether BGP holds the session peers is not known; the EVPN lines "
+                     "were not pushed, so this node takes no part in the EVPN control plane" + _NL)  # 45E-S24-R4
+_S24_ABSENT = (_S24_HEAD + "reason: 1 of 1 session peers have no neighbor in the running configuration after 30s "
+               "(bound 30s): 172.16.0.0" + _NL + _S24_ABSENT_DETAIL + _REQ_U5_U6)
+_S24_NOANS_RC1 = (_S24_HEAD + "reason: the running configuration read gave no answer after 30s (bound 30s): `vtysh` "
+                  "exited 1" + _NL + _S24_NOANS_DETAIL + _REQ_U5_U6)
+_S24_NOANS_EMPTY = (_S24_HEAD + "reason: the running configuration read gave no answer after 30s (bound 30s): it "
+                    "printed nothing" + _NL + _S24_NOANS_DETAIL + _REQ_U5_U6)
+# The neighbour line only outside the block, or of another kind: in a `router bgp` block of another ASN; in a VRF's
+# block of the same ASN; and a `neighbor <ip> description` line where the `remote-as` line would be.
+_RUNNING_NBR_OTHER_AS = _RUNNING_PRE.replace("router bgp 65100", "router bgp 65200")
+_RUNNING_NBR_VRF = _RUNNING_NO_NBR + _NL.join(["router bgp 65100 vrf Vrf1", " neighbor 172.16.0.0 remote-as 65100",
+                                               "exit", "!"]) + _NL
+_RUNNING_NBR_OTHER_KIND = _RUNNING_PRE.replace(" neighbor 172.16.0.0 remote-as 65100",
+                                               " neighbor 172.16.0.0 description spine1")
+_OUTSIDE = (("another ASN's block", _RUNNING_NBR_OTHER_AS), ("a VRF's block", _RUNNING_NBR_VRF),
+            ("a description line", _RUNNING_NBR_OTHER_KIND))
+
+
+def _pre_reads(guest):
+    """The running-configuration reads issued before the first push (all of them if there was no push)."""
+    c = guest.calls
+    end = c.index(_PUSH_MEASURED) if _PUSH_MEASURED in c else len(c)
+    return [x for x in c[:end] if x == _READBACK_ARGV]
+
+
+def _s24_case(pre):
+    g = _EvpnGuest(_leaf_rib(), pre=pre)
+    code, err, clk = _b21_run(g)
+    return code, err, len(_pre_reads(g)), clk.sleeps, _PUSH_MEASURED in g.calls, g
+
+
+def _s24_late():
+    code, err, n, sleeps, pushed, g = _s24_case(((0, _RUNNING_NO_NBR), (0, _RUNNING_PRE)))
+    c = g.calls
+    ok = (code is None and n == 2 and sleeps == [S._CONVERGENCE_POLL_INTERVAL_S] and pushed
+          and c[c.index(_PUSH_MEASURED) - 1] == _READBACK_ARGV and c[c.index(_PUSH_MEASURED) - 2] == _READBACK_ARGV)
+    return ok, "exit %r; reads before the push %d; sleeps %r; stderr %r" % (code, n, sleeps, err[-200:])
+
+
+def _s24_bound():
+    code, err, n, sleeps, pushed, g = _s24_case(((0, _RUNNING_NO_NBR),))
+    ok = (code == 2 and err == _S24_ABSENT and n == 31 and sleeps == [S._CONVERGENCE_POLL_INTERVAL_S] * 30
+          and not pushed and _SUMMARY_JOINED not in _joined(g))
+    return ok, "exit %r; reads %d; sleeps %d; pushed %s; stderr %r" % (code, n, len(sleeps), pushed, err[-420:])
+
+
+def _s24_noans():
+    cases = (("exit 1, nothing printed", (1, ""), _S24_NOANS_RC1),
+             ("exit 1, the whole configuration printed", (1, _RUNNING_PRE), _S24_NOANS_RC1),
+             ("exit 0, nothing printed", (0, ""), _S24_NOANS_EMPTY),
+             ("exit 0, white space only", (0, "  " + _NL + _NL), _S24_NOANS_EMPTY))
+    seen = []
+    for label, ans, want in cases:
+        code, err, n, sleeps, pushed, _g = _s24_case((ans,))
+        seen.append((label, code == 2 and err == want and n == 31 and len(sleeps) == 30 and not pushed,
+                     err[-160:]))
+    return all(s[1] for s in seen), " | ".join("%s: %s %r" % s for s in seen)
+
+
+def _s24_last_read():
+    a = _s24_case(((1, ""), (1, ""), (0, ""), (0, _RUNNING_NO_NBR)))
+    b = _s24_case(((0, _RUNNING_NO_NBR), (0, _RUNNING_NO_NBR), (0, _RUNNING_NO_NBR), (1, "")))
+    ok = a[0] == 2 and a[1] == _S24_ABSENT and not a[4] and b[0] == 2 and b[1] == _S24_NOANS_RC1 and not b[4]
+    return ok, "no answer, then answered without the neighbour: %r | answered, then no answer: %r" % (
+        a[1][-140:], b[1][-140:])
+
+
+def _s24_noans_then_present():
+    code, err, n, sleeps, pushed, _g = _s24_case(((1, ""), (0, ""), (0, _RUNNING_PRE)))
+    ok = code is None and n == 3 and sleeps == [S._CONVERGENCE_POLL_INTERVAL_S] * 2 and pushed
+    return ok, "exit %r; reads before the push %d; sleeps %r; stderr %r" % (code, n, sleeps, err[-200:])
+
+
+def _s24_outside():
+    seen = []
+    for label, running in _OUTSIDE:
+        code, err, n, _sleeps, pushed, _g = _s24_case(((0, running),))
+        seen.append((label, code == 2 and err == _S24_ABSENT and n == 31 and not pushed))
+    return all(s[1] for s in seen), "; ".join("%s: %s" % s for s in seen)
+
+
+class _RunningOnly:
+    """A guest that answers every read with one running configuration; records the reads."""
+
+    def __init__(self, running):
+        self.running, self.calls = running, []
+
+    def exec(self, lab, node, argv, check=False, capture_output=True, interactive=False, timeout_s=None):
+        self.calls.append(list(argv))
+        return _CP(out=self.running)
+
+
+_TWO_HEAD = _NL.join(["!", "router bgp 65100", " neighbor 172.16.0.0 remote-as 65100",
+                      " neighbor 172.16.0.2 remote-as 65100", "exit", "!"]) + _NL
+
+
+def _s24_two(running, peers):
+    rt_ = _RunningOnly(running)
+    code, err, clk = _on_fake_clock(
+        lambda: S._await_session_peer_neighbors(rt_, "lab", "leaf1", "router bgp 65100", list(peers)))
+    return code, err, len(rt_.calls), len(clk.sleeps)
+
+
+def _s24_two_peers():
+    one = _TWO_HEAD.replace(" neighbor 172.16.0.0 remote-as 65100" + _NL, "")
+    none = one.replace(" neighbor 172.16.0.2 remote-as 65100" + _NL, "")
+    peers = ("172.16.0.0", "172.16.0.2")
+    r = {"both": _s24_two(_TWO_HEAD, peers), "one": _s24_two(one, peers), "none": _s24_two(none, peers),
+         "none, reversed": _s24_two(none, peers[::-1])}
+    reason = "reason: %s session peers have no neighbor in the running configuration after 30s (bound 30s): %s" + _NL
+    ok = (r["both"] == (None, "", 1, 0)
+          and r["one"][0] == 2 and (reason % ("1 of 2", "172.16.0.0")) in r["one"][1]
+          and r["none"][0] == 2 and (reason % ("2 of 2", "172.16.0.0, 172.16.0.2")) in r["none"][1]
+          and r["none, reversed"][0] == 2 and (reason % ("2 of 2", "172.16.0.2, 172.16.0.0")) in r["none, reversed"][1])
+    return ok, "; ".join("%s: exit %r, reads %d, sleeps %d, %r" % (k, v[0], v[2], v[3], v[1][-90:]) for k, v in r.items())
+
+
+def _s24_restarts():
+    seen = []
+    for pre in (((0, _RUNNING_NO_NBR), (0, _RUNNING_PRE)), ((0, _RUNNING_NO_NBR),), ((1, ""),), ((0, ""),),
+                ((0, _RUNNING_NBR_VRF),)):
+        g = _EvpnGuest(_leaf_rib(), pre=pre)
+        _b21_run(g)
+        seen.append(_bgp_starts(g.calls) == [list(S._BGP_RECONCILE_ARGV)])
+    return all(seen), "one restart per call, per leg: %r" % (seen,)
+
+
+def _r2_only_wait(rt_, lab, node, head, peer_ips, timeout=None):
+    """Option (b) of 45E-S24-R4's card: R2's text at every bound, a read with no answer counted as no neighbour."""
+    want, bound = list(peer_ips), S._ROUTING_DAEMON_WAIT_S if timeout is None else timeout
+    start = S.time.time()
+    while True:
+        rc, running = S._sonic_read(rt_, lab, node, S._EVPN_RUNNING_CONFIG_ARGV)
+        missing = S._peers_without_neighbor(running, head, want)
+        if rc == 0 and (running or "").strip() and not missing:
+            return
+        if S.time.time() >= start + bound:
+            break
+        S.time.sleep(S._CONVERGENCE_POLL_INTERVAL_S)
+    S._fail("SONiC BGP did not take the session peers before the EVPN push", node,
+            "%d of %d session peers have no neighbor in the running configuration after %ds (bound %ds): %s" % (
+                len(missing), len(want), int(S.time.time() - start), bound, ", ".join(missing)),
+            "the EVPN lines activate these peers and were not pushed, so this node takes no part in the EVPN "
+            "control plane",
+            "report this with the guest's running configuration, then run cassian up again")
+
+
+def _whole_file(running, head, peer_ips):
+    return [ip for ip in peer_ips if ("neighbor %s remote-as" % ip) not in (running or "")]
+
+
+def _any_neighbor_line(running, head, peer_ips):
+    in_router, seen = False, set()
+    for text in (running or "").splitlines():
+        if not text.startswith(" "):
+            in_router = text.strip() == head
+        elif in_router and text.split()[:1] == ["neighbor"] and len(text.split()) > 1:
+            seen.add(text.split()[1])
+    return [ip for ip in peer_ips if ip not in seen]
+
+
+def _s24_removed_nv():
+    red, detail = _mutant("_await_session_peer_neighbors", lambda *a, **k: None, _s24_bound)
+    if red:
+        print("MUTATION-FAIL: provision without the pre-push wait -> the 45E-S24-R2 bound leg is red")
+    return red, detail
+
+
+def _s24_r2_only_nv():
+    red, detail = _mutant("_await_session_peer_neighbors", _r2_only_wait, _s24_noans)
+    if red:
+        print("MUTATION-FAIL: R2's text at every bound -> the 45E-S24-R4 no-answer leg is red")
+    return red, detail
+
+
+def _s24_match_nv():
+    red1, d1 = _mutant("_peers_without_neighbor", _whole_file, _s24_outside)
+    red2, d2 = _mutant("_peers_without_neighbor", _any_neighbor_line, _s24_outside)
+    if red1 and red2:
+        print("MUTATION-FAIL: a whole-file match, and a match on any `neighbor <ip>` line -> the outside-the-block "
+              "leg is red")
+    return red1 and red2, d1 + " | " + d2
 
 
 def _mutant(name, replacement, leg):
@@ -1106,9 +1333,10 @@ def _b21_rc_blind_nv():
 
 
 _eleg("B21 REQ-45E-65 provision on leaf1: the mode assertion's reads, the staging write, config load, one reconcile "
-      "restart, the routing-daemon wait, then the push, the read-back, the summary and the neighbour read, in that "
-      "order; the push's argv is the measured form; the read-back's argv is row 67's, held once in the provider",
-      _b21_order)
+      "restart, the routing-daemon wait, the pre-push read of the running configuration (45E-S24-R1; re-aimed from "
+      "11 calls to 12), then the push, the read-back, the summary and the neighbour read, in that order; the push's "
+      "argv is the measured form; the read-back's argv, which the pre-push wait shares, is row 67's, held once in "
+      "the provider", _b21_order)
 _eleg("B21 NON-VACUITY: that order check reads the push before the restart as wrong (predicate only)", _b21_order_nv)
 _eleg("B21 REQ-45E-65 NEGATIVE: no file is written for the fragment (one staging write, the overlay's), and the "
       "operator's exec rule does not admit the push", _b21_no_file)
@@ -1146,8 +1374,8 @@ _eleg("B21 45E-S11-R4 regression: a read with no answer is polled again: a summa
 _eleg("B21 REQ-45E-70 across every leg, one _BGP_RECONCILE_ARGV per provision call and no other start of bgp",
       _b21_restarts)
 _eleg("B21 NON-VACUITY: that count reads one added restart as a second start (predicate only)", _b21_restarts_nv)
-_eleg("B21 REQ-45E-71 a second provision on the same guest restarts, pushes and reads back again, in that order",
-      _b21_second)
+_eleg("B21 REQ-45E-71 a second provision on the same guest restarts, waits for the neighbours (45E-S24-R1; re-aimed "
+      "to that added read), pushes and reads back again, in that order", _b21_second)
 _eleg("B21 NON-VACUITY: a wait that reads the neighbour for a peer not Established fails the not-read leg",
       _b21_not_read_nv)
 _eleg("B21 NON-VACUITY: provision without the session wait fails the bound leg", _b21_wait_removed_nv)
@@ -1156,6 +1384,27 @@ _eleg("B21 NON-VACUITY: a read-back that discards its return code (packet 4's fo
       _b21_readback_rc_nv)
 _eleg("B21 NON-VACUITY: a JSON reader that discards the return code fails the exit-1 summary and neighbour legs",
       _b21_rc_blind_nv)
+_eleg("S24 45E-S24-R1 the neighbour appears on the second read: provision pushes after it (2 reads of the running "
+      "configuration before the push, 1 sleep) and returns", _s24_late)
+_eleg("S24 45E-S24-R1, -R2, -R3 the neighbour never appears: provision fails at the 30 s bound, exit 2, with R2's text "
+      "and R3's detail naming 172.16.0.0 (31 reads, 30 sleeps), and pushes nothing", _s24_bound)
+_eleg("S24 45E-S24-R1, -R4 a read with no answer (exit 1 with nothing or the whole configuration printed; exit 0 with "
+      "nothing or white space only) is polled again and, at the bound, reported as no answer with R4's reason and "
+      "detail, never as no neighbour; nothing is pushed", _s24_noans)
+_eleg("S24 45E-S24-R4 the bound reports the last read: no answer, then answered without the neighbour, prints R2's "
+      "text; answered without it, then no answer, prints R4's", _s24_last_read)
+_eleg("S24 45E-S24-R1 regression: no answer twice, then the neighbour: provision pushes after the third read (2 "
+      "sleeps)", _s24_noans_then_present)
+_eleg("S24 45E-S24-R1 a neighbour line in another ASN's block, in a VRF's block, or a `neighbor <ip> description` line "
+      "does not count: each fails at the bound with R2's text and pushes nothing", _s24_outside)
+_eleg("S24 45E-S24-R2 two peers: both present returns after one read; one or both absent names them, in the order "
+      "handed, as `<n> of 2`", _s24_two_peers)
+_eleg("S24 REQ-45E-70 across the S24 legs, one _BGP_RECONCILE_ARGV per provision call and no other start of bgp",
+      _s24_restarts)
+_eleg("S24 NON-VACUITY: provision without the pre-push wait fails the bound leg", _s24_removed_nv)
+_eleg("S24 NON-VACUITY: R2's text at every bound (45E-S24-R4's option b) fails the no-answer leg", _s24_r2_only_nv)
+_eleg("S24 NON-VACUITY: a whole-file match, and a match on any `neighbor <ip>` line, each fail the outside-the-block "
+      "leg", _s24_match_nv)
 
 # --- report -----------------------------------------------------------------
 _failed = [c for c in _checks if not c[1]]

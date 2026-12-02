@@ -1539,7 +1539,8 @@ def _provision_preconfigured(rt: "Runtime", lab: str, node: str,
     return {"config_db.json": declared}
 
 
-# §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; rulings 45E-S11-R1 to -R4). After the routing-daemon wait,
+# §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; rulings 45E-S11-R1 to -R4). After the routing-daemon wait and,
+# by 45E-S24-R1, a bounded wait for the session peers' neighbours in that same running configuration,
 # `provision` pushes an EVPN participant's FRR fragment (rule B20) through `vtysh`, reads it back once, and waits,
 # bounded, until each session-set peer has negotiated the EVPN family. Single-sourced argv (PBE-P2-6): the proofs
 # import these rather than restating the commands. The forms are the ones probe record 01 measured: the push (§5,
@@ -1651,6 +1652,90 @@ def _evpn_session_reads(rt: "Runtime", lab: str, node: str,
         else:
             caps[ip] = "not-read"
     return (states, caps, info) if detail else (states, caps)
+
+
+def _peers_without_neighbor(running: str, head: str, peer_ips: "list[str]") -> "list[str]":
+    """The session-set peers, in the order given, for which a `show running-config bgpd` read carries no
+    `neighbor <ip> remote-as` line inside the top-level `router bgp <asn>` block (45E-S24-R1). `head` is the
+    fragment's first line, `router bgp <asn>`; the block is delimited as `_absent_fragment_lines` delimits it (a
+    line without an indent starts or ends a block), and each of its indented lines is matched by whole words:
+    `neighbor`, the peer's address, `remote-as`. A line in another block (another `router bgp`, a VRF's) does not
+    count, nor does a `neighbor <ip>` line of another kind.
+    """
+    in_router = False
+    seen: "set[str]" = set()
+    for text in (running or "").splitlines():
+        if not text.startswith(" "):
+            in_router = text.strip() == head
+            continue
+        if in_router:
+            words = text.split()
+            if len(words) >= 3 and words[0] == "neighbor" and words[2] == "remote-as":
+                seen.add(words[1])
+    return [ip for ip in peer_ips if ip not in seen]
+
+
+def _await_session_peer_neighbors(rt: "Runtime", lab: str, node: str, head: str, peer_ips: "list[str]",
+                                  timeout: int = _ROUTING_DAEMON_WAIT_S) -> None:
+    """45E-S24-R1 to -R4: before the push, a bounded wait until the guest's `show running-config bgpd` -- the
+    read-backs' own read, `_EVPN_RUNNING_CONFIG_ARGV` -- carries, inside the `router bgp <asn>` block, a
+    `neighbor <ip> remote-as` line for each session-set peer the engine handed this node (`_peers_without_neighbor`).
+    Called for an EVPN participant only: a node with no fragment issues no added read (REQ-45E-64). No start of
+    `bgp` is added (REQ-45E-70); the push, its argv and its at-once failure are unchanged (REQ-45E-65, -66).
+
+    WHY THIS EXISTS. The fragment's `neighbor <ip> activate` needs the neighbour to exist in bgpd, and bgpd takes it
+    when bgpcfgd renders ConfigDB's BGP_NEIGHBOR after the reconcile restart -- which `_await_routing_daemon` does
+    not see (its coverage limit 1). Measured 2026-12-02 on ai-netsim at cassian-gate@511d379 (session-24 rulings
+    notes 1 to 3): four of seven `up`s of an LD-1 lab stopped at U5. At the stops read, the block held
+    `router bgp <asn>` and no `neighbor` line; the push re-issued at once printed `% Specify remote-as or peer-group
+    commands first`; re-issued about 10 s later it exited 0, and 15 s later the block held
+    ` neighbor <ip> remote-as <asn>`.
+
+    NO ANSWER (45E-S24-R1, -R4; row 86; 45E-S11-R4). A read that exits non-zero, or prints nothing (empty, or white
+    space only), is "not yet" and is polled again like any other.
+
+    BOUND: `timeout` seconds (`_ROUTING_DAEMON_WAIT_S`, 30 s), polled every `_CONVERGENCE_POLL_INTERVAL_S` (1 s); at
+    least one read is always issued. On the bound `up` fails, exit 2 (45E-S24-R2), reporting the wait's last read
+    (45E-S24-R4): a read that answered names each peer without a neighbour, in the order handed (R2's reason, R3's
+    detail); a read with no answer gives its own reason and detail, never "no neighbor" -- never a hang, never
+    silence (Doctrine 1.11).
+
+    COVERAGE LIMITS (PBE-P2-8): the wait sees each peer's neighbour line in bgpd's running configuration once; it
+    does not see a session, which the session wait after the push sees (REQ-45E-68). The 30 s bound is the
+    routing-daemon wait's, not a measured distribution: at the three stops read, the neighbour was taken within
+    10 to 15 s.
+    """
+    want = [str(p) for p in peer_ips]
+    bound = max(int(timeout), 0)
+    start = time.time()
+    deadline = start + bound
+    while True:
+        rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+        answered = rc == 0 and bool((running or "").strip())
+        missing = _peers_without_neighbor(running, head, want) if answered else list(want)
+        if answered and not missing:
+            return
+        if time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    elapsed = int(time.time() - start)
+    if answered:
+        reason = (f"{len(missing)} of {len(want)} session peers have no neighbor in the running configuration "
+                  f"after {elapsed}s (bound {bound}s): " + ", ".join(missing))
+        detail = ("the EVPN lines activate these peers and were not pushed, so this node takes no part in the EVPN "
+                  "control plane")
+    else:
+        reason = (f"the running configuration read gave no answer after {elapsed}s (bound {bound}s): "
+                  + (f"`vtysh` exited {rc}" if rc != 0 else "it printed nothing"))
+        detail = ("nothing was read, so whether BGP holds the session peers is not known; the EVPN lines were not "
+                  "pushed, so this node takes no part in the EVPN control plane")
+    _fail(
+        "SONiC BGP did not take the session peers before the EVPN push",
+        node,
+        reason,
+        detail,
+        "report this with the guest's running configuration, then run cassian up again",
+    )
 
 
 def _push_evpn_fragment(rt: "Runtime", lab: str, node: str, lines: "list[str]") -> None:
@@ -1895,17 +1980,19 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
                           expected=_declared_connected_prefixes(overlay))
 
     # §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; 45E-S11-R1 to -R3): an EVPN participant's mapping holds the
-    # fragment's entry (rule B20). Push it, read it back once, and wait for the node's session-set peers, which
-    # the engine handed it (rule B18). Every call does this, a second `provision` of a live guest included
-    # (REQ-45E-71). No start of `bgp` is added (REQ-45E-70): the push resets the session, it does not restart the
-    # unit. A mapping without the entry returns here as before (REQ-45E-64).
+    # fragment's entry (rule B20). Wait until bgpd holds a neighbour for each of the node's session-set peers, which
+    # the engine handed it (rule B18; 45E-S24-R1 to -R4), push the fragment, read it back once, and wait for those
+    # peers' sessions. Every call does this, a second `provision` of a live guest included (REQ-45E-71). No start of
+    # `bgp` is added (REQ-45E-70): the push resets the session, it does not restart the unit. A mapping without the
+    # entry returns here as before, with no added read (REQ-45E-64).
     fragment = out.get(_FRR_EVPN_FRAGMENT_FILE)
     if fragment is not None:
         lines = [str(line) for line in (fragment.get("lines") or [])]
+        peer_ips = [str(ip) for _peer, ip in (node_d.get(_EVPN_SESSION_PEERS_KEY) or [])]
+        _await_session_peer_neighbors(rt, lab, node, lines[0] if lines else "", peer_ips)
         _push_evpn_fragment(rt, lab, node, lines)
         _read_back_evpn_fragment(rt, lab, node, lines)
-        _await_evpn_sessions(rt, lab, node,
-                             [str(ip) for _peer, ip in (node_d.get(_EVPN_SESSION_PEERS_KEY) or [])])
+        _await_evpn_sessions(rt, lab, node, peer_ips)
 
     return out
 
