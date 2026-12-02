@@ -25,6 +25,8 @@ from cassian_runtime_container import (
 
 # LD-45C-R10 R1/R2: one bounded header-import line, one symbol, one module.
 from cassian_model import nos_wait_for_bgp_rejection
+# §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
+from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
 
 def ensure_nc(rt: Runtime, lab: str, node: str) -> None:
     cp = rt.exec(
@@ -541,6 +543,13 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
     before the timeout's die, with `stats["timed_out"] = True`, so the caller can
     record the count on either exit. Bounds, interval and timeout are unchanged.
     Declared under DC v2.1 §14 item 8.
+
+    §4.5-e addendum 01, rule B28 (REQ-45E-83; 45E-S23-R3, -R5): with `require_evpn`,
+    a peer of the EVPN summary whose state is Established is up only when FRR's
+    neighbour read shows the EVPN family advertisedAndReceived. A peer not
+    negotiated is listed `<peer ip>:NoNeg` (U16), and a neighbour read with no
+    answer `<peer ip>:no-answer`; either is "not yet". Bounds, interval, `stats`
+    and the timeout's form are unchanged. Declared under DC v2.1 §14 item 8.
     """
     import json
     import time
@@ -588,6 +597,14 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
             state = str((meta or {}).get("state", ""))
             if state.lower() != "established":
                 bad.append(f"{peer_ip}:{state or 'unknown'}")
+                continue
+            # Rule B28 (REQ-45E-83): the family must be negotiated, read for the address the summary keys the peer by.
+            ncp = rt.exec(lab, node, _frr_evpn_neighbor_argv(peer_ip), check=False, capture_output=True)
+            cap = _frr_evpn_capability_value(getattr(ncp, "returncode", None), getattr(ncp, "stdout", ""), peer_ip)
+            if cap == "no-answer":
+                bad.append(f"{peer_ip}:no-answer")  # 45E-S23-R5
+            elif cap != "advertisedAndReceived":
+                bad.append(f"{peer_ip}:NoNeg")  # U16
         if bad:
             last_evpn_details = "\n".join(bad)
             return False

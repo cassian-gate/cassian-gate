@@ -139,6 +139,18 @@ Sections:
              Non-vacuity: the live body with the sonic-vm leaf left out of the poll turns the positive
              and the absent legs red; FRR's type handed for leaf1 makes no read-back, and the path leg
              is red. The engine is not edited (handover §14.1 names no engine site for row 88).
+  P-B28      (§4.5-e addendum 01, rule B28; REQ-45E-83; handover §15.2 row 83; rulings 45E-S23-R3
+             and -R5) the real `wait_for_bgp` with its EVPN leg, its EVPN reads answered from the
+             committed SONiC-guest captures: a peer Established and negotiated returns its attempt
+             count after the BGP summary, the EVPN summary and FRR's neighbour read, in that order;
+             advertised only dies at the unchanged bound, `<peer ip>:NoNeg` under `EVPN:` (U16); a
+             neighbour read with no answer (a non-zero exit, nothing printed, output that is not
+             JSON, JSON that is not an object) dies with `<peer ip>:no-answer` (45E-S23-R5); a peer
+             not Established makes no neighbour read; without `require_evpn` neither EVPN read is
+             made; the read is FRR's own, held once (45E-S23-R3). The P-RECORD legs are unedited:
+             the fake runtime answers FRR's neighbour read for their peer with the family
+             negotiated. Non-vacuity: the NoNeg arm and the no-answer arm, each removed in a copy
+             of the module, turn their legs red.
 
 Coverage limits (PBE-P2-8): lab-free; the fake clock stands in for wall time;
 the stubs stand in for the runtime, for `wait_for_bgp` (except where P-RECORD
@@ -164,6 +176,9 @@ P-B30 (rule B30) stubs the poll's presence read, as every poll leg does; its pat
 the real `_nos_collect` and SONiC's `collect` against a stand-in guest answering from two
 committed captures, so it shows the reads made and their order, not that a SONiC guest
 learns or keeps the MAC: the live proof's P-15 reads that from a guest (handover §15.2 row 88).
+P-B28 (rule B28) answers FRR's neighbour read from the SONiC guest's FRR 8.5.4 captures
+(45E-S21-R7) and, for the P-RECORD legs' peer, with a synthetic read in the same shape; FRR
+10.7.1's own read is the live proof's (handover §15.2 rows 82, 101).
 
 Reports only; writes nothing. Exit 0 = GREEN, 1 = RED.
 """
@@ -808,15 +823,29 @@ class _CP:
         self.stdout, self.returncode = stdout, returncode
 
 
-class _RT:
-    """`show bgp summary` answers from `states` in turn (the last repeats); EVPN peers established."""
+# Rule B28 (REQ-45E-83): FRR's neighbour read for the P-RECORD legs' EVPN peer, the family negotiated -- synthetic,
+# in the shape of the SONiC guest's capture [030] (45E-S21-R7).
+_NBR_10001 = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertisedAndReceived": true}}}}}'
 
-    def __init__(self, states):
+
+class _RT:
+    """`show bgp summary` answers from `states` in turn (the last repeats); EVPN peers established.
+    Rule B28: FRR's neighbour read is answered by argv from `nbr` ({peer address: (rc, stdout)}), by default 10.0.0.1's
+    with the family negotiated; `evpn` replaces the EVPN summary. Every read is recorded in `calls`."""
+
+    def __init__(self, states, evpn=None, nbr=None):
         self.states, self.n = list(states), 0
+        self.evpn = '{"peers": {"10.0.0.1": {"state": "Established"}}}' if evpn is None else evpn
+        self.nbr = {"10.0.0.1": (0, _NBR_10001)} if nbr is None else dict(nbr)
+        self.calls = []
 
     def exec(self, lab, node, cmd, check=False, capture_output=True):
+        self.calls.append(tuple(cmd))
         if cmd[-1] == "show bgp l2vpn evpn summary json":
-            return _CP('{"peers": {"10.0.0.1": {"state": "Established"}}}')
+            return _CP(self.evpn)
+        for _ip, (_rc, _out) in self.nbr.items():
+            if tuple(cmd) == ("vtysh", "-c", "show bgp neighbors %s json" % _ip):
+                return _CP(_out, _rc)
         s = self.states[min(self.n, len(self.states) - 1)]
         self.n += 1
         return _CP("Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd\n"
@@ -1326,6 +1355,123 @@ if _nv_reads != _B30_READS:
     print("MUTATION-FAIL: FRR's type handed for leaf1 -> no read-back, the path leg red")
 check("P-B30 NV FRR's type handed for leaf1 makes no read-back (the path leg's reads not met)",
       _nv_reads != _B30_READS and ("vtysh", "-c", "show running-config bgpd") not in _nv_reads, str(_nv_reads))
+
+# --- P-B28 (§4.5-e addendum 01, rule B28; REQ-45E-83; handover §15.2 row 83; 45E-S23-R3, -R5) ---------
+import types  # noqa: E402
+
+_B28_FX = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01")
+
+
+def _b28_load(name):
+    return io.open(os.path.join(_B28_FX, name), encoding="utf-8").read()
+
+
+_B28_IP = "198.51.100.60"   # the peer the captures key
+_B28_SUM_NEG, _B28_NBR_NEG = _b28_load("evpn_summary_negotiated.out"), _b28_load("evpn_neighbor_negotiated.out")  # [029], [030]
+_B28_SUM_NOT, _B28_NBR_NOT = (_b28_load("evpn_summary_not_negotiated.out"),
+                              _b28_load("evpn_neighbor_not_negotiated.out"))  # [024], [028]: advertised only
+# FRR's neighbour read as row 82 names it, written here, not read from the provider.
+_B28_NBR_ARGV = ("vtysh", "-c", "show bgp neighbors %s json" % _B28_IP)
+_B28_READS = [("vtysh", "-c", "show bgp summary"), ("vtysh", "-c", "show bgp l2vpn evpn summary json"), _B28_NBR_ARGV]
+
+
+def _wfb28(rt, timeout, stats=None, require_evpn=True, fn=None):
+    """The real wait_for_bgp (or `fn`) on `rt`, the fake clock: (attempts or None, died, die's message)."""
+    clock = _Clock()
+    saved = (time.time, time.sleep)
+    time.time, time.sleep = clock.time, clock.sleep
+    old, sys.stderr = sys.stderr, io.StringIO()
+    cassian_common.LAST_ERROR_MSG = ""
+    try:
+        return ((fn or cassian_tests.wait_for_bgp)(rt, "lab", "r1", timeout=timeout, require_evpn=require_evpn,
+                                                    **({} if stats is None else {"stats": stats})), False, "")
+    except SystemExit:
+        return None, True, str(cassian_common.LAST_ERROR_MSG)
+    finally:
+        sys.stderr = old
+        time.time, time.sleep = saved
+
+
+def _b28_neg(fn=None):
+    rt = _RT(["Established"], evpn=_B28_SUM_NOT, nbr={_B28_IP: (0, _B28_NBR_NOT)})
+    st = {}
+    return _wfb28(rt, 2, st, fn=fn), st, rt
+
+
+def _b28_noans(fn=None):
+    out = {}
+    for lbl, ans in (("a non-zero exit", (1, "")), ("nothing printed", (0, "")),
+                     ("output that is not JSON", (0, "% Unknown command")), ("JSON that is not an object", (0, "[]"))):
+        rt = _RT(["Established"], evpn=_B28_SUM_NEG, nbr={_B28_IP: ans})
+        out[lbl] = _wfb28(rt, 2, fn=fn)
+    return out
+
+
+_B28_HEAD = "r1: BGP did not converge within 2s:\n"
+_rt28 = _RT(["Established"], evpn=_B28_SUM_NEG, nbr={_B28_IP: (0, _B28_NBR_NEG)})
+_st28 = {}
+_r28 = _wfb28(_rt28, 30, _st28)
+check("P-B28 row 83: the EVPN peer Established and its neighbour read negotiated (captures [029], [030]): the wait "
+      "returns its attempt count, after the BGP summary, the EVPN summary and FRR's neighbour read",
+      _r28 == (1, False, "") and _st28 == {"attempts": 1} and _rt28.calls == _B28_READS,
+      "%s %s %s" % (_r28, _st28, _rt28.calls))
+(_a28, _d28, _m28), _st28, _rt28 = _b28_neg()
+check("P-B28 row 83: Established with the family advertised only (captures [024], [028]) is not up: at the unchanged "
+      "bound the wait dies, `198.51.100.60:NoNeg` under `EVPN:` (U16); stats as before",
+      (_a28, _d28) == (None, True) and _st28 == {"attempts": 4, "timed_out": True}
+      and _m28.startswith(_B28_HEAD) and _m28.endswith("\nEVPN:\n%s:NoNeg" % _B28_IP) and _B28_NBR_ARGV in _rt28.calls,
+      "%s %s %r" % (_a28, _st28, _m28[-80:]))
+_na28 = {k: v for k, v in _b28_noans().items()
+         if not (v[:2] == (None, True) and v[2].endswith("\nEVPN:\n%s:no-answer" % _B28_IP))}
+check("P-B28 row 83 (45E-S23-R5): a neighbour read with no answer -- a non-zero exit, nothing printed, output that is "
+      "not JSON, JSON that is not an object -- is not up: the wait dies, `198.51.100.60:no-answer` under `EVPN:`",
+      not _na28, str({k: (v[0], v[2][-60:]) for k, v in _na28.items()}))
+_rt28 = _RT(["Established"], evpn=json.dumps({"peers": {_B28_IP: {"state": "Idle"}}}), nbr={_B28_IP: (0, _B28_NBR_NEG)})
+_r28 = _wfb28(_rt28, 2)
+check("P-B28 a peer of the EVPN summary that is not Established makes no neighbour read; the detail its state, as "
+      "before rule B28", _r28[:2] == (None, True) and _B28_NBR_ARGV not in _rt28.calls
+      and _r28[2].endswith("\nEVPN:\n%s:Idle" % _B28_IP), "%s %s" % (_r28, _rt28.calls))
+_rt28 = _RT(["Established"], evpn=_B28_SUM_NOT, nbr={_B28_IP: (0, _B28_NBR_NOT)})
+_r28 = _wfb28(_rt28, 30, require_evpn=False)
+check("P-B28 without `require_evpn` neither EVPN read is made, and the wait returns, as before rule B28",
+      _r28 == (1, False, "") and _rt28.calls == [("vtysh", "-c", "show bgp summary")], "%s %s" % (_r28, _rt28.calls))
+import cassian_nos_frr  # noqa: E402
+check("P-B28 the neighbour read is FRR's, held once (45E-S23-R3): wait_for_bgp's module holds the provider's argv and "
+      "reader, not copies; the argv is the one row 82 names",
+      getattr(cassian_tests, "_frr_evpn_neighbor_argv", None) is cassian_nos_frr._frr_evpn_neighbor_argv
+      and getattr(cassian_tests, "_frr_evpn_capability_value", None) is cassian_nos_frr._frr_evpn_capability_value
+      and tuple(cassian_nos_frr._frr_evpn_neighbor_argv(_B28_IP)) == _B28_NBR_ARGV)
+
+# P-B28 NV: each mutant is the shipped module with one arm removed, loaded as a copy; its leg goes red.
+_B28_NONEG_ARM = ('            elif cap != "advertisedAndReceived":\n'
+                  '                bad.append(f"{peer_ip}:NoNeg")  # U16\n')
+_B28_NOANS_ARM = ('            if cap == "no-answer":\n'
+                  '                bad.append(f"{peer_ip}:no-answer")  # 45E-S23-R5\n'
+                  '            elif cap != "advertisedAndReceived":\n')
+_B28_SRC = io.open(cassian_tests.__file__, encoding="utf-8").read()
+
+
+def _b28_mutant(old, new):
+    if _B28_SRC.count(old) != 1:
+        return None
+    mod = types.ModuleType("cassian_tests_b28_mutant")
+    mod.__file__ = cassian_tests.__file__
+    exec(compile(_B28_SRC.replace(old, new, 1), cassian_tests.__file__, "exec"), mod.__dict__)
+    return mod.wait_for_bgp
+
+
+_nv28 = []
+_fn = _b28_mutant(_B28_NONEG_ARM, "")
+_hit = _fn is not None and _b28_neg(_fn)[0][:2] == (1, False)
+if _hit:
+    print("MUTATION-FAIL: the NoNeg arm removed -> a peer advertised only is up, the row-83 negative red")
+_nv28.append(_hit)
+_fn = _b28_mutant(_B28_NOANS_ARM, '            if cap != "advertisedAndReceived":\n')
+_hit = _fn is not None and all(v[2].endswith(":NoNeg") for v in _b28_noans(_fn).values())
+if _hit:
+    print("MUTATION-FAIL: the no-answer arm removed -> a read with no answer prints NoNeg, the 45E-S23-R5 leg red")
+_nv28.append(_hit)
+check("P-B28 NV the NoNeg arm removed and the no-answer arm removed are each detected", all(_nv28), str(_nv28))
 
 fails =[n for n, ok, _d in checks if not ok]
 for n, ok, d in checks:
