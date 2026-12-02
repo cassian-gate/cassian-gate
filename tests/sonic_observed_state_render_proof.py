@@ -50,6 +50,15 @@ Sections:
             read on s1 (rule B22's read-back first, which only SONiC's provider makes), and the rendered block equals
             the one the engine renders for an frr vantage over the same bytes. NV: the frr vantage's own run, a
             source node that is the FRR leaf, and dropped routes.
+  R-SESS    §4.5-e addendum 01, rule B27 (row 85; S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): evpn_bgp_session_up
+            on an frr vantage, the engine's own run_invariant_test over synthetic reads in FRR's form (no peerName,
+            as FRR's summary JSON carries none). A failed check on an Established peer whose family is not
+            negotiated renders state NoNeg; on an Idle peer, found by its neighbor, Idle; on a peer absent from
+            the read, on another peer only, and on one neither match arm finds (the link listing the vantage
+            first, so peer_ips holds the vantage's own address: Correction 1), Unknown. observed_state keeps
+            the five keys of schema v1.5 §4.2. Control: negotiated, the check passes. NV: the payload's second
+            arm removed (peerName alone, as at 9663477) and the NoNeg line removed, each rebuilt in-process from
+            the shipped engine source.
   R-NV      mutations that MUST fail: a dropped key and a renamed key per
             invariant kind, a dropped `observed` for bgp_neighbor and a dropped
             `routes` for route_prefix. Each
@@ -642,6 +651,133 @@ for _k in EVPN_CASES:
             print("MUTATION-FAIL: R-EVPN %s %s" % (_k, _lbl))
     check("R-NV R-EVPN %s: the FRR vantage's own run, a source node that is the FRR leaf, and dropped routes are each "
           "detected" % _k, all(_nv))
+
+# ---------------------------------------------------------------- R-SESS
+# §4.5-e addendum 01, rule B27 (row 85; REQ-45E-85, S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): the engine's own
+# run_invariant_test (cmd_test's nested functions, as R-EVPN extracts them) evaluates evpn_bgp_session_up on an frr
+# vantage s1 toward l2, over summary and neighbour reads in FRR's form. The link lists l2 first, as live fixtures list
+# the vantage second, so the request's peer_ips hold l2's address, 10.0.0.0 (Correction 1).
+# COVERAGE LIMIT (PBE-P2-8): synthetic JSON in FRR's documented form, not a capture (45E-S21-R7; the not-negotiated
+# neighbour JSON was not captured from a node, D31); the frr vantage only -- the payload's lookup is engine-side and the
+# same for both providers (B27), and the providers' entries are EM's, COLL's and KINDS'.
+SESS_PEER, SESS_IP = "l2", "10.0.0.0"
+SESS_KEYS = ["last_reset_reason", "peer", "source_node", "state", "type"]   # schema v1.5 §4.2's five (row 85)
+SESS_LINK = [{"endpoints": ["l2:eth1", "s1:eth1"], "ipv4": ["10.0.0.0/31", "10.0.0.1/31"]}]
+SESS_LINK_VANTAGE_FIRST = [{"endpoints": ["s1:eth1", "l2:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.0/31"]}]
+SESS_NBR_ARGV = ["vtysh", "-c", "show bgp neighbors %s json" % SESS_IP]
+
+
+def sess_summary(peers):
+    return json.dumps({"routerId": "10.0.0.1", "as": 65001, "peers": peers})
+
+
+def sess_neighbor(value):
+    return json.dumps({SESS_IP: {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {value: True}}}}})
+
+
+class SessRt:
+    """Answers by argv: FRR's EVPN summary read and its neighbour read for 10.0.0.0; records (node, argv)."""
+
+    def __init__(self, summary, neighbor):
+        self.summary, self.neighbor, self.calls = summary, neighbor, []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.calls.append((node, list(argv)))
+        out = (self.summary if list(argv) == ["vtysh", "-c", "show bgp l2vpn evpn summary json"]
+               else (self.neighbor or "") if list(argv) == SESS_NBR_ARGV else "")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="banner")
+
+
+def engine_sess(summary, neighbor, links=SESS_LINK, children=None):
+    """The engine's own record for evpn_bgp_session_up (expect pass) on the frr vantage s1 toward l2."""
+    rt, cap = SessRt(summary, neighbor), {}
+    ns = dict(E.__dict__)
+    for name, seg in (_CT_CHILDREN if children is None else children).items():
+        try:
+            exec(compile(seg, "<R-SESS:%s>" % name, "exec"), ns)
+        except Exception:  # noqa: BLE001 -- a child the harness does not need
+            pass
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw),
+              topo={"name": "r-sess", "nodes": [{"name": "s1", "type": "frr"}, {"name": "l2", "type": "frr"}],
+                    "links": links},
+              retry_until=lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn()))
+    t = {"name": "r-sess", "kind": "invariant", "type": "evpn_bgp_session_up", "src": "s1", "peer": SESS_PEER,
+         "expect": "pass", "timeout_s": 0}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-sess", src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return cap, rt
+
+
+# label -> (summary, neighbour read, links, the rendered state, whether the neighbour read is made)
+SESS_CASES = {
+    "an Established peer whose family is not negotiated":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Established"}}), sess_neighbor("advertised"),
+         SESS_LINK, "NoNeg", True),
+    "an Idle peer whose entry carries no peerName, found by its neighbor":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK, "Idle", False),
+    "a peer absent from the read":
+        (sess_summary({}), None, SESS_LINK, "Unknown", False),
+    "another peer only, Established":
+        (sess_summary({"192.0.2.250": {"remoteAs": 65009, "state": "Established"}}), None, SESS_LINK, "Unknown", False),
+    "a peer neither match arm finds (the link lists the vantage first)":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK_VANTAGE_FIRST, "Unknown",
+         False),
+}
+
+
+def sess_ok(cap, rt, want, nbr_read):
+    """Row 85: a failed check (not a collection failure) whose observed_state reads `want`, with the five keys, and
+    whose rendered block shows it; the neighbour read made only where B27 makes it."""
+    os_ = cap.get("observed_state") or {}
+    _text, block = evpn_render(cap)
+    return (cap.get("verdict") == "fail" and "_raised" not in cap
+            and "read_unusable" not in (cap.get("evidence") or {})
+            and sorted(os_) == SESS_KEYS and os_.get("state") == want
+            and os_.get("peer") == SESS_PEER and os_.get("source_node") == "s1"
+            and ("      state: %s" % want) in block
+            and (SESS_NBR_ARGV in [a for _n, a in rt.calls]) == nbr_read)
+
+
+def sess_results(children=None):
+    out = {}
+    for _lbl, (_sum, _nbr, _links, _want, _read) in SESS_CASES.items():
+        _cap, _rt = engine_sess(_sum, _nbr, _links, children)
+        out[_lbl] = (_cap, _rt, sess_ok(_cap, _rt, _want, _read))
+    return out
+
+
+_SESS = sess_results()
+for _lbl, (_cap, _rt, _ok) in _SESS.items():
+    check("R-SESS row 85: a failed evpn_bgp_session_up on %s renders state %s, with observed_state's five keys "
+          "(rule B27, S2-5)" % (_lbl, SESS_CASES[_lbl][3]), _ok)
+_ccap, _crt = engine_sess(sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Established"}}),
+                          sess_neighbor("advertisedAndReceived"))
+check("R-SESS control: an Established peer whose family is negotiated passes, after the summary and the neighbour read",
+      _ccap.get("verdict") == "pass" and "_raised" not in _ccap
+      and [a for _n, a in _crt.calls] == [["vtysh", "-c", "show bgp l2vpn evpn summary json"], SESS_NBR_ARGV])
+
+# R-NV for R-SESS: each mutant is the shipped engine source with one line changed, its cmd_test children rebuilt.
+_SESS_MUTANTS = (
+    ("the payload's second arm removed (peerName alone)",
+     "                if _matched is None and any(", "                if False and any(",
+     "an Idle peer whose entry carries no peerName, found by its neighbor"),
+    ("the NoNeg line removed",
+     '                        state_value = "NoNeg"\n', "                        pass\n",
+     "an Established peer whose family is not negotiated"),
+)
+_snv = []
+for _lbl, _old, _new, _case in _SESS_MUTANTS:
+    _hit = False
+    if _ENG_SRC_R.count(_old) == 1:
+        _mres = sess_results(_ct_children(_ENG_SRC_R.replace(_old, _new)))
+        _hit = not _mres[_case][2]
+    if _hit:
+        print("MUTATION-FAIL: R-SESS %s" % _lbl)
+    _snv.append(_hit)
+check("R-NV R-SESS: the payload's second arm removed and the NoNeg line removed are each detected", all(_snv))
 
 # ---------------------------------------------------------------- summary
 for name, ok in checks:

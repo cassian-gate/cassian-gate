@@ -633,7 +633,10 @@ try:
     # oracle now also carries the three run_invariant_test sites' unanswered-read decisions.
     # Re-baselined by §4.5-e WI-5 piece (iii) (rule B08, REQ-45E-25; PBE-1b-10, REQ-45E-40, 2026-11-17): the oracle
     # now also carries the evpn_mac_route_valid lines of the EVPN branch; nothing else in the function changed.
-    RIT_ORACLE_SHA256 = "d63347ad6017c276acee06c9ad36c2a209696e0dd5672257353240f3c091d810"
+    # Re-baselined by §4.5-e addendum 01 rule B27 (REQ-45E-85, S2-5; rulings 45E-S23-R1, -R2 and -R4; PBE-1b-10,
+    # REQ-45E-98, 2026-12-02): the oracle now also carries the failed EVPN session check's payload, which finds the
+    # entry by the provider's match order and renders NoNeg; nothing else in the function changed.
+    RIT_ORACLE_SHA256 = "dd555bf3e1f890afd5e630e671632d6815231bcdf8011ef84820af118d632e11"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.

@@ -1066,8 +1066,88 @@ def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observ
 # -------------------------
 
 
+# §4.5-e addendum 01, rule B27 (REQ-45E-82, -84, -86; ruling 45E-S23-R3): FRR's EVPN neighbour read, defined once.
+# The session check below and `wait_for_bgp`'s EVPN leg (`cassian_tests`, rule B28) both take a peer as up only when
+# this read shows the EVPN family negotiated; both import the argv and the reader from here.
+_FRR_EVPN_NEGOTIATED = "advertisedAndReceived"
+# The capability values a neighbour read can give (row 84): the name of the one key that reads true under
+# `neighborCapabilities.multiprotocolExtensions.l2VpnEvpn`; `absent` when the read answered and shows no EVPN family
+# there; `no-answer` when the read gave no answer (row 86). An entry with no neighbour read carries `not-read`.
+_FRR_EVPN_CAPABILITY_VALUES = ("advertisedAndReceived", "advertised", "received")
+_FRR_EVPN_NO_ANSWER = "no-answer"
+
+
+def _frr_evpn_neighbor_argv(peer_ip: str) -> "list[str]":
+    """The neighbour read for one peer (REQ-45E-82): `show bgp neighbors <ip> json`."""
+    return ["vtysh", "-c", f"show bgp neighbors {peer_ip} json"]
+
+
+def _frr_evpn_capability_value(rc: "Any", raw: "Any", peer_ip: str) -> str:
+    """The EVPN capability value of one neighbour read (REQ-45E-82, -84; rule B27; 45E-S23-R3).
+
+    NO ANSWER (row 86): a return code other than 0 or None, or output that is not a JSON object (nothing printed,
+    only white space, output that is not JSON, or JSON that is not an object) gives `no-answer`, never `absent`.
+    As FRR's collector reads a return code of None (an `exec` that returned text) as an answer, so does this.
+
+    SHAPE: the read is an object keyed by the peer's address; under `neighborCapabilities.multiprotocolExtensions`
+    each address family is an object whose one key reads true -- `{"advertisedAndReceived": true}` for a negotiated
+    family, `{"advertised": true}` when only this node sends it. Read at that path only: the same read carries a
+    second `l2VpnEvpn` object under another capability, which is not the signal. Returns that key's name, or
+    `absent` when the read answered and shows no EVPN family at that path.
+
+    COVERAGE LIMIT (PBE-P2-8; 45E-S21-R7): the lab-free legs give this reader the shape the SONiC guest's FRR 8.5.4
+    printed (tests/fixtures/sonic-4_5e-add01/, probe record 01 §6.3); FRR 10.7.1's own shape is read by the live
+    proof (rows 82, 101). Another shape would read `absent`, and the check would fail loudly rather than pass.
+    """
+    if rc not in (0, None):
+        return _FRR_EVPN_NO_ANSWER
+    if isinstance(raw, (bytes, bytearray)):
+        raw = raw.decode("utf-8", errors="replace")
+    try:
+        doc = json.loads(str(raw or "").strip())
+    except Exception:
+        return _FRR_EVPN_NO_ANSWER
+    if not isinstance(doc, dict):
+        return _FRR_EVPN_NO_ANSWER
+    entry = doc.get(peer_ip)
+    caps = entry.get("neighborCapabilities") if isinstance(entry, dict) else None
+    fams = caps.get("multiprotocolExtensions") if isinstance(caps, dict) else None
+    fam = fams.get("l2VpnEvpn") if isinstance(fams, dict) else None
+    if isinstance(fam, dict):
+        for value in _FRR_EVPN_CAPABILITY_VALUES:
+            if fam.get(value) is True:
+                return value
+    return "absent"
+
+
+def _frr_exec_output(cp: "Any") -> "tuple[Any, str]":
+    """(return code, stdout) of one `rt.exec`, as `_collect_evpn_bgp_summary` reads its summary read."""
+    if isinstance(cp, str):
+        return None, cp
+    out = getattr(cp, "stdout", "") or getattr(cp, "output", "") or ""
+    if isinstance(out, (bytes, bytearray)):
+        try:
+            out = out.decode("utf-8", errors="replace")
+        except Exception:
+            out = str(out)
+    return getattr(cp, "returncode", None), out
+
+
 def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observation:
-    """Probe + normalize FRR EVPN state for evpn_bgp_session_up."""
+    """Probe + normalize FRR EVPN state for evpn_bgp_session_up.
+
+    §4.5-e addendum 01, rule B27 (REQ-45E-82, -84, -86; 45E-S23-R3), as rule B23 reads it on SONiC: one entry per
+    listed peer, FRR's keys (`neighbor`, `peerName`, `state`, `node`) and `l2VpnEvpn`. The requested peer is matched
+    as before: an entry whose `peerName` equals `peer`, else one whose `neighbor` is in `peer_ips`. For a matched entry
+    whose `state` is `Established` the collector makes the neighbour read for the address the summary keys it by;
+    `present` is true only when that read shows `advertisedAndReceived` (row 82). Every other entry carries `not-read`
+    (row 84). An entry's `state` is the summary's FSM state, unchanged. No neighbour read is made unless the summary
+    read's return code is 0 or None.
+
+    NO ANSWER (row 86; 45E-S14-R2, -R3 applied to FRR's half): a neighbour read with no answer is a collection
+    failure -- `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the entry's
+    `l2VpnEvpn` `no-answer`, and a reason that names the read and the peer. The summary read's handling is unchanged.
+    """
     _peer_ips = set(req.params.get("peer_ips") or [])
     # Expectation set derived CORE-side from topology fields (design §5:
     # expectation-derivation is the invariant side and stays core); the
@@ -1098,6 +1178,7 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
     evidence_entries: list = []
     parse_error: str = ""
     present: bool = False
+    _no_answer: dict = {}
 
     try:
         doc = json.loads(str(out or "").strip()) if str(out or "").strip() else {}
@@ -1117,16 +1198,46 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
                 "peerName": str(pdata.get("peerName") or "").strip(),
                 "state": str(pdata.get("state") or "").strip(),
                 "node": node,
+                "l2VpnEvpn": "not-read",
             }
             evidence_entries.append(rec)
             if rec["state"].lower() != "established":
                 continue
             if rec["peerName"] == peer:
-                present = True
+                matched = True
             elif rec["neighbor"] in _peer_ips:
-                present = True
+                matched = True
+            else:
+                matched = False
+            if matched and probe_ok:
+                # Rule B27 (REQ-45E-82): the family must be negotiated, read for the address the summary keys it by.
+                nrc, nout = _frr_exec_output(rt.exec(
+                    lab,
+                    node,
+                    _frr_evpn_neighbor_argv(rec["neighbor"]),
+                    check=False,
+                    capture_output=True,
+                ))
+                rec["l2VpnEvpn"] = _frr_evpn_capability_value(nrc, nout, rec["neighbor"])
+                if rec["l2VpnEvpn"] == _FRR_EVPN_NO_ANSWER:
+                    _no_answer[rec["neighbor"]] = (nrc, bool(str(nout or "").strip()))
+                elif rec["l2VpnEvpn"] == _FRR_EVPN_NEGOTIATED:
+                    present = True
     except Exception as e:
         parse_error = str(e)
+
+    # Row 86 (45E-S14-R2): a neighbour read with no answer is a collection failure with its own reason.
+    for _nbr in sorted(_no_answer):
+        _nrc, _printed = _no_answer[_nbr]
+        if _nrc not in (0, None):
+            parse_error = f"`vtysh` exited {_nrc} reading the EVPN neighbour {_nbr}"
+        elif not _printed:
+            parse_error = f"the EVPN neighbour read for {_nbr} printed nothing"
+        else:
+            parse_error = f"the EVPN neighbour read for {_nbr} printed output that is not a JSON object"
+        present = False
+        probe_ok = False
+        break
 
     evidence_entries = sorted(
         evidence_entries,

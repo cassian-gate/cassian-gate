@@ -5962,6 +5962,37 @@ def cmd_test(args: argparse.Namespace) -> None:
         _ip_j_capability_cache[node] = result
         return result
 
+    def _evpn_session_peer_ips(src: str, peer: str) -> set:
+        # §4.5-e addendum 01, rule B27 (REQ-45E-85; ruling 45E-S23-R2): the request's peer_ips for an
+        # evpn_bgp_session_up check, derived once. _evaluate_invariant_attempt passes them in the request,
+        # and run_invariant_test's failed-check payload reads them for its second match arm. The loop below
+        # is the EVPN branch's own, moved byte for byte (its indentation included).
+            peer_ips: set = set()
+            for link in (topo.get("links") or []):
+                endpoints = list(link.get("endpoints") or [])
+                if len(endpoints) != 2:
+                    continue
+                try:
+                    a_node, _a_if = str(endpoints[0]).split(":", 1)
+                    b_node, _b_if = str(endpoints[1]).split(":", 1)
+                except Exception:
+                    continue
+                if a_node == src and b_node == peer:
+                    ips = list(link.get("ipv4") or [])
+                    if len(ips) >= 2:
+                        try:
+                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
+                        except Exception:
+                            pass
+                elif b_node == src and a_node == peer:
+                    ips = list(link.get("ipv4") or [])
+                    if len(ips) >= 2:
+                        try:
+                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
+                        except Exception:
+                            pass
+            return peer_ips
+
     def _evaluate_invariant_attempt(
         *,
         inv_type: str,
@@ -6048,30 +6079,7 @@ def cmd_test(args: argparse.Namespace) -> None:
             peer = str(t.get("peer") or "").strip()
             # Expectation derivation from topology fields stays CORE (design §5,
             # the invariant side of the split); only NOS-output parsing moves.
-            peer_ips: set = set()
-            for link in (topo.get("links") or []):
-                endpoints = list(link.get("endpoints") or [])
-                if len(endpoints) != 2:
-                    continue
-                try:
-                    a_node, _a_if = str(endpoints[0]).split(":", 1)
-                    b_node, _b_if = str(endpoints[1]).split(":", 1)
-                except Exception:
-                    continue
-                if a_node == src and b_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            pass
-                elif b_node == src and a_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            pass
+            peer_ips = _evpn_session_peer_ips(src, peer)
             # Provider seam (REQ-45b-4).
             try:
                 _obs = _nos_collect(
@@ -6731,14 +6739,32 @@ def cmd_test(args: argparse.Namespace) -> None:
             if verdict == "fail":
                 state_value = "Unknown"
                 last_reset_reason_value = ""
+                # REQ-45E-85 (rule B27, S2-5; ruling 45E-S23-R2): the entry the provider matched, found by its own
+                # match order -- an entry whose peerName equals the peer, else one whose neighbor is in the request's
+                # peer_ips (the second arm finds it only where peer_ips holds the peer's address: Correction 1).
+                # A found Established entry whose family is not negotiated renders NoNeg; any other found entry its
+                # FSM state; a peer neither arm finds renders Unknown. A declared DC v2.1 §14 item 8 delta.
+                # Ruling 45E-S23-R4: the second arm derives peer_ips only when an entry carries a neighbor, the
+                # only entries it can find; otherwise nothing is derived and it finds nothing.
+                _matched = None
                 for _e in evidence_entries:
-                    if not isinstance(_e, dict):
-                        continue
-                    if str(_e.get("peerName") or "") == peer:
-                        st = str(_e.get("state") or "").strip()
-                        if st:
-                            state_value = st
+                    if isinstance(_e, dict) and str(_e.get("peerName") or "") == peer:
+                        _matched = _e
                         break
+                if _matched is None and any(isinstance(_e, dict) and str(_e.get("neighbor") or "")
+                                            for _e in evidence_entries):
+                    _req_peer_ips = _evpn_session_peer_ips(src, peer)
+                    for _e in evidence_entries:
+                        if isinstance(_e, dict) and str(_e.get("neighbor") or "") in _req_peer_ips:
+                            _matched = _e
+                            break
+                if _matched is not None:
+                    st = str(_matched.get("state") or "").strip()
+                    if st:
+                        state_value = st
+                    if (st.lower() == "established"
+                            and str(_matched.get("l2VpnEvpn") or "") != "advertisedAndReceived"):
+                        state_value = "NoNeg"
                 observed_state_payload = {
                     "type": "evpn_bgp_session_up",
                     "peer": peer,

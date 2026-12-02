@@ -46,7 +46,10 @@ Legs
               no marker (D-5); core never reads the text leg's usability flag, so it has no cell through the engine
               (S2-4). SONiC's neighbour read (row 86): with the running configuration and the summary answered,
               the neighbour read with a non-zero exit, output that is not JSON and nothing printed is a collection
-              failure whose reason names the read and the peer (45E-S14-R2, -R3).
+              failure whose reason names the read and the peer (45E-S14-R2, -R3). FRR's neighbour read (row 86; rule
+              B27, REQ-45E-82): on an frr vantage, with the summary answered, the same three modes are a collection
+              failure with the same reasons, under both expects; answered with the family negotiated, it is not
+              (the cell's control).
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -78,8 +81,8 @@ Coverage limits (PBE-P2-8), stated so a PASS is not read as more than it is:
      legs S and W fail every read, so they meet that read only. The handler's own reads are met through leg B (the
      neighbour read) and leg A, where the running configuration (and, for the session kind, the summary) is
      answered from FIXED. The running configuration is hand-written in the guest's form (probe record 01 §7); the
-     committed captures are COLL's. Row 86's FRR neighbour read lands with FRR's EVPN session fix (REQ-45E-82 to
-     -85), not with rule B22: FRR's collector makes no neighbour read at this commit.
+     committed captures are COLL's. Row 86's FRR neighbour read landed with FRR's EVPN session fix (rule B27,
+     REQ-45E-82 to -85), not with rule B22; it too is met in leg B only, with the summary answered.
   9. JSON in the wrong shape is not a sweep mode. Whether it is an answer is the reader's own declaration
      (probe_ok, S1D2-S18-R5); this proof meets it in leg A2 for interface_state, and where ANSWERS avoids `{}`
      because a reader's format rules it out.
@@ -179,6 +182,11 @@ ROUTE_OTHER = ('{"10.0.0.1:3": {"rd": "10.0.0.1:3", "[2]:[0]:[48]:[aa:bb:cc:00:0
 RUNCFG_ARGV = tuple(NOS_SONIC._EVPN_RUNNING_CONFIG_ARGV)
 SUMMARY_ARGV = tuple(NOS_SONIC._EVPN_SUMMARY_ARGV)
 NEIGHBOR_ARGV = tuple(NOS_SONIC._evpn_neighbor_argv("10.0.0.1"))
+# Rule B27 (REQ-45E-82): FRR's collector's summary read (src/cassian_nos_frr.py writes it inline; the same text as
+# SONiC's) and its neighbour read for the requested address, 10.0.0.1 (the link's first address, as above), as
+# row 82 names it. Written here, not read from the provider, so that a wrong argv in the provider is seen.
+FRR_SUMMARY_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn summary json")
+FRR_NEIGHBOR_ARGV = ("vtysh", "-c", "show bgp neighbors 10.0.0.1 json")
 ROUTE_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_ARGV)
 ROUTE_TEXT_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_TEXT_ARGV)
 # U8, word for word (addendum 01 §6.6; REQ-45E-80): written here, not read from the provider, so that row 80 compares.
@@ -638,6 +646,30 @@ def leg_b():
                 nbad.append((mode, exp, out, rec.get("error")))
     check("B row 86: SONiC's neighbour read with a non-zero exit, output that is not JSON or nothing printed is a "
           "collection failure naming the read and the peer, under both expects", not nbad, "bad=%s" % nbad[:4])
+
+    # Row 86, FRR's neighbour read (rule B27, REQ-45E-82): on an frr vantage, with the summary answered (the peer
+    # Established, found by its address in the request's peer_ips), a neighbour read with no answer is a collection
+    # failure with the reasons SONiC's gives (45E-S14-R2, -R3); answered with the family negotiated, it is not.
+    fbad = []
+    for mode, reason in sorted(B_NEIGHBOR_REASON.items()):
+        for exp in EXPECTS:
+            rt = ModeRT(mode, fixed={FRR_SUMMARY_ARGV: SUMMARY_EST}, target=FRR_NEIGHBOR_ARGV)
+            out, rec = run_test_path("evpn_bgp_session_up", "invariant", "frr", rt, exp)
+            if (out != "fail" or "read_unusable" not in (rec.get("evidence") or {})
+                    or str(rec.get("error") or "") != "evpn_bgp_session_up collection failed on 'n1': %s" % reason
+                    or FRR_NEIGHBOR_ARGV not in _b_calls(rt)):
+                fbad.append((mode, exp, out, rec.get("error")))
+    fctl = []
+    for exp in EXPECTS:
+        rt = ModeRT("answer", NEI_NEG, fixed={FRR_SUMMARY_ARGV: SUMMARY_EST}, target=FRR_NEIGHBOR_ARGV)
+        out, rec = run_test_path("evpn_bgp_session_up", "invariant", "frr", rt, exp)
+        if (out != exp or "read_unusable" in (rec.get("evidence") or {})
+                or _b_calls(rt) != [FRR_SUMMARY_ARGV, FRR_NEIGHBOR_ARGV]):
+            fctl.append((exp, out, _b_calls(rt)))
+    check("B row 86: FRR's neighbour read with a non-zero exit, output that is not JSON or nothing printed is a "
+          "collection failure with SONiC's reasons, under both expects (rule B27)", not fbad, "bad=%s" % fbad[:4])
+    check("B row 86 control: FRR's neighbour read answered with the family negotiated is an answer: the check "
+          "meets its expect, no read_unusable, the summary then the neighbour read", not fctl, "bad=%s" % fctl[:2])
 
 
 def main():

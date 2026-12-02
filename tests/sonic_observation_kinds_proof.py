@@ -77,8 +77,9 @@ calls [024] and [028] of probe record 01 §6.3 (batch C 20261123-133444-31f68d).
 The handler was wired with no capability token (45E-S13-R1) until rule B26
 (packet 8, below), which declares it. K-KEYS at B23:
 data and evidence keys and value types equal FRR's handler's on the same
-summary bytes, and each entry carries FRR's entry keys plus l2VpnEvpn (row
-84), which FRR's entries gain at rule B27 (rider rev 15 §4). B23 limits:
+summary bytes, and each entry carries FRR's entry keys, l2VpnEvpn among them
+(row 84), which FRR's entries carry from rule B27 (rider rev 15 §4; FRR's
+neighbour read answered by capture [030]). B23 limits:
 provider level only -- the engine path (the misuse exit, the collection-
 failure record) is SWEEP's at rule B26; one image (FRR 8.5.4 on
 sonic-vm:202405); one peer per captured summary (a second is added by
@@ -431,7 +432,9 @@ def evpn_answered(o):
 
 def evpn_frr():
     r = ObservationRequest(kind=EVPN_KIND, params=evpn_params())
-    return FRR._COLLECT_HANDLERS[EVPN_KIND](FakeRt(EVPN_SUM_NEG), "lab", "s1", r)
+    # Rule B27 (REQ-45E-82): FRR's handler makes the neighbour read too; capture [030] answers it.
+    rt = FakeRt(EVPN_SUM_NEG, by_argv={tuple(nbr_argv(CONFIGURED_EVPN["peer_ip"])): (0, EVPN_NBR_NEG)})
+    return FRR._COLLECT_HANDLERS[EVPN_KIND](rt, "lab", "s1", r)
 
 
 def evpn_keyset(o):
@@ -441,7 +444,8 @@ def evpn_keyset(o):
 
 def evpn_keys(o):
     """Row 77 at B23: data and evidence keys and value types equal FRR's handler's on the same summary bytes;
-    row 84: each entry carries FRR's entry keys plus l2VpnEvpn, every value a str (rider rev 15 §4)."""
+    row 84: each entry carries FRR's entry keys, l2VpnEvpn among them since rule B27, every value a str (rider
+    rev 15 §4)."""
     f = evpn_frr()
     if not evpn_keyset(o):
         return False
@@ -452,7 +456,7 @@ def evpn_keys(o):
     if not f.data["neighbors"] or not o.data["neighbors"]:
         return False
     frr_entry = f.data["neighbors"][0]
-    return (sorted(list(frr_entry) + ["l2VpnEvpn"]) == EVPN_ENTRY_KEYS
+    return (sorted(frr_entry) == EVPN_ENTRY_KEYS
             and all(type(v) is str for v in frr_entry.values())
             and all(sorted(e) == EVPN_ENTRY_KEYS and all(type(v) is str for v in e.values())
                     for e in o.data["neighbors"])
@@ -1124,7 +1128,7 @@ try:
         o, _ = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG)
         return evpn_keys(o)
     guarded(f"K-KEYS {EVPN_KIND}: data and evidence keys and value types equal FRR's handler's on summary [029]; "
-            "each entry carries FRR's entry keys plus l2VpnEvpn (rows 77, 84; FRR's gain it at rule B27)", _b23_keys)
+            "each entry carries FRR's entry keys, l2VpnEvpn among them (rows 77, 84; FRR's since rule B27)", _b23_keys)
 
     _sum_bad = (
         ("a non-zero exit", 1, EVPN_SUM_NEG, ""),

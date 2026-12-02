@@ -124,20 +124,27 @@ class _Completed:
 
 
 class _Rt:
-    def __init__(self, out):
+    """Answers each read by its argv (rule B27, 45E-S21-R6: the neighbour read is answered as itself, never with the
+    summary's bytes): `by_argv` maps an argv to (rc, stdout); every other read answers `out` with exit 0."""
+
+    def __init__(self, out, by_argv=None):
         self.out = out
+        self.by_argv = {tuple(k): v for k, v in (by_argv or {}).items()}
         self.calls = []
 
     def exec(self, lab, node, cmd, check=False, capture_output=True):
         self.calls.append(list(cmd))
+        if tuple(cmd) in self.by_argv:
+            rc, out = self.by_argv[tuple(cmd)]
+            return _Completed(out, rc)
         return _Completed(self.out)
 
 
-def collect(frr, kind, out, **params):
+def collect(frr, kind, out, by_argv=None, rt=None, **params):
     from cassian_nos_types import ObservationRequest
     handler = {"evpn_bgp_session_up": frr._collect_evpn_bgp_summary,
                "evpn_mac_route_text": frr._collect_evpn_routes_text}.get(kind, frr._collect_evpn_routes)
-    return handler(_Rt(out), "lab", "leaf2", ObservationRequest(kind=kind, params=params))
+    return handler(rt or _Rt(out, by_argv), "lab", "leaf2", ObservationRequest(kind=kind, params=params))
 
 
 # ------------------------------------------------------------------ EM-MAP --
@@ -194,18 +201,94 @@ def _summary(peers):
     return json.dumps({"peers": {ip: {"peerName": n, "state": s} for ip, n, s in peers}})
 
 
+# Rule B27 (REQ-45E-82, -84, -86; 45E-S21-R7): FRR's neighbour read is answered with JSON on the path SONiC's reader
+# uses, in the shape the SONiC guest's FRR 8.5.4 printed (tests/fixtures/sonic-4_5e-add01/, probe record 01 §6.3).
+# COVERAGE LIMIT (PBE-P2-8): these bytes are hand-built in that shape; FRR 10.7.1's own neighbour read is the live
+# proof's (rows 82, 101). The summary JSON carries `peerName` here as the existing cases always did; FRR's own summary
+# JSON leaves it out, which the second match arm (`neighbor` in `peer_ips`) covers.
+def _neighbor(ip, value):
+    return json.dumps({ip: {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {value: True}}},
+                            "afiSafiInfo": {"l2VpnEvpn": {"advertisedAndReceived": True}}}})
+
+
+EM_ENTRY_KEYS = ["l2VpnEvpn", "neighbor", "node", "peerName", "state"]   # row 84, both providers
+
+
+def em_nbr_argv(ip):
+    """FRR's neighbour read for one peer, as row 82 names it: `show bgp neighbors <ip> json`. Written here, not
+    read from the provider, so that a wrong argv in the provider is seen."""
+    return ("vtysh", "-c", "show bgp neighbors %s json" % ip)
+
+
 def em_sess(frr, label="EM-SESS"):
     ok = True
+    nargv = em_nbr_argv("172.16.0.2")
+    neg, adv = _neighbor("172.16.0.2", "advertisedAndReceived"), _neighbor("172.16.0.2", "advertised")
+    absent = json.dumps({"172.16.0.2": {"neighborCapabilities": {"multiprotocolExtensions": {}}}})
+    # (what, summary peers, the neighbour read's (rc, stdout), present, the requested entry's l2VpnEvpn, reads made).
+    # A matched peer's neighbour read is the negotiated one wherever the case is not about the read itself, so a
+    # collector that skipped the state test would read the Active peer present.
     cases = (
-        ("Established, by name", [("172.16.0.2", "spine1", "Established")], True),
-        ("Established, by a core-derived link IP", [("172.16.0.2", "", "Established")], True),
-        ("Active, by name", [("172.16.0.2", "spine1", "Active")], False),
-        ("Established to another peer", [("172.16.0.9", "spine9", "Established")], False),
-        ("no peers", [], False),
+        ("Established, by name, family negotiated (row 82)", [("172.16.0.2", "spine1", "Established")],
+         (0, neg), True, "advertisedAndReceived", 2),
+        ("Established, by a core-derived link IP, family negotiated (row 82)", [("172.16.0.2", "", "Established")],
+         (0, neg), True, "advertisedAndReceived", 2),
+        ("Established, by name, family advertised only (row 82 negative; SA2-P12's case)",
+         [("172.16.0.2", "spine1", "Established")], (0, adv), False, "advertised", 2),
+        ("Established, by a core-derived link IP, no EVPN family in the read", [("172.16.0.2", "", "Established")],
+         (0, absent), False, "absent", 2),
+        ("Active, by name: no neighbour read", [("172.16.0.2", "spine1", "Active")], (0, neg), False, "not-read", 1),
+        ("Established to another peer: no neighbour read", [("172.16.0.9", "spine9", "Established")], (0, neg),
+         False, None, 1),
+        ("no peers", [], (0, neg), False, None, 1),
     )
-    for what, peers, want in cases:
-        o = collect(frr, "evpn_bgp_session_up", _summary(peers), peer="spine1", peer_ips=["172.16.0.2"])
-        ok &= check("%s %s -> present=%s" % (label, what, want), o.data.get("present") is want, o.data)
+    for what, peers, nbr, want, cap, reads in cases:
+        rt = _Rt(_summary(peers), {nargv: nbr})
+        o = collect(frr, "evpn_bgp_session_up", None, rt=rt, peer="spine1", peer_ips=["172.16.0.2"])
+        ents = o.data.get("neighbors") or []
+        req = next((e for e in ents if e.get("neighbor") == "172.16.0.2"), None)
+        ok &= check("%s %s -> present=%s" % (label, what, want),
+                    o.data.get("present") is want and o.evidence.get("probe_ok") is True
+                    and len(rt.calls) == reads and (cap is None or (req or {}).get("l2VpnEvpn") == cap), o.data)
+    # Row 84: each entry carries FRR's keys and l2VpnEvpn, every value a str; state is the summary's FSM state,
+    # unchanged; an entry the request does not name carries not-read and gets no neighbour read.
+    rt = _Rt(_summary([("172.16.0.2", "", "Established"), ("172.16.0.9", "spine9", "Established")]), {nargv: (0, adv)})
+    o = collect(frr, "evpn_bgp_session_up", None, rt=rt, peer="spine1", peer_ips=["172.16.0.2"])
+    ents = o.data.get("neighbors") or []
+    ok &= check("%s row 84: entry keys %s on every entry, values str; state the summary's; the unnamed peer not-read, "
+                "one neighbour read only" % (label, EM_ENTRY_KEYS),
+                len(ents) == 2 and all(sorted(e) == EM_ENTRY_KEYS and all(type(v) is str for v in e.values())
+                                       for e in ents)
+                and [e["state"] for e in ents] == ["Established", "Established"]
+                and [e["l2VpnEvpn"] for e in ents] == ["advertised", "not-read"]
+                and o.evidence.get("neighbors") == ents
+                and rt.calls.count(list(nargv)) == 1 and len(rt.calls) == 2, ents)
+    # Row 86, FRR's half (45E-S14-R2, -R3 as on SONiC): a neighbour read with no answer is a collection failure.
+    bad = (
+        ("a non-zero exit", 1, neg, "`vtysh` exited 1 reading the EVPN neighbour 172.16.0.2"),
+        ("empty output", 0, "", "the EVPN neighbour read for 172.16.0.2 printed nothing"),
+        ("output that is only white space", 0, " \n", "the EVPN neighbour read for 172.16.0.2 printed nothing"),
+        ("output that is not JSON", 0, "{ not json",
+         "the EVPN neighbour read for 172.16.0.2 printed output that is not a JSON object"),
+        ("JSON that is not an object", 0, "[]",
+         "the EVPN neighbour read for 172.16.0.2 printed output that is not a JSON object"),
+    )
+    for what, nrc, nout, reason in bad:
+        rt = _Rt(_summary([("172.16.0.2", "spine1", "Established")]), {nargv: (nrc, nout)})
+        o = collect(frr, "evpn_bgp_session_up", None, rt=rt, peer="spine1", peer_ips=["172.16.0.2"])
+        e = (o.data.get("neighbors") or [{}])[0]
+        ok &= check("%s row 86: a neighbour read with %s is a collection failure, %r; the summary's rc; the entry kept, "
+                    "l2VpnEvpn no-answer" % (label, what, reason),
+                    o.evidence.get("probe_ok") is False and o.data.get("present") is False
+                    and o.evidence.get("rc") == 0 and o.evidence.get("parse_error") == reason
+                    and e.get("l2VpnEvpn") == "no-answer" and e.get("state") == "Established", o.evidence)
+    # The summary read with a non-zero exit is handled as before (45E-S14-R1's ground): no neighbour read is made.
+    rt = _Rt("", {})
+    rt.by_argv[("vtysh", "-c", "show bgp l2vpn evpn summary json")] = (1, _summary([("172.16.0.2", "spine1",
+                                                                                     "Established")]))
+    o = collect(frr, "evpn_bgp_session_up", None, rt=rt, peer="spine1", peer_ips=["172.16.0.2"])
+    ok &= check("%s a summary read with a non-zero exit makes no neighbour read; rc carried" % label,
+                len(rt.calls) == 1 and o.evidence.get("rc") == 1 and o.data.get("present") is False, rt.calls)
     return ok
 
 
@@ -337,6 +420,12 @@ _MUTANTS = (
      '                                and entry.get("valid") is True\n', "", ("vjson", None)),
     ("session collector ignores the state", "cassian_nos_frr",
      '            if rec["state"].lower() != "established":\n                continue\n', "", ("sess", None)),
+    # Rule B27 (REQ-45E-82, -86): the two guards the neighbour read adds.
+    ("session collector ignores the neighbour read (BL-P2-4.5c-261's defect)", "cassian_nos_frr",
+     '                elif rec["l2VpnEvpn"] == _FRR_EVPN_NEGOTIATED:\n', '                elif True:\n',
+     ("sess", None)),
+    ("session collector reads a no-answer neighbour read as an answer", "cassian_nos_frr",
+     '                if rec["l2VpnEvpn"] == _FRR_EVPN_NO_ANSWER:\n', '                if False:\n', ("sess", None)),
 )
 
 
