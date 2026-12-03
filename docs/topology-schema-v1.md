@@ -446,7 +446,7 @@ Unknown keys are rejected.
 * `bgp_session_up` — BGP session to neighbor IP reaches Established. Per-type required: `dst` (IPv4 literal of the BGP neighbor).
 * `route_present` — Prefix appears in the RIB on `from`. Per-type required: `prefix` (CIDR).
 * `route_advertised_to` — Prefix appears in the advertised-routes set toward a named peer. Per-type required: `peer` (node name), `prefix` (CIDR).
-* `evpn_bgp_session_up` — EVPN BGP session to a peer node reaches Established. Per-type required: `peer` (node name).
+* `evpn_bgp_session_up` — EVPN BGP session to a peer node is Established with the EVPN family negotiated. Per-type required: `peer` (node name).
 * `evpn_vni_route_present` — At least one EVPN type-2 / type-3 route is present for the named VNI. Per-type required: `vni` (integer).
 * `evpn_mac_route_present` — EVPN type-2 MAC route for the named MAC and VNI is present. Per-type required: `mac` (canonical MAC literal), `vni` (integer).
 

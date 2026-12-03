@@ -819,7 +819,7 @@ Supported mode:
 
 ## Supported Node Shape
 
-EVPN participants currently use `frr` nodes with explicit roles.
+EVPN participants use `type: frr` nodes, or `type: sonic-vm` nodes with `role: leaf`, with explicit roles.
 
 Example:
 
@@ -844,7 +844,7 @@ nodes:
 
 Rules:
 
-- EVPN participant nodes must use `type: frr`
+- EVPN participant nodes must use `type: frr`, or `type: sonic-vm` with `role: leaf`
 - spine nodes must declare `evpn_rr: true`
 - leaf nodes must not declare `evpn_rr: true`
 - EVPN participant nodes require `router_id`
@@ -2480,7 +2480,7 @@ Accepted condition types:
 - `bgp_session_up` — BGP session to `dst` (IPv4 neighbor) reaches Established
 - `route_present` — `prefix` (CIDR) present in BGP RIB on `from`
 - `route_advertised_to` — `prefix` (CIDR) advertised toward `peer` (node name)
-- `evpn_bgp_session_up` — EVPN BGP session to `peer` (node name) reaches Established
+- `evpn_bgp_session_up` — EVPN BGP session to `peer` (node name) is Established with the EVPN family negotiated
 - `evpn_vni_route_present` — EVPN type-2/3 route present for `vni` (integer)
 - `evpn_mac_route_present` — EVPN type-2 route for `mac` + `vni` is present
 

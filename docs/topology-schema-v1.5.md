@@ -260,13 +260,13 @@ Every key listed below is REQUIRED on the failed-invariant record's `observed_st
   "last_reset_reason": "<string>",
   "peer": "<node name>",
   "source_node": "<node where the test runs>",
-  "state": "<BGP EVPN FSM state string, or 'Unknown'>",
+  "state": "<BGP EVPN FSM state string, 'NoNeg', or 'Unknown'>",
   "type": "evpn_bgp_session_up"
 }
 ```
 
 * `peer` is the test's `peer` field, a known node name. `peer` MUST NOT be the test's own `node`.
-* `state` reflects the EVPN-AFI BGP session state.
+* `state` reflects the EVPN-AFI BGP session state. A session counts only when it is Established with the EVPN family negotiated. On a failed check, `state` reads `NoNeg` for a peer that is Established without the EVPN family negotiated, the FSM state for any other peer the read finds, and `Unknown` for a peer absent from the read.
 * `last_reset_reason` carries the most recent reset reason from FRR.
 
 ### 4.3) `route_present` and `route_absent`
