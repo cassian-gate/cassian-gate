@@ -299,6 +299,11 @@ for _p in ("wf_additions_only_proof.py",  # WI-3, REQ-45E-14, §6.7.4 row 2
            "evpn_gen_proof.py"):
     check(f"§4.5-e proof is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
+# §4.5-e addendum 01: the LIVE proof's CI step (§6.7.2; REQ-45E-90, -99, -101), entered with the step
+# (REQ-45E-15). The gate replay step after it (45E-S25-R4) runs `cassian replay`, no proof file.
+for _p in ("sonic_evpn_collection_live_proof.py",):
+    check(f"§4.5-e addendum 01 proof is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
 # Non-vacuity (handover §15.2, negative-proof row 16): with the proof listed, an in-memory
 # gate without its step turns the existing direction red.
 _gate_nv16 = "".join(_l for _l in gate.splitlines(keepends=True)

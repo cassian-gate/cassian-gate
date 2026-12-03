@@ -1,0 +1,151 @@
+# §4.5-e addendum 01: the LD-1 live fixture of tests/sonic_evpn_collection_live_proof.py
+# (rulings 45E-S25-R1 to -R4, cassian-gate-internal 371aea8 and 23b6701). One boot, one `up`
+# (REQ-45E-100). LD-1's form: spine1 is the FRR route reflector; leaf1 the sonic-vm leaf
+# (runtime vm); leaf2 the FRR leaf with host2 behind it.
+#
+# REQ-45E-100 (S2-1, S2-13; BR-2; HALT-2): this file sits under tests/fixtures/, never under
+# topologies/ or examples/; the host is on the FRR leaf only; each leaf is the second endpoint
+# of its link to spine1, so every live session check's vantage is second on its link to the
+# checked peer; the fabric ASN is 65300, not the guest's stock 65100 (BR-2), nor 65200, which
+# the guest's stock T2 neighbours carry (session-24 lab trial 3); the data addresses are
+# outside the guest's stock ranges (SONIC_STOCK_PREFIXES; the address discipline stated in
+# topologies/sonic-bgp-daemon-stop.yaml's header). No test pings, so no probe path needs a
+# next hop (ER-12). The proof's lab-free preflight checks each of these.
+#
+# P-16 (REQ-45E-90): the pack datacenter-bgp-safety, unedited, names leaf1 (here sonic-vm)
+# and leaf2 (frr) toward spine1; its leaf1 test is the session kind's expect-pass test.
+#
+# The declared tests are each of the four kinds on the SONiC vantage in both expectations
+# (rows 72 to 75), and the absent kind on a MAC no host has (row 78). On the converged
+# fabric the expect-fail tests of the three present-reading kinds, and the absent kind on
+# host2's MAC with expect pass, fail by design, so the plain `cassian test` is not run on
+# this fixture; the proof runs each test by name.
+#
+# The scenario converged_replay runs the declared tests that pass on the converged fabric.
+# The proof runs it last among the converged legs and saves its artifact; the CI step after
+# the proof replays that artifact on a fresh guest with --gate --verify-results (45E-S25-R4).
+#
+# Measured as a draft in session 24 (lab trial 5: six `up`s of six, `cassian test` 5 of 5).
+name: sonic-evpn-live
+
+packs:
+  - datacenter-bgp-safety
+
+fabric:
+  evpn:
+    enabled: true
+    mode: vlan-aware
+    asn: 65300
+
+nodes:
+  - name: spine1
+    type: frr
+    role: spine
+    evpn_rr: true
+    router_id: 10.255.0.1
+
+  - name: leaf1
+    type: sonic-vm
+    runtime: vm
+    image: local/sonic-vm:202405
+    role: leaf
+    router_id: 10.255.0.11
+
+  - name: leaf2
+    type: frr
+    role: leaf
+    router_id: 10.255.0.12
+
+  - name: host2
+    type: host
+    attach: leaf2
+    vlan: 10
+    ip: 10.10.10.12/24
+    gw: 10.10.10.1
+    mac: "00:11:22:33:44:66"
+
+links:
+  - endpoints: ["spine1:eth1", "leaf1:eth1"]
+    ipv4: ["172.16.0.0/31", "172.16.0.1/31"]
+
+  - endpoints: ["spine1:eth2", "leaf2:eth1"]
+    ipv4: ["172.16.0.2/31", "172.16.0.3/31"]
+
+  - endpoints: ["host2:eth1", "leaf2:eth2"]
+
+vlans:
+  10:
+    vni: 10100
+
+tests:
+  - name: leaf1_evpn_session_expect_fail
+    kind: invariant
+    type: evpn_bgp_session_up
+    node: leaf1
+    peer: spine1
+    expect: fail
+
+  - name: leaf1_vni_10100_present
+    kind: invariant
+    type: evpn_vni_route_present
+    node: leaf1
+    vni: 10100
+    expect: pass
+
+  - name: leaf1_vni_10100_expect_fail
+    kind: invariant
+    type: evpn_vni_route_present
+    node: leaf1
+    vni: 10100
+    expect: fail
+
+  - name: leaf1_host2_mac_present
+    kind: invariant
+    type: evpn_mac_route_present
+    node: leaf1
+    mac: "00:11:22:33:44:66"
+    vni: 10100
+    expect: pass
+
+  - name: leaf1_host2_mac_present_expect_fail
+    kind: invariant
+    type: evpn_mac_route_present
+    node: leaf1
+    mac: "00:11:22:33:44:66"
+    vni: 10100
+    expect: fail
+
+  - name: leaf1_host2_mac_absent
+    kind: invariant
+    type: evpn_mac_route_absent
+    node: leaf1
+    mac: "00:11:22:33:44:66"
+    vni: 10100
+    expect: pass
+
+  - name: leaf1_host2_mac_absent_expect_fail
+    kind: invariant
+    type: evpn_mac_route_absent
+    node: leaf1
+    mac: "00:11:22:33:44:66"
+    vni: 10100
+    expect: fail
+
+  - name: leaf1_unknown_mac_absent
+    kind: invariant
+    type: evpn_mac_route_absent
+    node: leaf1
+    mac: "00:11:22:33:44:99"
+    vni: 10100
+    expect: pass
+
+scenarios:
+  - id: converged_replay
+    description: "45E-S25-R4: the declared tests that pass on the converged fabric, replayed on a fresh guest"
+    steps:
+      - run: leaf1_evpn_session_to_spine1_up
+      - run: leaf2_evpn_session_to_spine1_up
+      - run: leaf1_vni_10100_present
+      - run: leaf1_host2_mac_present
+      - run: leaf1_host2_mac_absent_expect_fail
+      - run: leaf1_unknown_mac_absent

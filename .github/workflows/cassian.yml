@@ -1109,6 +1109,44 @@ jobs:
           ./src/cassian.py up topologies/sonic-grey-failure.yaml --reconfigure
           python tests/sonic_grey_failure_proof.py live topologies/sonic-grey-failure.yaml sonic-grey-failure
 
+      # §4.5-e addendum 01 LIVE (§6.7.2, §15.1; founder rulings 45E-S25-R1 to -R4): one LD-1 fixture under
+      # tests/fixtures/, one boot, one `up` (REQ-45E-100). The proof runs its lab-free legs, then the
+      # converged legs through `cassian test --name` and `--scenario` and the guest reads, and saves the
+      # converged scenario run's artifact under labs/ for the replay step below. The trap tears the lab
+      # down on every exit, so the teardown sweep below needs no entry for it (additions only, REQ-45E-14).
+      - name: SONiC EVPN collection (VM) — sonic_evpn_collection_live_proof.py (§4.5-e addendum 01, REQ-45E-90/-99/-100/-101)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-evpn-live || true' EXIT
+          ./src/cassian.py validate tests/fixtures/sonic-4_5e-add01/live-ld1.yaml
+          ./src/cassian.py up tests/fixtures/sonic-4_5e-add01/live-ld1.yaml --reconfigure
+          python tests/sonic_evpn_collection_live_proof.py live tests/fixtures/sonic-4_5e-add01/live-ld1.yaml sonic-evpn-live
+
+      # §4.5-e addendum 01 §18 (founder ruling 45E-S25-R4): `cassian replay --verify-results` on an LD-1
+      # artifact, in a step of its own after the live step's trap has brought its lab down, so the two
+      # SONiC guests are never up together. The gate replay deploys its own fresh lab, named by the engine
+      # `<name>-replay-<sha8 of topology.resolved.yaml>`, and destroys it; the trap downs it by that name
+      # on every exit as well.
+      - name: SONiC EVPN gate replay (VM) — cassian replay --gate --verify-results (§4.5-e addendum 01 §18, 45E-S25-R4)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          SRC=labs/_evpn_live_replay_src
+          test -f "$SRC/results.json"
+          test -f "$SRC/topology.resolved.yaml"
+          RL="sonic-evpn-live-replay-$(sha256sum "$SRC/topology.resolved.yaml" | cut -c1-8)"
+          trap './src/cassian.py down "$RL" || true' EXIT
+          ./src/cassian.py replay "$SRC" --gate --verify-results
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:
