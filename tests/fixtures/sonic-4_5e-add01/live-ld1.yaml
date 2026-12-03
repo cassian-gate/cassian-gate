@@ -25,6 +25,11 @@
 # The proof runs it last among the converged legs and saves its artifact; the CI step after
 # the proof replays that artifact on a fresh guest with --gate --verify-results (45E-S25-R4).
 #
+# The broken states (45E-S25-R1's second group; packet 15): P-12 reads VNI 10200, which the
+# fabric does not declare, in both expectations. With host2's MAC withdrawn at leaf2 the
+# precheck's MAC poll stops a `--name` run, so the four quadrants of rows 74 and 75 run as the
+# one-step scenarios withdrawn_*, which skip the BGP precheck; readiness still runs.
+#
 # Measured as a draft in session 24 (lab trial 5: six `up`s of six, `cassian test` 5 of 5).
 name: sonic-evpn-live
 
@@ -139,6 +144,20 @@ tests:
     vni: 10100
     expect: pass
 
+  - name: leaf1_vni_10200_present
+    kind: invariant
+    type: evpn_vni_route_present
+    node: leaf1
+    vni: 10200
+    expect: pass
+
+  - name: leaf1_vni_10200_expect_fail
+    kind: invariant
+    type: evpn_vni_route_present
+    node: leaf1
+    vni: 10200
+    expect: fail
+
 scenarios:
   - id: converged_replay
     description: "45E-S25-R4: the declared tests that pass on the converged fabric, replayed on a fresh guest"
@@ -149,3 +168,23 @@ scenarios:
       - run: leaf1_host2_mac_present
       - run: leaf1_host2_mac_absent_expect_fail
       - run: leaf1_unknown_mac_absent
+
+  - id: withdrawn_present
+    description: "P-13 (row 74): host2's MAC withdrawn at leaf2; the present kind, expect pass"
+    steps:
+      - run: leaf1_host2_mac_present
+
+  - id: withdrawn_present_expect_fail
+    description: "P-13 (row 74): host2's MAC withdrawn at leaf2; the present kind, expect fail"
+    steps:
+      - run: leaf1_host2_mac_present_expect_fail
+
+  - id: withdrawn_absent
+    description: "P-14 (rows 75, 78): host2's MAC withdrawn at leaf2; the absent kind, expect pass"
+    steps:
+      - run: leaf1_host2_mac_absent
+
+  - id: withdrawn_absent_expect_fail
+    description: "P-14 (row 75): host2's MAC withdrawn at leaf2; the absent kind, expect fail"
+    steps:
+      - run: leaf1_host2_mac_absent_expect_fail
