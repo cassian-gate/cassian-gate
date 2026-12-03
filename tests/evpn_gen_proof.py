@@ -88,6 +88,13 @@ passing validate writes its advisory coverage artifact; nothing is written under
              (2) the mode check removed: D-MODE goes red; (3) rule B16's sonic-vm clause removed from
              fabric_evpn_session_set: leaf1 has no entry, and S-SET goes red. Under none does the real
              module change.
+  D-NV       The emission legs (BL-P2-4.5c-263; 45E-S26-R2). check() returns its verdict, so emission_legs
+             runs past its D-EMIT guard. Four more model mutants, one change each, each turn their own
+             emission leg red: (4) the `neighbor EVPN remote-as` line dropped: D-ASN emission (the corpus
+             asn); (5) `router bgp 65100` fixed, the declared asn ignored: D-ASN emission (asn 65200);
+             (6) `advertise-all-vni` dropped: D-MODE emission; (7) the `enabled: false` return removed:
+             D-ENABLED emission. Without check()'s return, emission_legs stops at its guard and these four
+             D-NV legs go red.
 
 ADDENDUM 01, WI-4's SONiC CONSUMER (rule B17; REQ-45E-55, -57; addendum 01 §15.2 row 55, positive).
   P7S-FIXTURE  P-7's SONiC leg names its fixture by explicit path, tests/fixtures/sonic-4_5e-add01/p7-sonic-leaf.yaml
@@ -163,6 +170,7 @@ def check(name, ok, detail=""):
     print(("PASS   " if ok else "FAIL   ") + name + ("" if ok or not detail else "  -- " + str(detail)))
     if not ok:
         _FAILED.append(name)
+    return ok
 
 
 def rendered_peers(cfg):
@@ -680,25 +688,25 @@ def declaration_legs(model, label="D"):
     return ok
 
 
-def emission_legs(model):
+def emission_legs(model, label="D"):
     frr_of = lambda topo: [n for n in topo["nodes"] if n.get("role")]
     o, topo = _resolve(model, _doc())
-    if not check("D-EMIT the first corpus file resolves", o == "ok"):
+    if not check("%s-EMIT the first corpus file resolves" % label, o == "ok"):
         return
     asn = topo["fabric"]["evpn"]["asn"]
     cfgs = [model.gen_frr_conf(n, topo) for n in frr_of(topo)]
-    check("D-ASN emission: every participant renders `router bgp %s` and `neighbor EVPN remote-as %s`" % (asn, asn),
+    check("%s-ASN emission: every participant renders `router bgp %s` and `neighbor EVPN remote-as %s`" % (label, asn, asn),
           cfgs and all(("router bgp %s" % asn) in c and (" neighbor EVPN remote-as %s" % asn) in c for c in cfgs))
     o, topo2 = _resolve(model, _with(lambda d: d["fabric"]["evpn"].update(asn=65200)))
     cfgs2 = [model.gen_frr_conf(n, topo2) for n in frr_of(topo2)] if o == "ok" else []
-    check("D-ASN emission: with asn 65200 declared, every participant renders 65200 and not %s" % asn,
+    check("%s-ASN emission: with asn 65200 declared, every participant renders 65200 and not %s" % (label, asn),
           cfgs2 and all("router bgp 65200" in c and " neighbor EVPN remote-as 65200" in c
                         and ("router bgp %s" % asn) not in c for c in cfgs2))
-    check("D-MODE emission: every participant carries `advertise-all-vni` (mode vlan-aware)",
+    check("%s-MODE emission: every participant carries `advertise-all-vni` (mode vlan-aware)" % label,
           cfgs and all("  advertise-all-vni" in c for c in cfgs))
     o, topo3 = _resolve(model, _with(lambda d: d["fabric"]["evpn"].update(enabled=False)))
     cfgs3 = [model.gen_frr_conf(n, topo3) for n in frr_of(topo3)] if o == "ok" else None
-    check("D-ENABLED emission: with enabled: false the topology resolves and no participant renders EVPN",
+    check("%s-ENABLED emission: with enabled: false the topology resolves and no participant renders EVPN" % label,
           cfgs3 is not None and all("l2vpn evpn" not in c and "peer-group EVPN" not in c for c in cfgs3),
           o)
 
@@ -765,6 +773,35 @@ def declaration(cassian_model):
         if leg == "L998":
             o, _msg = _resolve(m, _with(_seq(_set_type("nft-fw"), _drop_host1)))
             check("D-NV under that mutant an nft-fw leaf1 (host1 removed) validates", o == "ok", _msg)
+
+    # BL-P2-4.5c-263 (45E-S26-R2): the emission legs run, and each goes red under its own model mutant.
+    nl = chr(10)
+    die_enabled = '        die("Topology invalid: fabric.evpn.enabled must be boolean if provided")' + nl
+    for label, shown, prefix, old, new in (
+            ("the neighbor EVPN remote-as line dropped", "D-ASN emission (the corpus asn)",
+             "(mutant)-ASN emission: every participant",
+             '        cfg.append(f" neighbor EVPN remote-as {evpn[' + "'asn'" + ']}")' + nl, ""),
+            ("router bgp 65100 fixed, the declared asn ignored", "D-ASN emission (asn 65200)",
+             "(mutant)-ASN emission: with asn 65200",
+             '        cfg.append(f"router bgp {evpn[' + "'asn'" + ']}")' + nl,
+             '        cfg.append("router bgp 65100")' + nl),
+            ("advertise-all-vni dropped", "D-MODE emission", "(mutant)-MODE emission",
+             '        cfg.append("  advertise-all-vni")' + nl, ""),
+            ("the enabled: false return removed", "D-ENABLED emission", "(mutant)-ENABLED emission",
+             die_enabled + "    if not enabled:" + nl + "        return None" + nl, die_enabled)):
+        m = _model_mutant(old, new)
+        if m is None:
+            check("D-NV the mutant's anchor is found once (%s)" % label, False)
+            continue
+        n0, c0 = len(_FAILED), _COUNT[0]
+        with contextlib.redirect_stdout(io.StringIO()):
+            emission_legs(m, label="(mutant)")
+        red = [f for f in _FAILED[n0:] if f.startswith(prefix)]
+        del _FAILED[n0:]
+        _COUNT[0] = c0
+        if red:
+            print("MUTATION-FAIL: %s -> %s red" % (label, shown))
+        check("D-NV %s: %s goes red" % (label, shown), bool(red))
 
 
 def main():
