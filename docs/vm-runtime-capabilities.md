@@ -71,6 +71,15 @@ On the reference runner, a SONiC guest needs roughly 4 GiB against ~9.5 GiB avai
 
 OSPF neighbour invariants (e.g. `ospf_neighbor_up`) are **not currently supported on vm-runtime nodes.** Like the other invariant kinds, they are exec-into gated and deferred; a topology asserting an OSPF invariant with a `sonic-vm` `src` is rejected at validation time. This limitation is stated here rather than presented as a silent gap.
 
+## SONiC EVPN: what is proven, and its limits (2026-12-03)
+
+SONiC EVPN is proven with one SONiC leaf and FRR peers. A fabric in which two SONiC nodes are EVPN peers of each other is not proven.
+
+- Forwarding through a SONiC VTEP is not asserted.
+- A restart of `bgp` removes the EVPN lines until the next `up`. A `cassian test` run started after that fails at the readiness check, which names the FRR route reflector, not the SONiC leaf; run `cassian up` again. A loss during a run is reported by the next EVPN read on the SONiC node.
+- After a guest reboot nothing is in force until `up` runs again.
+- A host attached to a SONiC EVPN leaf is refused.
+
 ## Canonical VM topologies
 
 Assertion-leg smoke (single node + directly-connected FRR peer, one ping from the guest):

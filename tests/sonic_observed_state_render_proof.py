@@ -33,12 +33,47 @@ Sections:
   R-RPFX    route_prefix: the failed record's line carries SONiC's observed
             value, derived by the core from data["routes"], through the
             unchanged `failed_tests` line, in both directions.
+  R-ENGINE  BL-P2-4.5c-238 (REQ-45E-8): the engine's OWN record for a SONiC
+            observation -- bgp_session_up through the engine's scenario wait
+            path (_evaluate_invariant_attempt + wait_for_predicate, extracted
+            from the shipped engine source), on a neighbour absent from the
+            captured summary so last_error is non-empty -- carries the keys
+            FRR's handler fills over the same bytes, and renders through
+            _format_test_summary with the keys a record built from FRR's own
+            data renders. Shown red on V21a (an engine-side branch keyed on
+            startswith("son") that drops last_error after the copy) and V21b
+            (last_error dropped for every NOS after the copy), each rebuilt
+            in-process from the shipped engine source.
+  R-EVPN    §4.5-e addendum 01 (rows 73, 74 and 77's engine-path render; rule B26 declares the kinds): for
+            evpn_vni_route_present and evpn_mac_route_present, the engine's own run_invariant_test on a sonic-vm
+            vantage, over captured route reads, fails the check; its record renders observed state from SONiC's
+            read on s1 (rule B22's read-back first, which only SONiC's provider makes), and the rendered block equals
+            the one the engine renders for an frr vantage over the same bytes. NV: the frr vantage's own run, a
+            source node that is the FRR leaf, and dropped routes.
+  R-SESS    §4.5-e addendum 01, rule B27 (row 85; S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): evpn_bgp_session_up
+            on an frr vantage, the engine's own run_invariant_test over synthetic reads in FRR's form (no peerName,
+            as FRR's summary JSON carries none). A failed check on an Established peer whose family is not
+            negotiated renders state NoNeg; on an Idle peer, found by its neighbor, Idle; on a peer absent from
+            the read, on another peer only, and on one neither match arm finds (the link listing the vantage
+            first, so peer_ips holds the vantage's own address: Correction 1), Unknown. observed_state keeps
+            the five keys of schema v1.5 §4.2. Control: negotiated, the check passes. NV: the payload's second
+            arm removed (peerName alone, as at 9663477) and the NoNeg line removed, each rebuilt in-process from
+            the shipped engine source.
   R-NV      mutations that MUST fail: a dropped key and a renamed key per
             invariant kind, a dropped `observed` for bgp_neighbor and a dropped
             `routes` for route_prefix. Each
             prints MUTATION-FAIL when the proof detects it.
 
-Coverage limits (PBE-P2-8): lab-free; one image (local/sonic-vm:202405, FRR
+Coverage limits (PBE-P2-8): R-SEAM has two limits of its own (BL-P2-4.5c-238).
+(i) Its "no NOS branch" check intersects the string constants of each branch
+with the four exact NOS names in NOS_CONSTANTS, so an engine-side NOS branch
+keyed on any other string -- for example a startswith("son") test -- is not
+seen. (ii) _copies_obs_data checks only that the copy statement
+`observed_state = dict(_obs.data)` exists, not what happens to observed_state
+after it, so an engine-side key drop after the copy is not seen. R-ENGINE
+covers both on the engine's scenario wait path for bgp_session_up, the one
+kind whose data carries last_error; it exercises no other kind's engine path.
+Further: lab-free; one image (local/sonic-vm:202405, FRR
 8.5.4); the records are built in-process in the engine's shape, not by running
 the engine's retry driver; truncation is not exercised (the payloads are far
 below the cap). The advertised pair's failing observations are the captured
@@ -398,6 +433,351 @@ _rdet = rpfx_line(_rd, "fail") != _rl_s
 if _rdet:
     print("MUTATION-FAIL: key-drop route_prefix (routes)")
 check("R-NV key-drop route_prefix (routes) is detected", _rdet)
+
+# -------------------------------------------------------------- R-ENGINE
+# BL-P2-4.5c-238 (REQ-45E-8; §4.5-d closure record §5 R-a): the engine's own record path.
+import contextlib  # noqa: E402
+import io  # noqa: E402
+import re  # noqa: E402
+import textwrap  # noqa: E402
+
+import cassian_engine as E  # noqa: E402
+
+ABSENT_NEIGHBOR = "10.255.255.1"    # not in the captured summary: last_error is filled
+_V21_ANCHOR = ('            st_norm = str(observed_state.get("state") or "").strip().lower()\n'
+               '            predicate_ok = bool(observed_state.get("peer_present") and st_norm == "established")\n')
+
+
+def _eng_seg(src, name):
+    tree = ast.parse(src)
+    lines = src.splitlines(keepends=True)
+    defs = [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name]
+    if len(defs) != 1:
+        return None
+    return textwrap.dedent("".join(lines[defs[0].lineno - 1:defs[0].end_lineno]))
+
+
+def _wait_step(meta, wait_type, observed, verdict, expect):
+    return {"type": "wait_for", "wait_type": wait_type, "wait_for": None, "expected": expect,
+            "observed": observed, "verdict": verdict, "duration_ms": 12, "meta": meta}
+
+
+def _render_keys(step):
+    res = {"lab": "r45e8", "result": "pass", "summary": {"total": 0, "passed": 0, "failed": 0},
+           "tests": [], "scenarios": [{"id": "s-r45e8", "verdict": "pass", "duration_ms": 12, "steps": [step]}]}
+    line = [ln for ln in T._format_test_summary(res).splitlines() if "type=bgp_session_up" in ln]
+    return sorted(set(re.findall(r"(\w+)=", line[0]))) if len(line) == 1 else None
+
+
+def engine_wait(eng_src, ntype="sonic-vm"):
+    """bgp_session_up through the given engine source's own scenario wait path, on a node of
+    ntype reading the captured summary. Returns (recorded observed_state, rendered keys), or
+    (None, None) when the path cannot be extracted or raises."""
+    ns = dict(E.__dict__)
+    ns.update(topo={"nodes": [{"name": "s1", "type": ntype}]}, rt=FakeRt(SUMMARY), lab="lab")
+    try:
+        for name in ("_evaluate_invariant_attempt", "wait_for_predicate"):
+            seg = _eng_seg(eng_src, name)
+            if seg is None:
+                return None, None
+            exec(compile(seg, "<R-ENGINE:%s>" % name, "exec"), ns)
+        w = {"type": "bgp_session_up", "from": "s1", "neighbor": ABSENT_NEIGHBOR, "expect": "fail",
+             "timeout": 1, "interval_s": 0.05}
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            wt, _ex, observed, _dur, meta, verdict = ns["wait_for_predicate"](w)
+    except Exception:  # noqa: BLE001 -- an engine that cannot run the path fails the leg
+        return None, None
+    ostate = (meta.get("evidence") or {}).get("observed_state")
+    return ostate, _render_keys(_wait_step(meta, wt, observed, verdict, "fail"))
+
+
+def engine_leg_ok(eng_src):
+    ostate, rkeys = engine_wait(eng_src)
+    return (isinstance(ostate, dict) and sorted(ostate) == _FRR_KEYS
+            and rkeys is not None and rkeys == _REF_KEYS)
+
+
+_FRR_DATA = FRR._COLLECT_HANDLERS["bgp_session_up"](
+    FakeRt(SUMMARY), "lab", "s1",
+    ObservationRequest(kind="bgp_session_up", params={"neighbor": ABSENT_NEIGHBOR})).data
+_FRR_KEYS = sorted(_FRR_DATA)
+_REF_KEYS = _render_keys(_wait_step({"type": "bgp_session_up", "from": "s1", "succeeded": False,
+                                     "evidence": {"observed_state": dict(_FRR_DATA)}},
+                                    "bgp_session_up", "fail", "pass", "fail"))
+_ENG_SRC_R = open(E.__file__, encoding="utf-8").read()
+check("R-ENGINE FRR's handler fills last_error for the absent neighbour, and a record built from "
+      "FRR's own data renders it", bool(str(_FRR_DATA.get("last_error") or "").strip())
+      and _REF_KEYS is not None and "last_error" in _REF_KEYS)
+_os, _rk = engine_wait(_ENG_SRC_R)
+check("R-ENGINE the engine's own scenario record for a SONiC observation carries FRR's keys "
+      "and renders FRR's keys through _format_test_summary", engine_leg_ok(_ENG_SRC_R))
+for _tag, _ins in (
+        ("V21a", '            if str(_nos_ntype(topo, src)).startswith("son"):\n'
+                 '                observed_state.pop("last_error", None)\n'),
+        ("V21b", '            observed_state.pop("last_error", None)\n')):
+    _ok_anchor = _ENG_SRC_R.count(_V21_ANCHOR) == 1
+    _mut = _ENG_SRC_R.replace(_V21_ANCHOR, _ins + _V21_ANCHOR) if _ok_anchor else None
+    _det = _ok_anchor and not engine_leg_ok(_mut)
+    if _det:
+        print("MUTATION-FAIL: %s (last_error dropped after the copy)" % _tag)
+    check("R-ENGINE NV %s is detected by the engine-path leg" % _tag, _det)
+
+# ---------------------------------------------------------------- R-EVPN
+# §4.5-e addendum 01, rules B24 and B26 (rows 73, 74 and 77's engine-path render; the founder's ruling of 2026-11-24,
+# 10:38: the lab-free leg of rows 73 and 74 is RENDER's). Lands with rule B26, which declares the kinds. Inputs: the
+# COLL captures of tests/fixtures/sonic-4_5e-add01/ (route JSON [005], [014]; route text [015]; the running
+# configuration [017]). The engine's own run_invariant_test (cmd_test's nested functions, extracted from the shipped
+# engine source as tests/unusable_read_sweep_proof.py does) evaluates a failing check on a sonic-vm vantage and,
+# over the same bytes, on an frr vantage; the failed record renders through _format_test_summary.
+# COVERAGE LIMIT (PBE-P2-8): one image's captures; the engine's observed_state for these kinds is core-built from the
+# evidence entries (filtered to declared host MACs), so the parity shown is of that payload, not of _obs.data.
+FIX4 = os.path.join(_HERE, "fixtures", "sonic-4_5e-add01")
+
+
+def load4(name):
+    with open(os.path.join(FIX4, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+EVPN_RT_CONV = load4("evpn_route_converged.out")       # [005]: h1's MAC present in VNI 10100
+EVPN_RT_WDRN = load4("evpn_route_mac_withdrawn.out")    # [014]: h1's MAC withdrawn
+EVPN_TXT_WDRN = load4("evpn_route_text_mac_withdrawn.out")   # [015]
+EVPN_RUNCFG = load4("evpn_running_config_block.out")    # [017]: the EVPN block present
+EVPN_H1, EVPN_H2, EVPN_VNI, EVPN_NOVNI = "00:11:22:33:48:01", "00:11:22:33:48:02", 10100, 10200
+# kind -> (route JSON, the test's declared fields): each a failing check (expect pass)
+EVPN_CASES = {
+    "evpn_vni_route_present": (EVPN_RT_CONV, {"vni": EVPN_NOVNI}),             # row 73: VNI 10200 never configured
+    "evpn_mac_route_present": (EVPN_RT_WDRN, {"mac": EVPN_H1, "vni": EVPN_VNI}),  # row 74: h1's MAC withdrawn
+}
+
+
+class EvpnRt:
+    """Answers by argv: the running configuration ([017]), the route JSON read and the route text read ([015]);
+    records (node, argv)."""
+
+    def __init__(self, route_json):
+        self.route_json, self.calls = route_json, []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.calls.append((node, list(argv)))
+        cmd = " ".join(argv)
+        out = (EVPN_RUNCFG if "running-config" in cmd else self.route_json if cmd.endswith("route json")
+               else EVPN_TXT_WDRN if cmd.endswith("l2vpn evpn route") else "")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="banner")
+
+
+def _ct_children(src):
+    tree = ast.parse(src)
+    lines = src.splitlines(keepends=True)
+    ct = [n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "cmd_test"]
+    if len(ct) != 1:
+        return {}
+    return {n.name: textwrap.dedent("".join(lines[n.lineno - 1:n.end_lineno]))
+            for n in ct[0].body if isinstance(n, ast.FunctionDef)}
+
+
+_CT_CHILDREN = _ct_children(_ENG_SRC_R)
+
+
+def engine_evpn(kind, ntype):
+    """The engine's own record for a failing `kind` on an `ntype` vantage s1, over EVPN_CASES' bytes."""
+    route_json, fields = EVPN_CASES[kind]
+    rt, cap = EvpnRt(route_json), {}
+    ns = dict(E.__dict__)
+    for name, seg in _CT_CHILDREN.items():
+        try:
+            exec(compile(seg, "<R-EVPN:%s>" % name, "exec"), ns)
+        except Exception:  # noqa: BLE001 -- a child the harness does not need
+            pass
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw),
+              topo={"name": "r-evpn", "nodes": [{"name": "s1", "type": ntype}, {"name": "l2", "type": "frr"},
+                                                {"name": "h1", "type": "host", "mac": EVPN_H1},
+                                                {"name": "h2", "type": "host", "mac": EVPN_H2}],
+                    "links": [{"endpoints": ["l2:eth1", "s1:eth1"], "ipv4": ["10.0.0.0/31", "10.0.0.1/31"]}]},
+              retry_until=lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn()))
+    t = dict({"name": "r-" + kind, "kind": "invariant", "type": kind, "src": "s1", "expect": "pass",
+              "timeout_s": 0}, **fields)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-" + kind, src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return cap, rt
+
+
+def evpn_render(cap):
+    """The record as results.json carries it, rendered; returns (summary text, observed block)."""
+    rec = {"name": cap.get("name"), "kind": cap.get("kind"), "from": cap.get("src"), "to": cap.get("dst"),
+           "expected": cap.get("expected"), "observed": cap.get("observed"), "verdict": cap.get("verdict"),
+           "duration_ms": 0, "error": cap.get("error"), "evidence": cap.get("evidence"), "meta": cap.get("meta"),
+           "observed_state": cap.get("observed_state"), "observed_state_truncated": False}
+    text = T._format_test_summary(_results(rec))
+    return text, rendered_block(text)[0]
+
+
+def evpn_leg_ok(kind, cap, rt, frr_block):
+    """Rows 73, 74: the SONiC vantage's failed record renders observed state, from SONiC's own read (the read-back
+    of rule B22, which only SONiC's provider makes, then the route read, both on s1). Row 77: the rendered block
+    equals the one the engine renders for the frr vantage over the same bytes."""
+    text, block = evpn_render(cap)
+    os_ = cap.get("observed_state") or {}
+    nodes = {n for n, _a in rt.calls}
+    return (cap.get("verdict") == "fail" and "_raised" not in cap and bool(block)
+            and os_.get("source_node") == "s1" and os_.get("type") == kind
+            and rt.calls and rt.calls[0][1] == list(S._EVPN_RUNNING_CONFIG_ARGV) and nodes == {"s1"}
+            and ["vtysh", "-c", "show bgp l2vpn evpn route json"] in [a for _n, a in rt.calls]
+            and block == frr_block)
+
+
+for _k in EVPN_CASES:
+    _fcap, _frt = engine_evpn(_k, "frr")
+    _ftext, _fblock = evpn_render(_fcap)
+    check("R-EVPN %s: on an frr vantage over the same bytes, the engine fails the check and renders observed state "
+          "(the reference)" % _k, _fcap.get("verdict") == "fail" and bool(_fblock)
+          and all(" ".join(a) != "vtysh -c show running-config bgpd" for _n, a in _frt.calls))
+    _scap, _srt = engine_evpn(_k, "sonic-vm")
+    check("R-EVPN %s: on the sonic-vm vantage the engine's own failed record renders observed state, from SONiC's "
+          "read on s1 (the read-back first, then the route read), and the block equals the frr vantage's over the "
+          "same bytes (rows %s, 77)" % (_k, "73" if _k == "evpn_vni_route_present" else "74"),
+          evpn_leg_ok(_k, _scap, _srt, _fblock))
+    # R-NV for R-EVPN: an FRR-vantage record (no read-back), a record whose source node is the FRR leaf, and a block
+    # with the routes dropped are each detected.
+    _wrong_node = dict(_scap, observed_state=dict(_scap.get("observed_state") or {}, source_node="l2"))
+    _no_routes = dict(_scap, observed_state=dict(_scap.get("observed_state") or {}, evpn_routes=[]))
+    _nv = (not evpn_leg_ok(_k, _fcap, _frt, _fblock), not evpn_leg_ok(_k, _wrong_node, _srt, _fblock),
+           bool((_scap.get("observed_state") or {}).get("evpn_routes")) and not evpn_leg_ok(_k, _no_routes, _srt, _fblock))
+    for _lbl, _d in zip(("the FRR vantage's own run", "source_node the FRR leaf", "evpn_routes dropped"), _nv):
+        if _d:
+            print("MUTATION-FAIL: R-EVPN %s %s" % (_k, _lbl))
+    check("R-NV R-EVPN %s: the FRR vantage's own run, a source node that is the FRR leaf, and dropped routes are each "
+          "detected" % _k, all(_nv))
+
+# ---------------------------------------------------------------- R-SESS
+# §4.5-e addendum 01, rule B27 (row 85; REQ-45E-85, S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): the engine's own
+# run_invariant_test (cmd_test's nested functions, as R-EVPN extracts them) evaluates evpn_bgp_session_up on an frr
+# vantage s1 toward l2, over summary and neighbour reads in FRR's form. The link lists l2 first, as live fixtures list
+# the vantage second, so the request's peer_ips hold l2's address, 10.0.0.0 (Correction 1).
+# COVERAGE LIMIT (PBE-P2-8): synthetic JSON in FRR's documented form, not a capture (45E-S21-R7; the not-negotiated
+# neighbour JSON was not captured from a node, D31); the frr vantage only -- the payload's lookup is engine-side and the
+# same for both providers (B27), and the providers' entries are EM's, COLL's and KINDS'.
+SESS_PEER, SESS_IP = "l2", "10.0.0.0"
+SESS_KEYS = ["last_reset_reason", "peer", "source_node", "state", "type"]   # schema v1.5 §4.2's five (row 85)
+SESS_LINK = [{"endpoints": ["l2:eth1", "s1:eth1"], "ipv4": ["10.0.0.0/31", "10.0.0.1/31"]}]
+SESS_LINK_VANTAGE_FIRST = [{"endpoints": ["s1:eth1", "l2:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.0/31"]}]
+SESS_NBR_ARGV = ["vtysh", "-c", "show bgp neighbors %s json" % SESS_IP]
+
+
+def sess_summary(peers):
+    return json.dumps({"routerId": "10.0.0.1", "as": 65001, "peers": peers})
+
+
+def sess_neighbor(value):
+    return json.dumps({SESS_IP: {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {value: True}}}}})
+
+
+class SessRt:
+    """Answers by argv: FRR's EVPN summary read and its neighbour read for 10.0.0.0; records (node, argv)."""
+
+    def __init__(self, summary, neighbor):
+        self.summary, self.neighbor, self.calls = summary, neighbor, []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.calls.append((node, list(argv)))
+        out = (self.summary if list(argv) == ["vtysh", "-c", "show bgp l2vpn evpn summary json"]
+               else (self.neighbor or "") if list(argv) == SESS_NBR_ARGV else "")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="banner")
+
+
+def engine_sess(summary, neighbor, links=SESS_LINK, children=None):
+    """The engine's own record for evpn_bgp_session_up (expect pass) on the frr vantage s1 toward l2."""
+    rt, cap = SessRt(summary, neighbor), {}
+    ns = dict(E.__dict__)
+    for name, seg in (_CT_CHILDREN if children is None else children).items():
+        try:
+            exec(compile(seg, "<R-SESS:%s>" % name, "exec"), ns)
+        except Exception:  # noqa: BLE001 -- a child the harness does not need
+            pass
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw),
+              topo={"name": "r-sess", "nodes": [{"name": "s1", "type": "frr"}, {"name": "l2", "type": "frr"}],
+                    "links": links},
+              retry_until=lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn()))
+    t = {"name": "r-sess", "kind": "invariant", "type": "evpn_bgp_session_up", "src": "s1", "peer": SESS_PEER,
+         "expect": "pass", "timeout_s": 0}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-sess", src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return cap, rt
+
+
+# label -> (summary, neighbour read, links, the rendered state, whether the neighbour read is made)
+SESS_CASES = {
+    "an Established peer whose family is not negotiated":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Established"}}), sess_neighbor("advertised"),
+         SESS_LINK, "NoNeg", True),
+    "an Idle peer whose entry carries no peerName, found by its neighbor":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK, "Idle", False),
+    "a peer absent from the read":
+        (sess_summary({}), None, SESS_LINK, "Unknown", False),
+    "another peer only, Established":
+        (sess_summary({"192.0.2.250": {"remoteAs": 65009, "state": "Established"}}), None, SESS_LINK, "Unknown", False),
+    "a peer neither match arm finds (the link lists the vantage first)":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK_VANTAGE_FIRST, "Unknown",
+         False),
+}
+
+
+def sess_ok(cap, rt, want, nbr_read):
+    """Row 85: a failed check (not a collection failure) whose observed_state reads `want`, with the five keys, and
+    whose rendered block shows it; the neighbour read made only where B27 makes it."""
+    os_ = cap.get("observed_state") or {}
+    _text, block = evpn_render(cap)
+    return (cap.get("verdict") == "fail" and "_raised" not in cap
+            and "read_unusable" not in (cap.get("evidence") or {})
+            and sorted(os_) == SESS_KEYS and os_.get("state") == want
+            and os_.get("peer") == SESS_PEER and os_.get("source_node") == "s1"
+            and ("      state: %s" % want) in block
+            and (SESS_NBR_ARGV in [a for _n, a in rt.calls]) == nbr_read)
+
+
+def sess_results(children=None):
+    out = {}
+    for _lbl, (_sum, _nbr, _links, _want, _read) in SESS_CASES.items():
+        _cap, _rt = engine_sess(_sum, _nbr, _links, children)
+        out[_lbl] = (_cap, _rt, sess_ok(_cap, _rt, _want, _read))
+    return out
+
+
+_SESS = sess_results()
+for _lbl, (_cap, _rt, _ok) in _SESS.items():
+    check("R-SESS row 85: a failed evpn_bgp_session_up on %s renders state %s, with observed_state's five keys "
+          "(rule B27, S2-5)" % (_lbl, SESS_CASES[_lbl][3]), _ok)
+_ccap, _crt = engine_sess(sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Established"}}),
+                          sess_neighbor("advertisedAndReceived"))
+check("R-SESS control: an Established peer whose family is negotiated passes, after the summary and the neighbour read",
+      _ccap.get("verdict") == "pass" and "_raised" not in _ccap
+      and [a for _n, a in _crt.calls] == [["vtysh", "-c", "show bgp l2vpn evpn summary json"], SESS_NBR_ARGV])
+
+# R-NV for R-SESS: each mutant is the shipped engine source with one line changed, its cmd_test children rebuilt.
+_SESS_MUTANTS = (
+    ("the payload's second arm removed (peerName alone)",
+     "                if _matched is None and any(", "                if False and any(",
+     "an Idle peer whose entry carries no peerName, found by its neighbor"),
+    ("the NoNeg line removed",
+     '                        state_value = "NoNeg"\n', "                        pass\n",
+     "an Established peer whose family is not negotiated"),
+)
+_snv = []
+for _lbl, _old, _new, _case in _SESS_MUTANTS:
+    _hit = False
+    if _ENG_SRC_R.count(_old) == 1:
+        _mres = sess_results(_ct_children(_ENG_SRC_R.replace(_old, _new)))
+        _hit = not _mres[_case][2]
+    if _hit:
+        print("MUTATION-FAIL: R-SESS %s" % _lbl)
+    _snv.append(_hit)
+check("R-NV R-SESS: the payload's second arm removed and the NoNeg line removed are each detected", all(_snv))
 
 # ---------------------------------------------------------------- summary
 for name, ok in checks:

@@ -67,6 +67,84 @@ strictly equal. Route entries' values are never read (K-UPTIME). H1-b3 limits
 (procedure §6): IPv4 default table only -- an IPv6 prefix is a collection
 failure (ruling (I)); no ECMP, no VRF; one image.
 
+§4.5-e addendum 01, rule B23 (packet 5; REQ-45E-72, -84; rulings 45E-S13-R1,
+45E-S14-R1 to -R3): evpn_bgp_session_up on a SONiC vantage (COLL, handover
+§15.1). Inputs: tests/fixtures/sonic-4_5e-add01/, four guest captures, each
+committed against the digest its record prints (45E-S15-R2): the converged
+EVPN summary and neighbour read, calls [029] and [030] of the session-15
+capture record (batch 20261127-073102-a0e3ef); the not-negotiated pair,
+calls [024] and [028] of probe record 01 §6.3 (batch C 20261123-133444-31f68d).
+The handler was wired with no capability token (45E-S13-R1) until rule B26
+(packet 8, below), which declares it. K-KEYS at B23:
+data and evidence keys and value types equal FRR's handler's on the same
+summary bytes, and each entry carries FRR's entry keys, l2VpnEvpn among them
+(row 84), which FRR's entries carry from rule B27 (rider rev 15 §4; FRR's
+neighbour read answered by capture [030]). B23 limits:
+provider level only -- the engine path (the misuse exit, the collection-
+failure record) is SWEEP's at rule B26; one image (FRR 8.5.4 on
+sonic-vm:202405); one peer per captured summary (a second is added by
+mutation).
+
+§4.5-e addendum 01, rule B24 (packet 6; REQ-45E-73 to -75, -77; ruling
+45E-S13-R1): evpn_vni_route_present, evpn_mac_route_present and
+evpn_mac_route_absent on a SONiC vantage (COLL). Inputs: three captures of
+`show bgp l2vpn evpn route json` on s1 in the same folder, each committed
+against the digest probe record 01 prints: calls [005] of batch B
+(20261123-133223-0bd160, state 1), [014] and [026] of batch C (state 2,
+h1's MAC withdrawn; state 3, the session down). The three kinds share one
+handler, wired with no capability token (45E-S13-R1) until rule B26 declares
+them. K-KEYS at B24: data, evidence and entry keys
+and value types equal FRR's handler's on the same capture bytes, route_type
+an int (row 77). A read with no answer follows FRR's handling of the same
+read (rule B24), so those legs compare the observation with FRR's handler's
+on the same synthetic input (never a capture), beside the expected shape.
+B24 limits: provider level only -- the engine path, the RENDER legs of rows
+73 and 74 and the LIVE legs are not here (the text leg is rule B25's,
+below); one image; the VNI is read from the route target, as FRR's handler
+reads it.
+
+§4.5-e addendum 01, rule B25 (packet 7; REQ-45E-78, -77; rulings 45E-S13-R1,
+45E-S19-R1, -R2): the supplementary text leg evpn_mac_route_text on a SONiC
+vantage (COLL, SA2-P8). Inputs: three captures of `show bgp l2vpn evpn
+route` on s1 in the same folder, each committed against the digest probe
+record 01 prints: calls [006] of batch B (state 1), [015] and [027] of
+batch C (states 2 and 3). The handler was wired with no capability token
+(45E-S13-R1) until rule B26 declares it. K-KEYS at
+B25: data, evidence and record keys and value types equal FRR's text
+handler's on the same capture bytes, route_type an int (row 77), and on the
+three captures the whole observation equals FRR's. A read with no answer
+follows FRR's handling of the same read (45E-S19-R1), compared on the same
+synthetic input. B25 limits: provider level only -- the engine path and the
+LIVE leg are not here, and row 78's token-removed leg lands with rule B26,
+which declares the token (45E-S19-R2); validity is not read (no
+valid_macs); one image.
+
+§4.5-e addendum 01, rules B22 and B26 (packet 8; REQ-45E-76, -79, -81, -104;
+rulings 45E-S13-R1 to -R6, 45E-S19-R2; S2-4, D-5). B26 declares the five
+tokens: K-CAP is strict again -- every handler has an IMPL token, and the
+EVPN tokens are exactly B26's five, evpn_mac_route_valid and
+ospf_neighbor_up undeclared (row 76). B22 puts the read-back of `show
+running-config bgpd` in `collect`, in front of the five EVPN handlers: from
+this packet the B23 to B25 legs call each handler from
+_SONIC_COLLECT_HANDLERS (what they prove is the handler's parsing), and
+K-DISPATCH goes through `collect`, the running configuration answered by
+capture [017]: the read-back first, then the handler's reads. K-B22 (rows
+79, 81, 104): through `collect`, on two captures of that read in the same
+folder -- [017] of batch B (the block present; printed truncated, its bytes
+those of [018], the same read printed whole, L538 to L803 of the batch's
+log) and [037] of batch C (the block absent; printed truncated only, its
+bytes rebuilt from [018] without the five lines of the block and the `!`
+before it, and equal to the digest the probe printed for [037],
+a8d2a040..., batch C log L709) -- the found case reaches the handler; the
+not-found observation for each of the four kinds carries U8, rc 0, the
+read-back's command and one marker in the list the engine reads, with the
+handler's keys; the text leg's carries U8 in data.parse_error, no record
+and no marker (D-5); a read with no answer gives the shape with the read's
+own reason (45E-S13-R2, -R3); a requested peer's line is required for the
+session kind only; the block counts only inside a top-level `router bgp
+<asn>` (D23); no `configure terminal` argv is issued (row 81). B22 limits:
+provider level -- the engine path is SWEEP's leg B; one image.
+
 Coverage limits (PBE-P2-8): lab-free, no guest contacted; one image
 (local/sonic-vm:202405, FRR 8.5.4); the summary capture has no Established
 session and no received route, so -1/-8's up path and -16's received-path
@@ -76,6 +154,7 @@ Exit 0 on all-pass; exit 1 on any failure.
 import inspect
 import json
 import os
+import re
 import sys
 from types import SimpleNamespace
 
@@ -131,13 +210,18 @@ def load(name):
 
 
 class FakeRt:
-    """Answers every exec with one captured stdout; records the argv."""
+    """Answers every exec with one captured stdout; records the argv. `by_argv` ({argv: (rc, stdout)}) answers the
+    reads it names first (§4.5-e addendum 01: the running-configuration read of rule B22)."""
 
-    def __init__(self, stdout, rc=0):
+    def __init__(self, stdout, rc=0, by_argv=None):
         self.stdout, self.rc, self.argvs = stdout, rc, []
+        self.by_argv = {tuple(k): v for k, v in (by_argv or {}).items()}
 
     def exec(self, lab, node, argv, check=False, **_kw):
         self.argvs.append(list(argv))
+        if tuple(argv) in self.by_argv:
+            rc, out = self.by_argv[tuple(argv)]
+            return SimpleNamespace(returncode=rc, stdout=out, stderr="banner")
         return SimpleNamespace(returncode=self.rc, stdout=self.stdout, stderr="banner")
 
 
@@ -220,6 +304,188 @@ def load3(name):
 RIB_AFTER = load3("h1b3_rib_table_after.out")
 RIB_BEFORE = load3("h1b3_rib_table_before.out")
 
+# -- §4.5-e addendum 01, rule B23 (packet 5): evpn_bgp_session_up -------------
+# Guest captures committed byte-exact under tests/fixtures/sonic-4_5e-add01/, each
+# checked against the digest its record prints when the packet committed it
+# (45E-S15-R2; addendum 01 §14.2):
+#   evpn_summary_negotiated.out       call [029], session-15 capture record §3
+#   evpn_neighbor_negotiated.out      call [030], the same: the read L453 names
+#   evpn_summary_not_negotiated.out   call [024], probe record 01 §6.3
+#   evpn_neighbor_not_negotiated.out  call [028], the same: l2VpnEvpn advertised only
+# The facts cite those records, never the captures: the guest's BGP neighbour
+# 198.51.100.60 is sp1, the route reflector (capture record §4, calls [005], [006]).
+FIX4 = os.path.join(_HERE, "fixtures", "sonic-4_5e-add01")
+CONFIGURED_EVPN = {
+    "peer": "sp1",                 # the route reflector, s1's session-set peer
+    "peer_ip": "198.51.100.60",    # its address on the s1 link, as the summary keys it
+    "other_ip": "192.0.2.250",     # TEST-NET-1: a second listed peer, added by mutation
+}
+EVPN_KIND = "evpn_bgp_session_up"
+EVPN_ROUTE_KINDS = ("evpn_vni_route_present", "evpn_mac_route_present", "evpn_mac_route_absent")   # rule B24
+EVPN_TEXT_KIND = "evpn_mac_route_text"   # rule B25
+# Rule B26 (REQ-45E-76): the five tokens SONiC declares -- rule B23's kind, rule B24's three and rule B25's text leg,
+# wired with no token (45E-S13-R1) until this packet.
+EVPN_B26 = (EVPN_KIND,) + EVPN_ROUTE_KINDS + (EVPN_TEXT_KIND,)
+EVPN_SUMMARY_ARGV = ["vtysh", "-c", "show bgp l2vpn evpn summary json"]
+EVPN_ENTRY_KEYS = ["l2VpnEvpn", "neighbor", "node", "peerName", "state"]   # row 84
+
+
+def load4(name):
+    with open(os.path.join(FIX4, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+EVPN_SUM_NEG = load4("evpn_summary_negotiated.out")
+EVPN_NBR_NEG = load4("evpn_neighbor_negotiated.out")
+EVPN_SUM_NOT = load4("evpn_summary_not_negotiated.out")
+EVPN_NBR_NOT = load4("evpn_neighbor_not_negotiated.out")
+
+# -- §4.5-e addendum 01, rule B24 (packet 6): the three EVPN route kinds ------
+# Three guest captures of `show bgp l2vpn evpn route json` on s1, committed byte-exact in the same folder, each
+# checked against the digest probe record 01 prints (addendum 01 §14.2 L672):
+#   evpn_route_converged.out      call [005] of batch B, state 1 (probe record 01 §6.1)
+#   evpn_route_mac_withdrawn.out  call [014] of batch C, state 2: h1's MAC withdrawn at the FRR leaf (§6.2)
+#   evpn_route_session_down.out   call [026] of batch C, state 3: the EVPN session down at the spine (§6.3)
+# The facts cite probe record 01, never the captures: h1's MAC behind the FRR leaf and its VNI (§6.1: the route
+# JSON excerpt; RT:65100:10100), h2's MAC behind s1 (§6.2), and which of them s1 holds in each state (§6.1 to §6.3,
+# the "FRR parsers" rows). 10200 is a VNI the records never configure (absent from all three captures, measured
+# when this proof was authored).
+CONFIGURED_EVPN_ROUTE = {
+    "mac": "00:11:22:33:48:01",        # h1, behind the FRR leaf l2 (probe record 01 §6.1)
+    "local_mac": "00:11:22:33:48:02",  # h2, behind s1 itself (§6.2: s1's own type-2)
+    "vni": 10100,                      # the declared VNI (§6.1: RT:65100:10100)
+    "absent_vni": 10200,               # never configured
+}
+EVPN_ROUTE_ARGV = ["vtysh", "-c", "show bgp l2vpn evpn route json"]
+EVPN_ROUTE_ENTRY_KEYS = ["mac", "node", "route_type", "vni"]
+EVPN_RT_CONV = load4("evpn_route_converged.out")
+EVPN_RT_WDRN = load4("evpn_route_mac_withdrawn.out")
+EVPN_RT_DOWN = load4("evpn_route_session_down.out")
+
+# -- §4.5-e addendum 01, rule B25 (packet 7): the text leg evpn_mac_route_text --
+# Three guest captures of `show bgp l2vpn evpn route` on s1, committed byte-exact in the same folder, each checked
+# against the digest probe record 01 prints (addendum 01 §14.2 L672; 45E-S15-R2):
+#   evpn_route_text_converged.out      call [006] of batch B, state 1 (probe record 01 §6.1)
+#   evpn_route_text_mac_withdrawn.out  call [015] of batch C, state 2: h1's MAC withdrawn at the FRR leaf (§6.2)
+#   evpn_route_text_session_down.out   call [027] of batch C, state 3: the EVPN session down at the spine (§6.3)
+# The facts cite probe record 01 (CONFIGURED_EVPN_ROUTE above), never the captures: s1 holds h1's MAC in state 1 only,
+# and h2's, behind s1 itself, in states 2 and 3 (§6.1 to §6.3, the "FRR parsers" rows).
+EVPN_ROUTE_TEXT_ARGV = ["vtysh", "-c", "show bgp l2vpn evpn route"]
+EVPN_TXT_CONV = load4("evpn_route_text_converged.out")
+EVPN_TXT_WDRN = load4("evpn_route_text_mac_withdrawn.out")
+EVPN_TXT_DOWN = load4("evpn_route_text_session_down.out")
+# Rule B22 (packet 8): the read-back `collect` makes before each EVPN handler. [017] the block present, [037] absent
+# (header; probe record 01 §7, §8).
+EVPN_RUNCFG_ARGV = ["vtysh", "-c", "show running-config bgpd"]
+EVPN_RUNCFG_CMD = "vtysh -c 'show running-config bgpd'"
+EVPN_RUNCFG_BLOCK = load4("evpn_running_config_block.out")
+EVPN_RUNCFG_NO_BLOCK = load4("evpn_running_config_no_block.out")
+RUNCFG_OK = {tuple(EVPN_RUNCFG_ARGV): (0, EVPN_RUNCFG_BLOCK)}
+# U8, word for word (addendum 01 §6.6; REQ-45E-80): written here, not read from the provider.
+U8 = ("the EVPN lines are not in the guest's running configuration (a restart of bgp removes them); "
+      "run cassian up again")
+
+
+class ArgvRt:
+    """Answers each exec by its argv, {argv: (rc, stdout)}, and records every argv. An argv it has no answer for
+    raises KeyError: a failed leg, never a silent empty read."""
+
+    def __init__(self, answers):
+        self.answers, self.argvs = {tuple(k): v for k, v in answers.items()}, []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.argvs.append(list(argv))
+        rc, out = self.answers[tuple(argv)]
+        return SimpleNamespace(returncode=rc, stdout=out, stderr="banner")
+
+
+def nbr_argv(ip):
+    return ["vtysh", "-c", f"show bgp neighbors {ip} json"]
+
+
+def evpn_params(peer=None, peer_ips=None):
+    return {"peer": CONFIGURED_EVPN["peer"] if peer is None else peer,
+            "peer_ips": [CONFIGURED_EVPN["peer_ip"]] if peer_ips is None else peer_ips}
+
+
+def run_evpn(summary, neighbor=None, rc=0, nrc=0, params=None, via_collect=False):
+    """Rule B23's handler on the answers given. From rule B22 (packet 8) the handler is called from the handler table;
+    with `via_collect`, `collect` is called and the read-back is answered by capture [017]."""
+    answers = {tuple(EVPN_SUMMARY_ARGV): (rc, summary)}
+    if neighbor is not None:
+        answers[tuple(nbr_argv(CONFIGURED_EVPN["peer_ip"]))] = (nrc, neighbor)
+    if via_collect:
+        answers.update(RUNCFG_OK)
+    rt = ArgvRt(answers)
+    r = ObservationRequest(kind=EVPN_KIND, params=params if params is not None else evpn_params())
+    return (S.collect if via_collect else S._SONIC_COLLECT_HANDLERS[EVPN_KIND])(rt, "lab", "s1", r), rt
+
+
+def evpn_entry(o, ip):
+    return next((e for e in o.data.get("neighbors", []) if e.get("neighbor") == ip), None)
+
+
+def evpn_answered(o):
+    return (o.evidence.get("probe_ok") is True and o.evidence.get("parse_error") == ""
+            and o.evidence.get("rc") == 0)
+
+
+def evpn_frr():
+    r = ObservationRequest(kind=EVPN_KIND, params=evpn_params())
+    # Rule B27 (REQ-45E-82): FRR's handler makes the neighbour read too; capture [030] answers it.
+    rt = FakeRt(EVPN_SUM_NEG, by_argv={tuple(nbr_argv(CONFIGURED_EVPN["peer_ip"])): (0, EVPN_NBR_NEG)})
+    return FRR._COLLECT_HANDLERS[EVPN_KIND](rt, "lab", "s1", r)
+
+
+def evpn_keyset(o):
+    f = evpn_frr()
+    return sorted(o.data) == sorted(f.data) and sorted(o.evidence) == sorted(f.evidence)
+
+
+def evpn_keys(o):
+    """Row 77 at B23: data and evidence keys and value types equal FRR's handler's on the same summary bytes;
+    row 84: each entry carries FRR's entry keys, l2VpnEvpn among them since rule B27, every value a str (rider
+    rev 15 §4)."""
+    f = evpn_frr()
+    if not evpn_keyset(o):
+        return False
+    if any(type(o.data[k]) is not type(f.data[k]) for k in f.data):
+        return False
+    if any(type(o.evidence[k]) is not type(f.evidence[k]) for k in f.evidence):
+        return False
+    if not f.data["neighbors"] or not o.data["neighbors"]:
+        return False
+    frr_entry = f.data["neighbors"][0]
+    return (sorted(frr_entry) == EVPN_ENTRY_KEYS
+            and all(type(v) is str for v in frr_entry.values())
+            and all(sorted(e) == EVPN_ENTRY_KEYS and all(type(v) is str for v in e.values())
+                    for e in o.data["neighbors"])
+            and o.evidence["neighbors"] == o.data["neighbors"])
+
+
+def evpn_sum_failed(o, rt, rc, reason):
+    """45E-S14-R1: the summary read gave no answer -- evidence.rc carried, parse_error as ruled, no entries, no
+    neighbour read, probe_ok False, keys FRR's."""
+    return (o.evidence.get("probe_ok") is False and o.evidence.get("rc") == rc and o.data.get("present") is False
+            and o.data.get("neighbors") == [] and o.evidence.get("neighbors") == []
+            and o.evidence.get("parse_error") == reason and rt.argvs == [EVPN_SUMMARY_ARGV] and evpn_keyset(o))
+
+
+def evpn_nbr_failed(o, rt, reason):
+    """45E-S14-R2, -R3: the neighbour read gave no answer -- a collection failure; the summary's rc; entries kept;
+    the entry's l2VpnEvpn no-answer and its state the summary's."""
+    e = evpn_entry(o, CONFIGURED_EVPN["peer_ip"])
+    return (o.evidence.get("probe_ok") is False and o.evidence.get("rc") == 0 and o.data.get("present") is False
+            and o.evidence.get("parse_error") == reason and e is not None and e.get("l2VpnEvpn") == "no-answer"
+            and e.get("state") == "Established" and o.evidence.get("neighbors") == o.data.get("neighbors")
+            and rt.argvs == [EVPN_SUMMARY_ARGV, nbr_argv(CONFIGURED_EVPN["peer_ip"])] and evpn_keyset(o))
+
+
+def set_l2vpn(value):
+    def fn(doc):
+        doc[CONFIGURED_EVPN["peer_ip"]]["neighborCapabilities"]["multiprotocolExtensions"]["l2VpnEvpn"] = {value: True}
+    return fn
+
 
 def mutate_json(text, fn):
     doc = json.loads(text)
@@ -271,9 +537,12 @@ try:
     # -------------------------------------------------------------- K-DISPATCH
     check("K-DISPATCH collect is wired (no longer the deferred placeholder)",
           S.SONIC_PROVIDER.collect is S.collect and not hasattr(S.collect, "cassian_deferred_leg"))
-    check("K-DISPATCH handler table holds exactly the six H1-b1 kinds, the two H1-b2 kinds "
-          "and the three H1-b3 route kinds (route_prefix wired in script 1b)",
-          sorted(S._SONIC_COLLECT_HANDLERS) == sorted(KINDS + ADV_KINDS + RIB_KINDS + ("route_prefix",)))
+    check("K-DISPATCH handler table holds exactly the six H1-b1 kinds, the two H1-b2 kinds, "
+          "the three H1-b3 route kinds (route_prefix wired in script 1b), addendum 01 rule B23's "
+          "evpn_bgp_session_up, rule B24's three EVPN route kinds and rule B25's evpn_mac_route_text "
+          "(45E-S13-R1)",
+          sorted(S._SONIC_COLLECT_HANDLERS) == sorted(KINDS + ADV_KINDS + RIB_KINDS + ("route_prefix",)
+                                                      + EVPN_B26))
     for k in KINDS:
         want = list(S._BGP_SUMMARY_ARGV) if k in SUMMARY_KINDS else ["vtysh", "-c", f"show ip bgp {CONFIGURED['prefix']} json"]
 
@@ -299,14 +568,22 @@ try:
     # status legs (REQ-45D-19, founder ruling S27-R12) are named here by hand; any
     # further IMPL token without a collect handler reds this check for review.
     _impl_toks = {tok for tok, d in S.SONIC_PROVIDER.capabilities.items() if d.state == CAP_IMPL}
+    # Addendum 01 rule B26 (packet 8; REQ-45E-76): strict again, with no EVPN exception.
     check("K-CAP every handler has an IMPL token (the three H1-b3 route handlers declared in "
-          "script 2b-i, Decision 2 of 2026-10-05; the two H1-b2 handlers included); IMPL tokens "
-          "without a handler are exactly the §4.5-c legs gen_node_config, provision and the "
+          "script 2b-i, Decision 2 of 2026-10-05; the two H1-b2 handlers and rule B26's five EVPN handlers "
+          "included); IMPL tokens without a handler are exactly the §4.5-c legs gen_node_config, provision and the "
           "§4.5-d status legs status_bgp_summary, status_routes",
           set(S._SONIC_COLLECT_HANDLERS) <= _impl_toks
           and set(ADV_KINDS) <= _impl_toks
           and _impl_toks - set(S._SONIC_COLLECT_HANDLERS) == {"gen_node_config", "provision",
                                                               "status_bgp_summary", "status_routes"})
+    check("K-CAP rule B26: SONiC's EVPN tokens are exactly the five of REQ-45E-76, each IMPL with a handler; "
+          "evpn_mac_route_valid and ospf_neighbor_up stay undeclared (row 76)",
+          {tok for tok in S.SONIC_PROVIDER.capabilities if tok.startswith("evpn")} == set(EVPN_B26)
+          and all(capability_for(S.SONIC_PROVIDER, k).state == CAP_IMPL and k in S._SONIC_COLLECT_HANDLERS
+                  for k in EVPN_B26)
+          and capability_for(S.SONIC_PROVIDER, "evpn_mac_route_valid").state == CAP_UNSUP
+          and capability_for(S.SONIC_PROVIDER, "ospf_neighbor_up").state == CAP_UNSUP)
     for k in RIB_KINDS:
         check(f"K-CAP {k}: declared IMPL (H1-b3 script 2b-i)",
               capability_for(S.SONIC_PROVIDER, k).state == CAP_IMPL)
@@ -517,9 +794,11 @@ try:
         return {"prefix": prefix}
 
     def rib_keys(o, prefix):
-        """Ruling (B): data keys equal FRR's; evidence = FRR's keys plus exactly parse_error."""
+        """Ruling (B): data keys equal FRR's; evidence = FRR's keys plus exactly parse_error.
+        FRR's IPv6 branch carries parse_error itself since BL-P2-4.5c-244 (REQ-45E-9; 45E-S1-R6),
+        so parse_error is counted once."""
         dk, ek = frr_keys(o.kind, RIB_AFTER, rib_params(prefix))
-        return sorted(o.data) == dk and sorted(o.evidence) == sorted(ek + ["parse_error"])
+        return sorted(o.data) == dk and sorted(o.evidence) == sorted(set(ek) | {"parse_error"})
 
     def rib_good(o):
         return o.evidence.get("probe_ok") is True and o.evidence.get("parse_error") == ""
@@ -749,6 +1028,702 @@ try:
     check(f"K-NV {PFX}: strict K-KEYS detects a missing parse_error", not pfx_keys(_no_pe, CONFIGURED_RIB["absent"]))
     _extra = SimpleNamespace(kind=o.kind, data=o.data, evidence=dict(o.evidence, reason="x"))
     check(f"K-NV {PFX}: strict K-KEYS detects an extra evidence key", not pfx_keys(_extra, CONFIGURED_RIB["absent"]))
+
+    # ============================================ addendum 01 rule B23 (packet 5)
+    # evpn_bgp_session_up on a SONiC vantage (REQ-45E-72, -84; COLL, handover §15.1 and §15.2 rows 72, 77, 84 and
+    # 86; rulings 45E-S13-R1, 45E-S14-R1 to -R3). The facts cite the capture records, never the captures.
+    _EP = CONFIGURED_EVPN["peer_ip"]
+
+    def _b23_dispatch():
+        o, rt = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG, via_collect=True)
+        return (S._SONIC_COLLECT_HANDLERS.get(EVPN_KIND) is S._sonic_collect_evpn_bgp_session_up
+                and o.kind == EVPN_KIND and rt.argvs == [EVPN_RUNCFG_ARGV, EVPN_SUMMARY_ARGV, nbr_argv(_EP)])
+    guarded(f"K-DISPATCH {EVPN_KIND}: Observation.kind == {EVPN_KIND!r}; through collect, rule B22's read-back of the "
+            f"running configuration first ([017]), then one summary read, then one neighbour read for {_EP}, the "
+            "address the summary keys the requested peer by (D25)", _b23_dispatch)
+
+    def _b23_positive():
+        o, _ = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG)
+        e = evpn_entry(o, _EP)
+        return (evpn_answered(o) and o.data["present"] is True and e is not None
+                and e["state"] == "Established" and e["l2VpnEvpn"] == "advertisedAndReceived")
+    guarded(f"K-{EVPN_KIND} the negotiated captures [029], [030] (capture record §3): present; the entry's state "
+            "Established, l2VpnEvpn advertisedAndReceived (row 72 positive, SA2-P11)", _b23_positive)
+
+    def _b23_negative():
+        o, _ = run_evpn(EVPN_SUM_NOT, EVPN_NBR_NOT)
+        e = evpn_entry(o, _EP)
+        return (evpn_answered(o) and o.data["present"] is False and e is not None
+                and e["state"] == "Established" and e["l2VpnEvpn"] == "advertised")
+    guarded(f"K-{EVPN_KIND} the not-negotiated captures [024], [028] (probe record 01 §6.3): not present; the entry "
+            "keeps the summary's FSM state Established, l2VpnEvpn advertised (rows 72 negative, 84)", _b23_negative)
+
+    _two = mutate_json(EVPN_SUM_NEG, lambda d: d["peers"].__setitem__(CONFIGURED_EVPN["other_ip"],
+                                                                      dict(d["peers"][_EP])))
+
+    def _b23_other_peer():
+        o, rt = run_evpn(_two, EVPN_NBR_NEG)
+        mine, other = evpn_entry(o, _EP), evpn_entry(o, CONFIGURED_EVPN["other_ip"])
+        order = [e["neighbor"] for e in o.data["neighbors"]]
+        return (evpn_answered(o) and o.data["present"] is True and mine is not None and other is not None
+                and mine["l2VpnEvpn"] == "advertisedAndReceived" and other["state"] == "Established"
+                and other["l2VpnEvpn"] == "not-read" and rt.argvs == [EVPN_SUMMARY_ARGV, nbr_argv(_EP)]
+                and order == sorted(order))
+    guarded(f"K-{EVPN_KIND} a second listed peer the request does not name: its entry carries not-read and gets "
+            "no neighbour read (row 84); entries sorted as FRR's", _b23_other_peer)
+
+    def _b23_absent():
+        o, rt = run_evpn(EVPN_SUM_NEG, None, params=evpn_params(peer="sp9", peer_ips=[CONFIGURED_EVPN["other_ip"]]))
+        return (evpn_answered(o) and o.data["present"] is False and rt.argvs == [EVPN_SUMMARY_ARGV]
+                and len(o.data["neighbors"]) == 1 and o.data["neighbors"][0]["l2VpnEvpn"] == "not-read")
+    guarded(f"K-{EVPN_KIND} a peer the summary does not list: not present, no neighbour read, the listed entry "
+            "not-read (B23's other case)", _b23_absent)
+
+    _idle = mutate_json(EVPN_SUM_NEG, lambda d: d["peers"][_EP].__setitem__("state", "Idle"))
+
+    def _b23_idle():
+        o, rt = run_evpn(_idle, None)
+        e = evpn_entry(o, _EP)
+        return (evpn_answered(o) and o.data["present"] is False and rt.argvs == [EVPN_SUMMARY_ARGV]
+                and e is not None and e["state"] == "Idle" and e["l2VpnEvpn"] == "not-read")
+    guarded(f"K-{EVPN_KIND} the requested peer not Established (Idle): not present, no neighbour read, state Idle "
+            "kept, l2VpnEvpn not-read (B23's other case)", _b23_idle)
+
+    _named = mutate_json(EVPN_SUM_NEG, lambda d: d["peers"][_EP].__setitem__("peerName", CONFIGURED_EVPN["peer"]))
+
+    def _b23_peername():
+        o, rt = run_evpn(_named, EVPN_NBR_NEG, params=evpn_params(peer_ips=[]))
+        e = evpn_entry(o, _EP)
+        return (evpn_answered(o) and o.data["present"] is True and e is not None
+                and e["peerName"] == CONFIGURED_EVPN["peer"] and e["l2VpnEvpn"] == "advertisedAndReceived"
+                and rt.argvs == [EVPN_SUMMARY_ARGV, nbr_argv(_EP)])
+    guarded(f"K-{EVPN_KIND} FRR's first match arm: with no peer_ips, an entry whose peerName is the peer is matched "
+            "and read (cassian_nos_frr L1124)", _b23_peername)
+
+    def _b23_no_arm():
+        o, rt = run_evpn(EVPN_SUM_NEG, None, params=evpn_params(peer_ips=[]))
+        return evpn_answered(o) and o.data["present"] is False and rt.argvs == [EVPN_SUMMARY_ARGV]
+    guarded(f"K-{EVPN_KIND} neither arm finds the peer (no peerName in the capture, no peer_ips): not present, no "
+            "neighbour read", _b23_no_arm)
+
+    def _sig_down(doc):
+        doc["failedPeers"] = 1
+        doc["peers"][_EP]["pfxRcd"] = 0
+
+    def _sig_up(doc):
+        doc["failedPeers"] = 0
+        doc["peers"][_EP]["pfxRcd"] = 3
+
+    _nbr_noafi = mutate_json(EVPN_NBR_NEG, lambda d: d[_EP].pop("addressFamilyInfo"))
+
+    def _b23_signal():
+        a, _ = run_evpn(mutate_json(EVPN_SUM_NEG, _sig_down), EVPN_NBR_NEG)
+        b, _ = run_evpn(mutate_json(EVPN_SUM_NOT, _sig_up), EVPN_NBR_NOT)
+        c, _ = run_evpn(EVPN_SUM_NEG, _nbr_noafi)
+        return a.data["present"] is True and b.data["present"] is False and c.data["present"] is True
+    guarded(f"K-{EVPN_KIND} failedPeers, pfxRcd and addressFamilyInfo are not the signal: moved both ways, the "
+            "verdicts hold (SA2-6.2)", _b23_signal)
+
+    def _b23_keys():
+        o, _ = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG)
+        return evpn_keys(o)
+    guarded(f"K-KEYS {EVPN_KIND}: data and evidence keys and value types equal FRR's handler's on summary [029]; "
+            "each entry carries FRR's entry keys, l2VpnEvpn among them (rows 77, 84; FRR's since rule B27)", _b23_keys)
+
+    _sum_bad = (
+        ("a non-zero exit", 1, EVPN_SUM_NEG, ""),
+        ("empty output", 0, "", "the EVPN summary read printed nothing"),
+        ("output that is only white space", 0, "\n  \n", "the EVPN summary read printed nothing"),
+        ("output that is not JSON", 0, "{ not json", "the EVPN summary read printed output that is not a JSON object"),
+        ("JSON that is not an object", 0, "[]", "the EVPN summary read printed output that is not a JSON object"),
+    )
+    for _name, _rc, _out, _reason in _sum_bad:
+        def _b23_sum(rc=_rc, out=_out, reason=_reason):
+            o, rt = run_evpn(out, EVPN_NBR_NEG, rc=rc)
+            return evpn_sum_failed(o, rt, rc, reason)
+        guarded(f"K-{EVPN_KIND} summary read with {_name}: rc {_rc} carried, parse_error {_reason!r}, no entries, no "
+                "neighbour read; the engine's unedited misuse checks end the run at exit 2 (45E-S14-R1)", _b23_sum)
+
+    _nbr_bad = (
+        ("a non-zero exit", 1, EVPN_NBR_NEG, f"`vtysh` exited 1 reading the EVPN neighbour {_EP}"),
+        ("empty output", 0, "", f"the EVPN neighbour read for {_EP} printed nothing"),
+        ("output that is only white space", 0, " \n", f"the EVPN neighbour read for {_EP} printed nothing"),
+        ("output that is not JSON", 0, "{ not json",
+         f"the EVPN neighbour read for {_EP} printed output that is not a JSON object"),
+        ("JSON that is not an object", 0, "[]",
+         f"the EVPN neighbour read for {_EP} printed output that is not a JSON object"),
+    )
+    for _name, _nrc, _out, _reason in _nbr_bad:
+        def _b23_nbr(nrc=_nrc, out=_out, reason=_reason):
+            o, rt = run_evpn(EVPN_SUM_NEG, out, nrc=nrc)
+            return evpn_nbr_failed(o, rt, reason)
+        guarded(f"K-{EVPN_KIND} neighbour read with {_name}: a collection failure, {_reason!r}; the summary's rc; "
+                "entries kept, the entry's l2VpnEvpn no-answer (row 86; 45E-S14-R2, -R3)", _b23_nbr)
+
+    # K-NV: every B23 predicate above is shown able to fail.
+    def _nv_pos():
+        o, _ = run_evpn(EVPN_SUM_NEG, mutate_json(EVPN_NBR_NEG, set_l2vpn("advertised")))
+        return o.data["present"] is False
+    guarded(f"K-NV {EVPN_KIND}: the negotiated neighbour read moved to advertised is detected (not present)", _nv_pos)
+
+    def _nv_neg():
+        o, _ = run_evpn(EVPN_SUM_NOT, mutate_json(EVPN_NBR_NOT, set_l2vpn("advertisedAndReceived")))
+        return o.data["present"] is True
+    guarded(f"K-NV {EVPN_KIND}: the not-negotiated neighbour read moved to advertisedAndReceived is detected "
+            "(present)", _nv_neg)
+
+    def _nv_state_only():
+        real = S._evpn_capability_value
+        try:
+            S._evpn_capability_value = lambda raw, ip: S._EVPN_NEGOTIATED
+            o, _ = run_evpn(EVPN_SUM_NOT, EVPN_NBR_NOT)
+        finally:
+            S._evpn_capability_value = real
+        return o.data["present"] is True
+    guarded(f"K-NV {EVPN_KIND}: a reader that takes every Established peer as negotiated reads the not-negotiated "
+            "captures present, so the negative leg is load-bearing (the defect of BL-P2-4.5c-261)", _nv_state_only)
+
+    def _nv_keys():
+        o, _ = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG)
+        ents = [{k: v for k, v in e.items() if k != "l2VpnEvpn"} for e in o.data["neighbors"]]
+        a = SimpleNamespace(kind=o.kind, data=dict(o.data, neighbors=ents), evidence=dict(o.evidence, neighbors=ents))
+        b = SimpleNamespace(kind=o.kind, data={k: v for k, v in o.data.items() if k != "present"}, evidence=o.evidence)
+        c = SimpleNamespace(kind=o.kind, data=dict(o.data, present="yes"), evidence=o.evidence)
+        return not evpn_keys(a) and not evpn_keys(b) and not evpn_keys(c)
+    guarded(f"K-NV {EVPN_KIND}: K-KEYS detects a missing l2VpnEvpn, a dropped data key and a changed value type",
+            _nv_keys)
+
+    def _nv_failed():
+        o, rt = run_evpn(EVPN_SUM_NEG, EVPN_NBR_NEG)
+        return (not evpn_sum_failed(o, rt, 0, "the EVPN summary read printed nothing")
+                and not evpn_nbr_failed(o, rt, f"the EVPN neighbour read for {_EP} printed nothing"))
+    guarded(f"K-NV {EVPN_KIND}: both no-answer predicates fail on a good read", _nv_failed)
+
+    # ============================================ addendum 01 rule B24 (packet 6)
+    # evpn_vni_route_present, evpn_mac_route_present and evpn_mac_route_absent on a SONiC vantage (REQ-45E-73 to -75,
+    # -77; COLL, handover §15.1; ruling 45E-S13-R1). The facts cite probe record 01, never the captures.
+    _H1, _H2 = CONFIGURED_EVPN_ROUTE["mac"], CONFIGURED_EVPN_ROUTE["local_mac"]
+    _VNI, _NOVNI = CONFIGURED_EVPN_ROUTE["vni"], CONFIGURED_EVPN_ROUTE["absent_vni"]
+
+    def route_params(kind, mac=None, vni=None):
+        vni_i = _VNI if vni is None else vni
+        return {"vni_i": vni_i} if kind == "evpn_vni_route_present" else {"mac": mac or _H1, "vni_i": vni_i}
+
+    def run_route(kind, stdout, rc=0, mac=None, vni=None, collect=None, via_collect=False):
+        # From rule B22 (packet 8): the handler from the handler table; with `via_collect`, `collect`, the read-back
+        # answered by capture [017].
+        rt = FakeRt(stdout, rc, by_argv=RUNCFG_OK if via_collect else None)
+        r = ObservationRequest(kind=kind, params=route_params(kind, mac, vni))
+        fn = collect or (S.collect if via_collect else S._SONIC_COLLECT_HANDLERS[kind])
+        return fn(rt, "lab", "s1", r), rt
+
+    def frr_route(kind, stdout, rc=0, mac=None, vni=None):
+        r = ObservationRequest(kind=kind, params=route_params(kind, mac, vni))
+        return FRR._COLLECT_HANDLERS[kind](FakeRt(stdout, rc), "lab", "s1", r)
+
+    def route_answered(o):
+        return (o.evidence.get("probe_ok") is True and o.evidence.get("parse_error") == ""
+                and o.evidence.get("rc") == 0 and o.evidence.get("cmd") == "vtysh -c 'show bgp l2vpn evpn route json'")
+
+    def route_entry(o, mac, vni, rtype):
+        return {"mac": mac, "vni": vni, "route_type": rtype, "node": "s1"} in o.data.get("evidence_entries", [])
+
+    def route_keys(o, kind, stdout):
+        """Row 77: data, evidence and entry keys and value types equal FRR's handler's on the same capture bytes, and
+        route_type an int (rule B07 of the base). FRR's KEYS and TYPES are read here, never its values."""
+        f = frr_route(kind, stdout)
+        if sorted(o.data) != sorted(f.data) or sorted(o.evidence) != sorted(f.evidence):
+            return False
+        if any(type(o.data[k]) is not type(f.data[k]) for k in f.data):
+            return False
+        if any(type(o.evidence[k]) is not type(f.evidence[k]) for k in f.evidence):
+            return False
+        ents, fents = o.data["evidence_entries"], f.data["evidence_entries"]
+        if not ents or not fents:
+            return False
+        ftypes = {k: type(v) for k, v in fents[0].items()}
+        return (sorted(ftypes) == EVPN_ROUTE_ENTRY_KEYS
+                and all(sorted(e) == EVPN_ROUTE_ENTRY_KEYS and all(type(e[k]) is ftypes[k] for k in e) for e in ents)
+                and all(type(e["route_type"]) is int for e in ents))
+
+    def route_follows_frr(o, kind, stdout, rc):
+        """Rule B24: "A read with no answer follows FRR's handling of the same read". The observation equals FRR's
+        handler's on the same return code and bytes (synthetic input, not a capture)."""
+        f = frr_route(kind, stdout, rc)
+        return o.kind == f.kind and o.data == f.data and o.evidence == f.evidence
+
+    for k in EVPN_ROUTE_KINDS:
+        def _b24_dispatch(k=k):
+            o, rt = run_route(k, EVPN_RT_CONV, via_collect=True)
+            return (S._SONIC_COLLECT_HANDLERS.get(k) is S._sonic_collect_evpn_routes
+                    and o.kind == k and rt.argvs == [EVPN_RUNCFG_ARGV, EVPN_ROUTE_ARGV])
+        guarded(f"K-DISPATCH {k}: Observation.kind == {k!r}; through collect, rule B22's read-back first ([017]), "
+                f"then exactly one guest read, argv {EVPN_ROUTE_ARGV!r}", _b24_dispatch)
+    _route_handlers = {S._SONIC_COLLECT_HANDLERS.get(k) for k in EVPN_ROUTE_KINDS}
+    check("K-DISPATCH the three EVPN route kinds share one wired handler (as FRR's do)",
+          len(_route_handlers) == 1 and None not in _route_handlers)
+
+    def _b24_mac_conv():
+        a, _ = run_route("evpn_mac_route_present", EVPN_RT_CONV)
+        b, _ = run_route("evpn_mac_route_absent", EVPN_RT_CONV)
+        return (route_answered(a) and route_answered(b) and a.data["present"] is True and b.data["present"] is True
+                and a.data["evidence_entries"] == [{"mac": _H1, "vni": _VNI, "route_type": 2, "node": "s1"}]
+                and b.data["evidence_entries"] == a.data["evidence_entries"])
+    guarded("K-evpn_mac_route_present / _absent the converged capture [005] (probe record 01 §6.1): h1's MAC is "
+            "present in its VNI, one type-2 entry (its MAC-only and MAC+IP prefixes deduplicated), so the present "
+            "kind reads present and the absent kind reads present too (rows 74, 75)", _b24_mac_conv)
+
+    def _b24_mac_withdrawn():
+        out = []
+        for cap in (EVPN_RT_WDRN, EVPN_RT_DOWN):
+            for k in ("evpn_mac_route_present", "evpn_mac_route_absent"):
+                o, _ = run_route(k, cap)
+                out.append(route_answered(o) and o.data["present"] is False
+                           and o.data["evidence_entries"] == [{"mac": _H2, "vni": _VNI, "route_type": 2, "node": "s1"}])
+        return all(out) and len(out) == 4
+    guarded("K-evpn_mac_route_present / _absent h1's MAC withdrawn [014] and the session down [026] (probe record 01 "
+            "§6.2, §6.3): not present for h1; the one MAC entry is h2's, behind s1 itself (rows 74, 75)",
+            _b24_mac_withdrawn)
+
+    def _b24_vni():
+        out = []
+        for cap in (EVPN_RT_CONV, EVPN_RT_WDRN, EVPN_RT_DOWN):
+            o, _ = run_route("evpn_vni_route_present", cap)
+            n, _ = run_route("evpn_vni_route_present", cap, vni=_NOVNI)
+            out.append(route_answered(o) and o.data["present"] is True and route_entry(o, "", _VNI, 3)
+                       and route_answered(n) and n.data["present"] is False)
+        return all(out) and len(out) == 3
+    guarded("K-evpn_vni_route_present in all three captures [005], [014], [026] (probe record 01 §6.1 to §6.3): the "
+            "declared VNI 10100 is present, s1's own type-3 among its entries; VNI 10200, never configured, is not "
+            "(row 73)", _b24_vni)
+
+    def _b24_route_type():
+        str2 = EVPN_RT_CONV.replace('"routeType":2', '"routeType":"2"')
+        o, _ = run_route("evpn_mac_route_present", str2)
+        return (str2 != EVPN_RT_CONV and o.data["present"] is True
+                and o.data["evidence_entries"] == [{"mac": _H1, "vni": _VNI, "route_type": 2, "node": "s1"}])
+    guarded("K-evpn_mac_route_present route_type is an int: a capture whose routeType is the string \"2\" still gives "
+            "route_type 2 and present (rule B07 of the base; row 77)", _b24_route_type)
+
+    for k in EVPN_ROUTE_KINDS:
+        def _b24_keys(k=k):
+            return all(route_keys(run_route(k, cap)[0], k, cap) for cap in (EVPN_RT_CONV, EVPN_RT_WDRN, EVPN_RT_DOWN))
+        guarded(f"K-KEYS {k}: data, evidence and entry keys and value types equal FRR's handler's on the same "
+                "captures [005], [014], [026]; route_type an int (row 77)", _b24_keys)
+
+    _route_bad = (
+        ("a non-zero exit", 1, EVPN_RT_CONV),
+        ("empty output", 0, ""),
+        ("output that is only white space", 0, "\n  \n"),
+        ("output that is not JSON", 0, "{ not json"),
+        ("JSON that is not an object", 0, "[]"),
+    )
+    _route_expect = {
+        "a non-zero exit": lambda o: o.evidence["rc"] == 1 and o.evidence["probe_ok"] is False,
+        "empty output": lambda o: (o.evidence["probe_ok"] is False and o.evidence["parse_error"] == ""
+                                   and o.data["evidence_entries"] == [] and o.data["present"] is False),
+        "output that is only white space": lambda o: (o.evidence["probe_ok"] is False
+                                                      and o.evidence["parse_error"] == ""
+                                                      and o.data["evidence_entries"] == []),
+        "output that is not JSON": lambda o: (o.evidence["probe_ok"] is False and bool(o.evidence["parse_error"])
+                                              and o.data["evidence_entries"] == []),
+        "JSON that is not an object": lambda o: (o.evidence["parse_error"] == "unexpected_evpn_json_shape"
+                                                 and o.data["evidence_entries"] == []),
+    }
+    for _name, _rc, _out in _route_bad:
+        def _b24_bad(name=_name, rc=_rc, out=_out):
+            return all(route_follows_frr(o, k, out, rc) and _route_expect[name](o) and rt.argvs == [EVPN_ROUTE_ARGV]
+                       for k in EVPN_ROUTE_KINDS for o, rt in [run_route(k, out, rc)])
+        guarded(f"K-evpn routes, a read with {_name}: each kind's observation equals FRR's handler's on the same "
+                "return code and bytes (rule B24: it follows FRR's handling of the same read)", _b24_bad)
+
+    # K-NV: every B24 predicate above is shown able to fail.
+    def _nv_b24_mac():
+        o, _ = run_route("evpn_mac_route_present", EVPN_RT_CONV.replace(_H1, "00:11:22:33:48:0f"))
+        return o.data["present"] is False
+    guarded("K-NV evpn_mac_route_present: h1's MAC changed in the converged capture is detected (not present)",
+            _nv_b24_mac)
+
+    def _nv_b24_vni():
+        o, _ = run_route("evpn_vni_route_present", EVPN_RT_CONV.replace("RT:65100:10100", "RT:65100:10200"))
+        return o.data["present"] is False
+    guarded("K-NV evpn_vni_route_present: the route target moved to another VNI is detected (VNI 10100 not present)",
+            _nv_b24_vni)
+
+    def _nv_b24_keys():
+        o, _ = run_route("evpn_mac_route_present", EVPN_RT_CONV)
+        k = "evpn_mac_route_present"
+        a = SimpleNamespace(kind=o.kind, data={x: v for x, v in o.data.items() if x != "present"}, evidence=o.evidence)
+        b = SimpleNamespace(kind=o.kind, data=o.data, evidence=dict(o.evidence, reason="x"))
+        c = SimpleNamespace(kind=o.kind, data=dict(o.data, evidence_entries=[dict(e, route_type="2")
+                                                                            for e in o.data["evidence_entries"]]),
+                            evidence=o.evidence)
+        return (not route_keys(a, k, EVPN_RT_CONV) and not route_keys(b, k, EVPN_RT_CONV)
+                and not route_keys(c, k, EVPN_RT_CONV))
+    guarded("K-NV evpn_mac_route_present: K-KEYS detects a dropped data key, an extra evidence key and a route_type "
+            "that is a string", _nv_b24_keys)
+
+    def _nv_b24_follows():
+        real = S._sonic_read
+        try:
+            S._sonic_read = lambda rt, lab, node, argv: (0, real(rt, lab, node, argv)[1])   # drops the return code
+            o, _ = run_route("evpn_mac_route_present", EVPN_RT_CONV, rc=1)
+        finally:
+            S._sonic_read = real
+        return not route_follows_frr(o, "evpn_mac_route_present", EVPN_RT_CONV, 1)
+    guarded("K-NV evpn routes: a reader that drops the return code is detected by the follows-FRR predicate",
+            _nv_b24_follows)
+
+    def _nv_b24_answered():
+        o, _ = run_route("evpn_mac_route_present", "{ not json")
+        return not route_answered(o)
+    guarded("K-NV evpn routes: the answered predicate fails on a read with no answer", _nv_b24_answered)
+
+    # ============================================ addendum 01 rule B25 (packet 7)
+    # evpn_mac_route_text, the supplementary text leg, on a SONiC vantage (REQ-45E-78, -77; COLL, SA2-P8; rulings
+    # 45E-S13-R1, 45E-S19-R1, -R2). The facts cite probe record 01, never the captures. Row 78's token-removed leg lands
+    # with rule B26, which declares the token (45E-S19-R2); it is not here.
+    _TXT_CAPS = (EVPN_TXT_CONV, EVPN_TXT_WDRN, EVPN_TXT_DOWN)
+    _H1_REC = {"mac": _H1, "vni": _VNI, "route_type": 2, "node": "s1"}
+    _H2_REC = {"mac": _H2, "vni": _VNI, "route_type": 2, "node": "s1"}
+
+    def run_text(stdout, rc=0, params=None, via_collect=False):
+        # From rule B22 (packet 8): the handler from the handler table; with `via_collect`, `collect` ([017]).
+        rt = FakeRt(stdout, rc, by_argv=RUNCFG_OK if via_collect else None)
+        r = ObservationRequest(kind=EVPN_TEXT_KIND, params=params if params is not None else {"vni_i": _VNI})
+        fn = S.collect if via_collect else S._SONIC_COLLECT_HANDLERS[EVPN_TEXT_KIND]
+        return fn(rt, "lab", "s1", r), rt
+
+    def frr_text(stdout, rc=0, params=None):
+        r = ObservationRequest(kind=EVPN_TEXT_KIND, params=params if params is not None else {"vni_i": _VNI})
+        return FRR._COLLECT_HANDLERS[EVPN_TEXT_KIND](FakeRt(stdout, rc), "lab", "s1", r)
+
+    def text_answered(o, stdout):
+        return (o.data.get("parse_error") == "" and o.evidence.get("returncode") == 0
+                and o.evidence.get("cmd") == "vtysh -c 'show bgp l2vpn evpn route'"
+                and o.evidence.get("excerpt") == stdout[:2000])
+
+    def text_keys(o, stdout):
+        """Row 77: data, evidence and record keys and value types equal FRR's text handler's on the same capture bytes,
+        and route_type an int (rule B07 of the base). FRR's KEYS and TYPES are read here, never its values."""
+        f = frr_text(stdout)
+        if sorted(o.data) != sorted(f.data) or sorted(o.evidence) != sorted(f.evidence):
+            return False
+        if any(type(o.data[k]) is not type(f.data[k]) for k in f.data):
+            return False
+        if any(type(o.evidence[k]) is not type(f.evidence[k]) for k in f.evidence):
+            return False
+        recs, frecs = o.data["records"], f.data["records"]
+        if not recs or not frecs:
+            return False
+        ftypes = {k: type(v) for k, v in frecs[0].items()}
+        return (sorted(ftypes) == EVPN_ROUTE_ENTRY_KEYS
+                and all(sorted(e) == EVPN_ROUTE_ENTRY_KEYS and all(type(e[k]) is ftypes[k] for k in e) for e in recs)
+                and all(type(e["route_type"]) is int for e in recs))
+
+    def text_follows_frr(o, stdout, rc):
+        """45E-S19-R1: the text read follows FRR's handling of the same read. The observation equals FRR's text
+        handler's on the same return code and bytes."""
+        f = frr_text(stdout, rc)
+        return o.kind == f.kind and o.data == f.data and o.evidence == f.evidence
+
+    def _b25_dispatch():
+        o, rt = run_text(EVPN_TXT_CONV, via_collect=True)
+        return (S._SONIC_COLLECT_HANDLERS.get(EVPN_TEXT_KIND) is S._sonic_collect_evpn_routes_text
+                and o.kind == EVPN_TEXT_KIND and rt.argvs == [EVPN_RUNCFG_ARGV, EVPN_ROUTE_TEXT_ARGV])
+    guarded(f"K-DISPATCH {EVPN_TEXT_KIND}: Observation.kind == {EVPN_TEXT_KIND!r}; through collect, rule B22's "
+            f"read-back first ([017]), then exactly one guest read, argv {EVPN_ROUTE_TEXT_ARGV!r}; its own handler, "
+            "not rule B24's", _b25_dispatch)
+
+    def _b25_conv():
+        o, _ = run_text(EVPN_TXT_CONV)
+        return text_answered(o, EVPN_TXT_CONV) and o.data["records"] == [_H1_REC, _H1_REC]
+    guarded(f"K-{EVPN_TEXT_KIND} the converged capture [006] (probe record 01 §6.1; SA2-P8): the parser finds h1's MAC "
+            "on its two internal route lines, MAC-only and MAC+IP, written with no space after the status column; one "
+            "record each, the test's VNI, route_type 2 (row 78)", _b25_conv)
+
+    def _b25_withdrawn():
+        out = []
+        for cap in (EVPN_TXT_WDRN, EVPN_TXT_DOWN):
+            o, _ = run_text(cap)
+            out.append(text_answered(o, cap) and o.data["records"] == [_H2_REC])
+        return all(out) and len(out) == 2
+    guarded(f"K-{EVPN_TEXT_KIND} h1's MAC withdrawn [015] and the session down [027] (probe record 01 §6.2, §6.3): "
+            "no record for h1; the one record is h2's, on its local route line, whose status column ends in a space "
+            "(row 78)", _b25_withdrawn)
+
+    def _b25_keys():
+        return all(text_keys(run_text(cap)[0], cap) for cap in _TXT_CAPS)
+    guarded(f"K-KEYS {EVPN_TEXT_KIND}: data, evidence and record keys and value types equal FRR's text handler's on "
+            "the same captures [006], [015], [027]; route_type an int (row 77)", _b25_keys)
+
+    def _b25_equal_frr():
+        return all(text_follows_frr(run_text(cap)[0], cap, 0) for cap in _TXT_CAPS)
+    guarded(f"K-{EVPN_TEXT_KIND} on each of the three captures the whole observation equals FRR's text handler's on "
+            "the same bytes (probe record 01 §6.1: FRR's parser reads the guest's text as it reads FRR's)",
+            _b25_equal_frr)
+
+    def _b25_no_validity():
+        o, _ = run_text(EVPN_TXT_CONV, params={"vni_i": _VNI, "validity": True})
+        return (sorted(o.data) == ["parse_error", "records"] and o.data["records"] == [_H1_REC, _H1_REC]
+                and capability_for(S.SONIC_PROVIDER, "evpn_mac_route_valid").state == CAP_UNSUP)
+    guarded(f"K-{EVPN_TEXT_KIND} reads no validity: asked for it, the handler still returns only records and "
+            "parse_error (no valid_macs), and evpn_mac_route_valid stays undeclared on SONiC (rule B25)",
+            _b25_no_validity)
+
+    _text_bad = (
+        ("a non-zero exit", 1, EVPN_TXT_CONV),
+        ("empty output", 0, ""),
+        ("output that is only white space", 0, "\n  \n"),
+        ("output with no route line", 0, "BGP table version is 1, local router ID is 192.0.2.132\n\n"
+                                         "Displayed 0 prefixes (0 paths)\n"),
+    )
+    _text_expect = {
+        "a non-zero exit": lambda o: o.evidence["returncode"] == 1 and o.data["records"] == [_H1_REC, _H1_REC],
+        "empty output": lambda o: (o.evidence["returncode"] == 0 and o.data["records"] == []
+                                   and o.data["parse_error"] == ""),
+        "output that is only white space": lambda o: o.data["records"] == [] and o.data["parse_error"] == "",
+        "output with no route line": lambda o: o.data["records"] == [] and o.data["parse_error"] == "",
+    }
+    for _name, _rc, _out in _text_bad:
+        def _b25_bad(name=_name, rc=_rc, out=_out):
+            o, rt = run_text(out, rc)
+            return text_follows_frr(o, out, rc) and _text_expect[name](o) and rt.argvs == [EVPN_ROUTE_TEXT_ARGV]
+        guarded(f"K-{EVPN_TEXT_KIND} a read with {_name}: the observation equals FRR's text handler's on the same "
+                "return code and bytes (45E-S19-R1: the return code travels in evidence.returncode for the engine's "
+                "misuse check; no route line gives no records and no parse_error)", _b25_bad)
+
+    def _b25_parse_raises():
+        real = S._RE_SONIC_EVPN_MAC_ROUTE_LINE
+        try:
+            S._RE_SONIC_EVPN_MAC_ROUTE_LINE = SimpleNamespace(match=lambda _l: (_ for _ in ()).throw(ValueError("x")))
+            o, _ = run_text(EVPN_TXT_CONV)
+        finally:
+            S._RE_SONIC_EVPN_MAC_ROUTE_LINE = real
+        return o.data["parse_error"] == "text_parse=x" and o.data["records"] == []
+    guarded(f"K-{EVPN_TEXT_KIND} a parse that raises gives parse_error text_parse=<e> and no records, as FRR's text "
+            "handler does (45E-S19-R1)", _b25_parse_raises)
+
+    # K-NV: every B25 predicate above is shown able to fail.
+    def _nv_b25_mac():
+        o, _ = run_text(EVPN_TXT_CONV.replace(_H1, "00:11:22:33:48:0f"))
+        return _H1_REC not in o.data["records"] and len(o.data["records"]) == 2
+    guarded(f"K-NV {EVPN_TEXT_KIND}: h1's MAC changed in the converged capture is detected (no record for h1)",
+            _nv_b25_mac)
+
+    def _nv_b25_form():
+        real = S._RE_SONIC_EVPN_MAC_ROUTE_LINE
+        try:
+            # A reader that wants a space between the status column and the prefix, as an FRR 10.7.1 local route
+            # prints it: on the guest's internal route lines it finds nothing.
+            S._RE_SONIC_EVPN_MAC_ROUTE_LINE = re.compile(r"^ \S+ \[2\]:\[0\]:\[48\]:\[([0-9a-f:]{17})\]")
+            o, _ = run_text(EVPN_TXT_CONV)
+        finally:
+            S._RE_SONIC_EVPN_MAC_ROUTE_LINE = real
+        return o.data["records"] != [_H1_REC, _H1_REC]
+    guarded(f"K-NV {EVPN_TEXT_KIND}: a reader that wants a space after the status column misses h1 in [006], so the "
+            "converged leg's predicate fails (the guest's form is load-bearing)", _nv_b25_form)
+
+    def _nv_b25_keys():
+        o, _ = run_text(EVPN_TXT_CONV)
+        a = SimpleNamespace(kind=o.kind, data={x: v for x, v in o.data.items() if x != "parse_error"},
+                            evidence=o.evidence)
+        b = SimpleNamespace(kind=o.kind, data=o.data, evidence=dict(o.evidence, probe_ok=True))
+        c = SimpleNamespace(kind=o.kind, data=dict(o.data, records=[dict(e, route_type="2") for e in o.data["records"]]),
+                            evidence=o.evidence)
+        return (not text_keys(a, EVPN_TXT_CONV) and not text_keys(b, EVPN_TXT_CONV)
+                and not text_keys(c, EVPN_TXT_CONV))
+    guarded(f"K-NV {EVPN_TEXT_KIND}: K-KEYS detects a dropped data key, an extra evidence key and a route_type that "
+            "is a string", _nv_b25_keys)
+
+    def _nv_b25_follows():
+        real = S._sonic_read
+        try:
+            S._sonic_read = lambda rt, lab, node, argv: (0, real(rt, lab, node, argv)[1])   # drops the return code
+            o, _ = run_text(EVPN_TXT_CONV, rc=1)
+        finally:
+            S._sonic_read = real
+        return not text_follows_frr(o, EVPN_TXT_CONV, 1)
+    guarded(f"K-NV {EVPN_TEXT_KIND}: a reader that drops the return code is detected by the follows-FRR predicate",
+            _nv_b25_follows)
+
+    def _nv_b25_answered():
+        o, _ = run_text(EVPN_TXT_CONV, rc=1)
+        return not text_answered(o, EVPN_TXT_CONV)
+    guarded(f"K-NV {EVPN_TEXT_KIND}: the answered predicate fails on a non-zero exit", _nv_b25_answered)
+
+    def _nv_b25_validity():
+        o, _ = run_text(EVPN_TXT_CONV, params={"vni_i": _VNI, "validity": True})
+        f = frr_text(EVPN_TXT_CONV, params={"vni_i": _VNI, "validity": True})
+        return sorted(f.data) != sorted(o.data) and "valid_macs" in f.data
+    guarded(f"K-NV {EVPN_TEXT_KIND}: the no-validity leg can fail: FRR's text handler, asked for validity, returns "
+            "valid_macs", _nv_b25_validity)
+
+    # ============================================ addendum 01 rules B22 and B26 (packet 8)
+    # Rule B22's read-back in `collect` (REQ-45E-79, -81, -104; COLL, handover §15.2 rows 79, 81 and 104; rulings
+    # 45E-S13-R2, -R3; S2-4, D-5). Through `collect`, on captures [017] and [037] (header).
+    import hashlib
+    _B22_ARGVS = []   # every argv the K-B22 legs issue (row 81)
+
+    check("K-B22 the two running-configuration captures are the bytes probe record 01 prints: [017] "
+          "d39d9d83...d734d4 (264 lines; the block in `router bgp 65100`) and [037] a8d2a040...9c5 (259 lines; no "
+          "`address-family l2vpn evpn` line)",
+          hashlib.sha256(EVPN_RUNCFG_BLOCK.encode("utf-8")).hexdigest()
+          == "d39d9d839dbfa39360d1dd91843db6d7cd331b0a3faa72c0f475491a17d734d4"
+          and hashlib.sha256(EVPN_RUNCFG_NO_BLOCK.encode("utf-8")).hexdigest()
+          == "a8d2a040a1c0cab915c0e494866e857518fc35a78ab09591de36a45c449069c5"
+          and " address-family l2vpn evpn\n  neighbor 198.51.100.60 activate\n  advertise-all-vni\n" in EVPN_RUNCFG_BLOCK
+          and "address-family l2vpn evpn" not in EVPN_RUNCFG_NO_BLOCK)
+
+    def b22_params(kind):
+        if kind == EVPN_KIND:
+            return evpn_params()
+        if kind == EVPN_TEXT_KIND:
+            return {"vni_i": _VNI}
+        return route_params(kind)
+
+    def b22_run(kind, running, rc=0, params=None, extra=None):
+        answers = {tuple(EVPN_RUNCFG_ARGV): (rc, running)}
+        answers.update(extra or {})
+        rt = ArgvRt(answers)
+        o = S.collect(rt, "lab", "s1", ObservationRequest(kind=kind, params=params if params is not None else b22_params(kind)))
+        _B22_ARGVS.extend(rt.argvs)
+        return o, rt
+
+    def b22_marker_ok(m):
+        """REQ-45E-104: named as a marker, no route and no session; mac and vni None, so it matches nothing declared."""
+        return (isinstance(m, dict) and sorted(m) == ["mac", "read_back_marker", "vni"] and m["mac"] is None
+                and m["vni"] is None and isinstance(m["read_back_marker"], str) and bool(m["read_back_marker"])
+                and m["read_back_marker"] not in (CONFIGURED_EVPN["peer"], CONFIGURED_EVPN["peer_ip"], _H1, str(_VNI)))
+
+    def b22_shape(o, kind, reason, rc):
+        """Rule B22's not-found observation (and a no-answer one, in the same shape): the handler's keys; probe_ok
+        False, `reason` as parse_error, `rc`, the read-back's command; one marker in the list the engine reads for
+        the four kinds; for the text leg, the reason in data.parse_error, no record and no marker (D-5)."""
+        if kind == EVPN_TEXT_KIND:
+            f = frr_text(EVPN_TXT_CONV)
+            return (o.kind == kind and o.data == {"records": [], "parse_error": reason}
+                    and dict(o.evidence) == {"cmd": EVPN_RUNCFG_CMD, "excerpt": "", "returncode": rc}
+                    and "read_back_marker" not in repr(o)
+                    and sorted(o.data) == sorted(f.data) and sorted(o.evidence) == sorted(f.evidence))
+        ev = o.evidence
+        if not (o.kind == kind and ev.get("probe_ok") is False and ev.get("parse_error") == reason
+                and ev.get("rc") == rc and ev.get("cmd") == EVPN_RUNCFG_CMD and o.data.get("present") is False):
+            return False
+        if kind == EVPN_KIND:
+            marks = list(ev.get("neighbors") or [])
+            return (o.data.get("neighbors") == [] and o.data.get("peer") == CONFIGURED_EVPN["peer"]
+                    and len(marks) == 1 and b22_marker_ok(marks[0]) and evpn_keyset(o))
+        f = frr_route(kind, EVPN_RT_CONV)
+        marks = list(o.data.get("evidence_entries") or [])
+        return (len(marks) == 1 and b22_marker_ok(marks[0]) and o.data.get("vni_i") == _VNI
+                and sorted(o.data) == sorted(f.data) and sorted(o.evidence) == sorted(f.evidence))
+
+    _B22_KINDS = (EVPN_KIND,) + EVPN_ROUTE_KINDS + (EVPN_TEXT_KIND,)
+    for k in _B22_KINDS:
+        def _b22_not_found(k=k):
+            o, rt = b22_run(k, EVPN_RUNCFG_NO_BLOCK)
+            return b22_shape(o, k, U8, 0) and rt.argvs == [EVPN_RUNCFG_ARGV]
+        guarded(f"K-B22 {k}: [037] (no block) -> the not-found observation: U8, rc 0, the read-back's command, "
+                + ("no record and no marker, U8 in data.parse_error (D-5; S2-4)" if k == EVPN_TEXT_KIND else
+                   "one marker in " + ("evidence.neighbors" if k == EVPN_KIND else "data.evidence_entries")
+                   + " (REQ-45E-104)") + "; the handler's keys; only the read-back read (rows 79, 104)", _b22_not_found)
+
+        def _b22_no_answer(k=k):
+            ok = True
+            for rc, out, reason, want_rc in (
+                    (1, EVPN_RUNCFG_BLOCK, "`vtysh` exited 1 reading the running configuration", None),
+                    (0, "", "the running configuration read printed nothing", 0),
+                    (0, " \n\t\n", "the running configuration read printed nothing", 0)):
+                o, rt = b22_run(k, out, rc=rc)
+                ok = ok and b22_shape(o, k, reason, want_rc) and rt.argvs == [EVPN_RUNCFG_ARGV]
+            return ok
+        guarded(f"K-B22 {k}: a read-back with no answer (a non-zero exit, even with the block printed; nothing "
+                "printed; white space only) has the not-found shape with the read's own reason, rc None for the "
+                "non-zero exit and 0 otherwise (45E-S13-R2, -R3; rows 86, 104)", _b22_no_answer)
+
+    def _b22_found_all():
+        ok = True
+        for k in _B22_KINDS:
+            extra = ({tuple(EVPN_SUMMARY_ARGV): (0, EVPN_SUM_NEG), tuple(nbr_argv(CONFIGURED_EVPN["peer_ip"])): (0, EVPN_NBR_NEG)}
+                     if k == EVPN_KIND else {tuple(EVPN_ROUTE_TEXT_ARGV if k == EVPN_TEXT_KIND else EVPN_ROUTE_ARGV):
+                                             (0, EVPN_TXT_CONV if k == EVPN_TEXT_KIND else EVPN_RT_CONV)})
+            o, rt = b22_run(k, EVPN_RUNCFG_BLOCK, extra=extra)
+            want = S._SONIC_COLLECT_HANDLERS[k](ArgvRt({kk: v for kk, v in extra.items()}), "lab", "s1",
+                                                ObservationRequest(kind=k, params=b22_params(k)))
+            ok = ok and rt.argvs[0] == EVPN_RUNCFG_ARGV and len(rt.argvs) > 1 and o == want \
+                and "read_back_marker" not in repr(o)
+        return ok
+    guarded("K-B22 [017] (the block present): each of the five passes the request to its handler, whose observation "
+            "is returned unchanged, with no marker (row 79's positive)", _b22_found_all)
+
+    def _b22_mutations():
+        lost_adv = EVPN_RUNCFG_BLOCK.replace("  advertise-all-vni\n", "", 1)
+        lost_act = EVPN_RUNCFG_BLOCK.replace(" address-family l2vpn evpn\n  neighbor 198.51.100.60 activate\n",
+                                             " address-family l2vpn evpn\n", 1)
+        in_vrf = EVPN_RUNCFG_BLOCK.replace("router bgp 65100\n", "router bgp 65100 vrf Vrf1\n", 1)
+        ok = all(x != EVPN_RUNCFG_BLOCK for x in (lost_adv, lost_act, in_vrf))
+        for k in _B22_KINDS:
+            for running in (lost_adv, lost_act, in_vrf):
+                o, _ = b22_run(k, running)
+                ok = ok and b22_shape(o, k, U8, 0)
+        return ok
+    guarded("K-B22 found needs `advertise-all-vni` and at least one `neighbor <ip> activate` inside the "
+            "`address-family l2vpn evpn` block of a top-level `router bgp <asn>`: [017] without either line, or with "
+            "its `router bgp` in a vrf, is not found for each of the five (row 79; D23)", _b22_mutations)
+
+    def _b22_peer_line():
+        other = evpn_params(peer_ips=[CONFIGURED_EVPN["other_ip"]])
+        o, rt = b22_run(EVPN_KIND, EVPN_RUNCFG_BLOCK, params=other)
+        missing = b22_shape(o, EVPN_KIND, U8, 0) and rt.argvs == [EVPN_RUNCFG_ARGV]
+        o2, rt2 = b22_run(EVPN_KIND, EVPN_RUNCFG_BLOCK, params=evpn_params(peer_ips=[]),
+                          extra={tuple(EVPN_SUMMARY_ARGV): (0, EVPN_SUM_NEG)})
+        no_ips = rt2.argvs[:2] == [EVPN_RUNCFG_ARGV, EVPN_SUMMARY_ARGV]
+        return missing and no_ips
+    guarded("K-B22 the requested peer's line: a session check whose peer address has no `neighbor <ip> activate` in "
+            "the block is not found; with no peer address the block alone is found (row 79; Chat-3-tier, rider §4)",
+            _b22_peer_line)
+
+    check("K-B22 no `configure terminal` argv is issued from collect in any K-B22 leg (row 81)",
+          bool(_B22_ARGVS) and not any("configure terminal" in a for argv in _B22_ARGVS for a in argv))
+
+    # K-NV for rule B22
+    def _nv_b22_found():
+        real = S._evpn_block_found
+        try:
+            S._evpn_block_found = lambda running, peer_ips: True
+            o, _ = b22_run(EVPN_ROUTE_KINDS[0], EVPN_RUNCFG_NO_BLOCK, extra={tuple(EVPN_ROUTE_ARGV): (0, EVPN_RT_CONV)})
+        finally:
+            S._evpn_block_found = real
+        return not b22_shape(o, EVPN_ROUTE_KINDS[0], U8, 0)
+    guarded("K-NV B22: a read-back that finds every running configuration is detected: [037] reaches the handler "
+            "and the not-found predicate fails", _nv_b22_found)
+
+    def _nv_b22_marker():
+        real = S._evpn_read_back_marker
+        bad = 0
+        for fake in (lambda: {"read_back_marker": "x", "mac": None},
+                     lambda: {"read_back_marker": "x", "mac": None, "vni": _VNI},
+                     lambda: {"mac": None, "vni": None}):
+            try:
+                S._evpn_read_back_marker = fake
+                o, _ = b22_run(EVPN_KIND, EVPN_RUNCFG_NO_BLOCK)
+                o2, _ = b22_run(EVPN_ROUTE_KINDS[0], EVPN_RUNCFG_NO_BLOCK)
+            finally:
+                S._evpn_read_back_marker = real
+            bad += (not b22_shape(o, EVPN_KIND, U8, 0)) and (not b22_shape(o2, EVPN_ROUTE_KINDS[0], U8, 0))
+        return bad == 3
+    guarded("K-NV B22: a marker without vni, one whose vni equals the declared VNI, and one without "
+            "read_back_marker are each detected, for the session kind and a route kind", _nv_b22_marker)
+
+    def _nv_b22_text_marker():
+        from cassian_nos_types import Observation
+        o, _ = b22_run(EVPN_TEXT_KIND, EVPN_RUNCFG_NO_BLOCK)
+        marked = Observation(kind=o.kind, data=dict(o.data, records=[S._evpn_read_back_marker()]), evidence=o.evidence)
+        reason = Observation(kind=o.kind, data=dict(o.data, parse_error=U8[:-1]), evidence=o.evidence)
+        return not b22_shape(marked, EVPN_TEXT_KIND, U8, 0) and not b22_shape(reason, EVPN_TEXT_KIND, U8, 0)
+    guarded("K-NV B22: a text-leg observation carrying the marker, or a reason one character short of U8, is "
+            "detected (D-5; row 80)", _nv_b22_text_marker)
 
 except BaseException as _exc:  # a section aborted: record it, never exit silently
     check(f"proof aborted in a section [raised {type(_exc).__name__}: {_exc}]", False)

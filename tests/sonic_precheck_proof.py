@@ -25,6 +25,31 @@ CI, no `ssh`/`systemctl` enters the workflow, restoration is structural
 absence of an error. That last clause is Rule 13: a control that was never
 reached is indistinguishable from a control that passed.
 
+§4.5-e addendum 01, rule B17 (REQ-45E-57; handover §15.2 row 57). Lab-free: the
+engine's own `_expected_peer_ips`, AST-extracted with `_is_bgp_peer` and
+`expected_bgp_peers` and bound with the names `cmd_test` binds, hands a sonic-vm
+fabric participant its session-set peer IPs (the P-7 fixture,
+tests/fixtures/sonic-4_5e-add01/p7-sonic-leaf.yaml), and a sonic-vm node outside
+a fabric, or in a fabric topology but no participant, the linked BGP speakers,
+as without rule B17. Non-vacuity: without B17's three lines the fabric leaf is
+handed (), and the positive leg is red.
+
+§4.5-e addendum 01, rule B29 (REQ-45E-87; handover §15.2 row 87; rulings
+45E-S21-R1 to -R4). Lab-free: SONiC's convergence_wait against a stand-in
+guest that answers each read by its argv, the running configuration and the
+neighbour reads being the committed captures under
+tests/fixtures/sonic-4_5e-add01/. A guest whose ConfigDB holds a VXLAN_TUNNEL
+entry under `cassvtep` returns only with the EVPN block in force and the
+family negotiated; the block absent, a peer `advertised` only, and each read
+with no answer fail at the bound with U17's detail and 45E-S21-R4's texts; a
+guest with no tunnel table, or a tunnel under another name (S2-11), returns as
+at 9663477. Non-vacuity: in-file, each failing leg goes red with its part of
+the rule taken out.
+
+Coverage limit (PBE-P2-8), rule B29: the stand-in prints the present tunnel
+table as a JSON object; the guest's own form under `--var-json` is not in probe
+record 01 (L87), and the live proof's P-15 reads it.
+
 Coverage limits (PBE-P2-8), stated rather than implied:
   1. The stub returns payloads in the shape continuation rider rev 11 §2
      records as MEASURED on `sonic-vm:202405` (`peers` keyed by peer IP with a
@@ -34,7 +59,11 @@ Coverage limits (PBE-P2-8), stated rather than implied:
      boundedness and per-neighbour evidence at timeout. It does NOT prove the
      interval is exactly 1s in wall-clock terms -- the interval is asserted
      against the module constant, which is what the FRR leg's own 1s sleep is
-     compared to.
+     compared to. Rule B29's legs are the exception (45E-S21-R8): they run on
+     a fake clock, `_B29Clock`, set as the module's `time` for each call and
+     restored in `finally`, so they take no wall time and poll the same number
+     of times on every run. Their texts depend on `timeout`, not on elapsed
+     time.
   3. Nothing here observes a device. Rendering-to-acceptance is REQ-45C-22.
 """
 import ast
@@ -417,6 +446,274 @@ check("REQ-45C-24 _expected_peer_ips no longer claims to return DECLARED peers",
       "Peer IPs of the LINKED BGP speakers" in _eng_src
       and '"""Declared peer IPs for `node_name`, deterministic order.' not in _eng_src,
       "corrected in packet 4a; the linked/declared divergence IS REQ-45C-24")
+
+# --- REQ-45E-57 (§4.5-e addendum 01, rule B17; handover §15.2 row 57) --------
+# The engine's own `_expected_peer_ips`, AST-extracted with `_is_bgp_peer` and
+# `expected_bgp_peers` and bound with the names `cmd_test` binds (the pattern above).
+import yaml as _yaml  # noqa: E402
+import cassian_engine as _E  # noqa: E402
+import cassian_model as _M  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+_B17_LINES = (
+    "        for _fp_name, _fp_peer_ips in (_precheck_fabric_participants(topo) or ()):\n"
+    "            if _fp_name == node_name:\n"
+    "                return tuple(_fp_peer_ips)\n")
+
+
+def _engine_epi(topo, without_b17=False):
+    """The engine's `_expected_peer_ips` bound on `topo` as cmd_test binds it; with
+    without_b17, rule B17's three lines removed first. None unless each of the three
+    closures, and B17's lines, occur exactly once."""
+    src = _eng_src
+    if src.count(_B17_LINES) != 1:
+        return None
+    if without_b17:
+        src = src.replace(_B17_LINES, "", 1)
+    want = ("_is_bgp_peer", "expected_bgp_peers", "_expected_peer_ips")
+    found = {}
+    for nd in ast.walk(ast.parse(src)):
+        if isinstance(nd, ast.FunctionDef) and nd.name in want:
+            found.setdefault(nd.name, []).append(nd)
+    if sorted(found) != sorted(want) or any(len(v) != 1 for v in found.values()):
+        return None
+    nodes = [n for n in topo.get("nodes", []) if isinstance(n, dict)]
+    ns = {"NOS_PROVIDERS": _E.NOS_PROVIDERS, "nodes_by_name": {n["name"]: n for n in nodes},
+          "links_by_node": _M.build_node_links(topo), "topo": topo,
+          "_precheck_fabric_participants": _E._precheck_fabric_participants}
+    for w in want:
+        exec(compile(ast.Module(body=found[w], type_ignores=[]), "<engine>", "exec"), ns)
+    return ns["_expected_peer_ips"]
+
+
+_b17_fx = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01", "p7-sonic-leaf.yaml")
+with open(_b17_fx, encoding="utf-8") as _fh:
+    _b17_doc = _yaml.safe_load(_fh)
+_b17_topo = _yaml.safe_load(_yaml.safe_dump(_M.resolve_topology(_b17_doc, topo_path=_Path(_b17_fx)),
+                                            sort_keys=False))
+_b17_set = dict(_E._precheck_fabric_participants(_b17_topo) or [])
+_epi_new, _epi_old = _engine_epi(_b17_topo), _engine_epi(_b17_topo, without_b17=True)
+check("REQ-45E-57 the engine's _expected_peer_ips is found once, rule B17's lines in it once",
+      _epi_new is not None and _epi_old is not None)
+if _epi_new is not None and _epi_old is not None:
+    check("REQ-45E-57 a sonic-vm fabric participant (the P-7 fixture's leaf1) is handed its session-set peer IPs",
+          _epi_new("leaf1") == _b17_set.get("leaf1") == ("172.16.0.0",),
+          "got %s, session set %s" % (_epi_new("leaf1"), _b17_set.get("leaf1")))
+    _red = _epi_old("leaf1") == ()
+    if _red:
+        print("MUTATION-FAIL: without rule B17's lines the fabric leaf is handed the linked BGP speakers, ()")
+    check("REQ-45E-57 NV without rule B17's lines the fabric leaf is handed () (no fabric node declares asn), "
+          "so the leg above is red", _red, "got %s" % (_epi_old("leaf1"),))
+    _NF = {"name": "nf", "nodes": [
+        {"name": "s1", "type": "sonic-vm", "asn": 65001},
+        {"name": "s2", "type": "sonic-vm", "asn": 65002}],
+        "links": [{"endpoints": ["s1:eth1", "s2:eth1"],
+                   "ipv4": ["198.51.100.0/31", "198.51.100.1/31"]}]}
+    _nf_new, _nf_old = _engine_epi(_NF), _engine_epi(_NF, without_b17=True)
+    check("REQ-45E-57 a sonic-vm node outside a fabric keeps the linked BGP speakers, as without rule B17",
+          (_nf_new("s1"), _nf_new("s2")) == (_nf_old("s1"), _nf_old("s2"))
+          == (("198.51.100.1",), ("198.51.100.0",)),
+          "got %s %s" % ((_nf_new("s1"), _nf_new("s2")), (_nf_old("s1"), _nf_old("s2"))))
+    _MIX = _yaml.safe_load(_yaml.safe_dump(_b17_topo, sort_keys=False))
+    _MIX["nodes"] += [{"name": "s8", "type": "sonic-vm", "asn": 65008},
+                      {"name": "s9", "type": "sonic-vm", "asn": 65009}]
+    _MIX["links"] += [{"endpoints": ["s8:eth1", "s9:eth1"],
+                       "ipv4": ["198.51.100.8/31", "198.51.100.9/31"]}]
+    _mx_new, _mx_old = _engine_epi(_MIX), _engine_epi(_MIX, without_b17=True)
+    check("REQ-45E-57 in a fabric.evpn topology a sonic-vm node that is no participant keeps the linked "
+          "BGP speakers, as without rule B17",
+          _mx_new("s8") == _mx_old("s8") == ("198.51.100.9",) and _mx_new("leaf1") == ("172.16.0.0",),
+          "got %s %s %s" % (_mx_new("s8"), _mx_old("s8"), _mx_new("leaf1")))
+
+# --- §4.5-e addendum 01, rule B29 (REQ-45E-87; 45E-S21-R1 to -R4) -----------
+# Handover §15.2 row 87: PRE drives SONiC's convergence_wait against a stand-in guest that answers each read by
+# its argv. The running configuration and the neighbour reads are the committed guest captures (probe record 01 §6;
+# the session-15 capture record), read here, never generated by this proof.
+_B29_PEER = "198.51.100.60"
+_B29_FX = os.path.join(_HERE, "fixtures", "sonic-4_5e-add01")
+
+
+def _b29_fx(name):
+    with open(os.path.join(_B29_FX, name), encoding="utf-8") as fh:
+        return fh.read()
+
+
+_B29_BLOCK = _b29_fx("evpn_running_config_block.out")
+_B29_NO_BLOCK = _b29_fx("evpn_running_config_no_block.out")
+_B29_NEG = _b29_fx("evpn_neighbor_negotiated.out")
+_B29_NOT_NEG = _b29_fx("evpn_neighbor_not_negotiated.out")
+_B29_SUM = tuple(S._BGP_SUMMARY_ARGV)
+_B29_TUN = tuple(S._VXLAN_TUNNEL_ARGV)
+_B29_RUN = tuple(S._EVPN_RUNNING_CONFIG_ARGV)
+_B29_NBR = tuple(S._evpn_neighbor_argv(_B29_PEER))
+_B29_UP = (_summary({_B29_PEER: "Established"}), 0)
+_B29_OURS = ('{"%s": {"src_ip": "192.0.2.132"}}' % S._CASSIAN_VTEP_NAME, 0)
+_B29_OTHER = ('{"vtep1": {"src_ip": "192.0.2.132"}}', 0)
+
+
+class _RtArgv:
+    """Stand-in guest for rule B29: each argv answers from its own script; the last answer repeats. Records argv."""
+
+    def __init__(self, answers):
+        self._answers = {k: list(v) for k, v in answers.items()}
+        self._last = {}
+        self.calls = []
+
+    def exec(self, lab, node, argv, check=False, capture_output=False):
+        key = tuple(argv)
+        self.calls.append(key)
+        script = self._answers.get(key)
+        if script is None:
+            return _Cp("", 127)
+        item = script.pop(0) if script else self._last[key]
+        self._last[key] = item
+        return _Cp(item[0], item[1])
+
+
+class _B29Clock:
+    """45E-S21-R8: a fake clock for rule B29's lab-free legs. `time()` reads a counter that only `sleep()` advances,
+    so a leg takes no wall time and polls the same number of times on every run. `_b29_run` sets it as the module's
+    `time` for one call and restores the real module in `finally`."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def time(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+def _b29_run(answers, timeout=1):
+    rt = _RtArgv(answers)
+    err = io.StringIO()
+    saved, sys.stderr = sys.stderr, err
+    saved_time = S.time
+    code = None
+    try:
+        S.time = _B29Clock()
+        S.convergence_wait(rt, "lab", "s1", timeout, (_B29_PEER,))
+    except SystemExit as e:
+        code = e.code
+    finally:
+        S.time = saved_time
+        sys.stderr = saved
+    return code, err.getvalue(), rt.calls
+
+
+def _b29_line(msg, key):
+    for line in msg.splitlines():
+        if line.startswith(key + ": "):
+            return line[len(key) + 2:]
+    return None
+
+
+_U7_REMEDY = "check the peer's EVPN configuration for this node, then run cassian up again"
+_B29_REASON = "declared peers are Established, but EVPN is not ready within 1s"
+
+check("REQ-45E-87 rule B29's tunnel read is the measured form, single-sourced (PBE-P2-6; 45E-S21-R1)",
+      S._VXLAN_TUNNEL_ARGV == ("sonic-cfggen", "-d", "--var-json", "VXLAN_TUNNEL")
+      and S._CASSIAN_VTEP_NAME == "cassvtep",
+      "probe record 01 L75; the one constant rule B19 generates with (S2-11)")
+check("REQ-45E-87 the captures read as their records say: the block found and not found; negotiated and not",
+      S._evpn_block_found(_B29_BLOCK, ()) and not S._evpn_block_found(_B29_NO_BLOCK, ())
+      and S._evpn_capability_value(_B29_NEG, _B29_PEER) == "advertisedAndReceived"
+      and S._evpn_capability_value(_B29_NOT_NEG, _B29_PEER) == "advertised",
+      "so each leg below is driven by the state it names")
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)],
+                                _B29_NBR: [(_B29_NEG, 0)]})
+check("REQ-45E-87 positive: a participant with the block and the family negotiated returns",
+      _code is None, "exit %r: %s" % (_code, _msg.strip()[:200]))
+check("REQ-45E-87 the reads in order: the BGP summary, the tunnel table, the running configuration, one neighbour read",
+      _calls == [_B29_SUM, _B29_TUN, _B29_RUN, _B29_NBR], "calls: %s" % (_calls,))
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)],
+                                _B29_NBR: [(_B29_NOT_NEG, 0), (_B29_NEG, 0)]}, timeout=5)
+check("REQ-45E-87 positive: it returns only once the family is negotiated, and reads the tunnel table once",
+      _code is None and _calls.count(_B29_NBR) == 2 and _calls.count(_B29_TUN) == 1,
+      "exit %r; neighbour reads %d; tunnel reads %d" % (_code, _calls.count(_B29_NBR), _calls.count(_B29_TUN)))
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_NO_BLOCK, 0)],
+                                _B29_NBR: [(_B29_NEG, 0)]})
+check("REQ-45E-87 negative: the block absent -> exit 2, U8's reason in the detail (U17), no neighbour read",
+      _code == 2 and _b29_line(_msg, "reason") == _B29_REASON
+      and _b29_line(_msg, "detail") == "per-neighbour state at timeout: " + S._EVPN_NOT_IN_RUNNING_CONFIG
+      and _B29_NBR not in _calls,
+      _msg.strip()[:400])
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)],
+                                _B29_NBR: [(_B29_NOT_NEG, 0)]})
+check("REQ-45E-87 negative: a peer `advertised` only -> exit 2, `<ip>:NoNeg` (U17), U7's remedy",
+      _code == 2 and _b29_line(_msg, "reason") == _B29_REASON
+      and _b29_line(_msg, "detail") == "per-neighbour state at timeout: %s:NoNeg" % _B29_PEER
+      and _b29_line(_msg, "required") == _U7_REMEDY
+      and _b29_line(_msg, "ERROR") == "SONiC BGP did not converge",
+      _msg.strip()[:400])
+check("REQ-45E-87 the EVPN leg's failure carries the §13 element set",
+      all(k in _msg for k in ("ERROR:", "node:", "reason:", "detail:", "required:")))
+
+_b29_no_answer = []
+for _label, _answers, _want in (
+        ("a neighbour read that exits 1", {_B29_NBR: [("", 1)]}, "%s:no-answer" % _B29_PEER),
+        ("a neighbour read not in JSON", {_B29_NBR: [("% Unknown command", 0)]}, "%s:no-answer" % _B29_PEER),
+        ("a running-configuration read that exits 1", {_B29_RUN: [("", 1)]},
+         "`vtysh` exited 1 reading the running configuration"),
+        ("a running-configuration read of white space only", {_B29_RUN: [(" \n", 0)]},
+         "the running configuration read printed nothing"),
+        ("a tunnel read that exits 2", {_B29_TUN: [("", 2)]},
+         "`sonic-cfggen` exited 2 reading the VXLAN tunnel table"),
+        ("a tunnel read of white space only", {_B29_TUN: [("\n", 0)]},
+         "the VXLAN tunnel table read printed output that is not a JSON object"),
+        ("a tunnel read of JSON that is not an object", {_B29_TUN: [("[]", 0)]},
+         "the VXLAN tunnel table read printed output that is not a JSON object")):
+    _a = {_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)], _B29_NBR: [(_B29_NEG, 0)]}
+    _a.update(_answers)
+    _code, _msg, _calls = _b29_run(_a, timeout=2)
+    _b29_no_answer.append((_label, _code == 2 and _b29_line(_msg, "reason") == "declared peers are Established, "
+                           "but EVPN is not ready within 2s" and _b29_line(_msg, "detail") ==
+                           "per-neighbour state at timeout: " + _want, _code, _msg.strip()[:240]))
+for _label, _ok, _code, _m in _b29_no_answer:
+    check("REQ-45E-87 no answer is not yet, then the bound (45E-S21-R2, -R4): " + _label,
+          _ok, "exit %r: %s" % (_code, _m))
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [("", 2)]}, timeout=2)
+check("REQ-45E-87 a tunnel read with no answer is read again, and never taken as no tunnel (45E-S21-R1, -R2)",
+      _code == 2 and _calls.count(_B29_TUN) >= 2 and _B29_RUN not in _calls,
+      "exit %r; tunnel reads %d" % (_code, _calls.count(_B29_TUN)))
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [("", 2), _B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)],
+                                _B29_NBR: [(_B29_NEG, 0)]}, timeout=5)
+check("REQ-45E-87 a tunnel read that answers after no answer is used: the participant converges and returns",
+      _code is None and _calls.count(_B29_TUN) == 2, "exit %r; calls %s" % (_code, _calls))
+
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [("", 0)]})
+check("REQ-45E-87 regression: no tunnel table (exit 0, nothing printed) returns as at 9663477, no EVPN read",
+      _code is None and _calls == [_B29_SUM, _B29_TUN], "exit %r; calls %s" % (_code, _calls))
+_code, _msg, _calls = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OTHER], _B29_RUN: [(_B29_NO_BLOCK, 0)]})
+check("REQ-45E-87 regression (S2-11): a tunnel under another name returns as at 9663477; red if the EVPN "
+      "requirement is applied to it",
+      _code is None and _calls == [_B29_SUM, _B29_TUN], "exit %r; calls %s" % (_code, _calls))
+_code, _msg, _calls = _b29_run({_B29_SUM: [(_summary({_B29_PEER: "Active"}), 0)], _B29_TUN: [_B29_OURS]})
+check("REQ-45E-87 regression: a declared peer not Established keeps the BGP leg's text, and no tunnel read is made",
+      _code == 2 and _b29_line(_msg, "reason") == "declared peers not Established within 1s"
+      and _B29_TUN not in _calls, _msg.strip()[:300])
+
+# Non-vacuity, in-file: each failing leg above goes red when the rule's part is taken out.
+_saved_tp, _saved_cp = S._evpn_tunnel_participant, S._evpn_convergence_pending
+try:
+    S._evpn_tunnel_participant = lambda rt, lab, node: (False, "")
+    _nv1, _m1, _c1 = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_NO_BLOCK, 0)]})
+    S._evpn_tunnel_participant = _saved_tp
+    S._evpn_convergence_pending = lambda rt, lab, node, declared: []
+    _nv2, _m2, _c2 = _b29_run({_B29_SUM: [_B29_UP], _B29_TUN: [_B29_OURS], _B29_RUN: [(_B29_BLOCK, 0)],
+                               _B29_NBR: [(_B29_NOT_NEG, 0)]})
+finally:
+    S._evpn_tunnel_participant, S._evpn_convergence_pending = _saved_tp, _saved_cp
+check("REQ-45E-87 NV: with the participant read taken out, the block-absent guest returns, so that leg is red",
+      _nv1 is None, "exit %r" % (_nv1,))
+check("REQ-45E-87 NV: with the EVPN leg taken out, the not-negotiated peer returns, so that leg is red",
+      _nv2 is None, "exit %r" % (_nv2,))
 
 # --- Seam symbols the (VM) legs use, asserted LAB-FREE ----------------------
 # Rule 16: the (VM) path cannot run on the dev side, so a wrong symbol name

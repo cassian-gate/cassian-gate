@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """evpn_precheck_mac_poll_proof.py -- §4.5-d, S24-R5 (BL-P2-4.5c-53's named fix),
 with S28-R1 and S28-R2 (BL-P2-4.5c-220's fix), extended for BL-P2-4.5c-216's fix
-(S30-R1, S30-R2, S30-R9 to S30-R11, S30-R13 and S30-R15 to S30-R25).
+(S30-R1, S30-R2, S30-R9 to S30-R11, S30-R13 and S30-R15 to S30-R25), and for
+§4.5-e REQ-45E-42, the readiness record (ESC-7 ruling (a); rule B11; P-READY).
 
 The hosted differential that founder ruling S24-R5 (2026-10-06) binds, as applied
 by S25-R4 (2026-10-08): in `cmd_test`'s global control-plane precheck, an EVPN lab
@@ -102,13 +103,64 @@ Sections:
              domain keeps summary.precheck and drops timing.precheck; the record
              is attached right after `results` is created ("not-reached");
              the real `wait_for_bgp` reports its attempts and its timeout through
-             `stats` (driven with a fake runtime).
+             `stats` (driven with a fake runtime); a fabric lab with the participants
+             rule B10 derives (§4.5-e WI-4, REQ-45E-18) waits on each, in topology
+             node order, before the poll.
+  P-READY    (§4.5-e REQ-45E-42; ESC-7 ruling (a); rule B11; handover §15.2 row 42)
+             the readiness block of `cmd_test`, between two exact anchors, executed
+             from source against stubs and a fake clock: on success it records
+             summary.readiness.outcome "ready" and timing.readiness.elapsed_ms and
+             writes nothing; on failure it records "failed" and the elapsed time
+             before the existing failure write, then re-raises. The tamper digest's
+             domain keeps summary.readiness and drops timing.readiness. The live
+             block is the d396d5a block (frozen, sha256 pinned) with rule B11's lines
+             added and nothing else changed. Negative controls: that d396d5a block
+             (no record: both legs red), and the failure record moved after the
+             failure write (the failure leg red).
+  P-B17      (§4.5-e addendum 01, rule B17; REQ-45E-57; handover §15.2 row 57, positive) an LD-1
+             fabric with a sonic-vm leaf (the P-7 fixture,
+             tests/fixtures/sonic-4_5e-add01/p7-sonic-leaf.yaml), its participants as rule B10 selects
+             them: the live body hands the sonic-vm leaf's recording `convergence_wait` its session-set
+             peer IPs, through the engine's own `_expected_peer_ips` (AST-extracted with `_is_bgp_peer`
+             and `expected_bgp_peers`, bound with the names `cmd_test` binds); the FRR participants keep
+             the inline wait. Negative control: without rule B17's three lines the call carries the
+             linked BGP speakers, () for a fabric node, and P-B17 is red.
+  P-B30      (§4.5-e addendum 01, rule B30; REQ-45E-88; handover §15.2 row 88, §6.7.2 L418) the P-7
+             fabric, whose EVPN leaves are the sonic-vm leaf1 and the FRR leaf2, its participants as rule
+             B10 selects them and the sonic-vm leaf waited through its provider: the live body's poll
+             reads host2's MAC on both leaves, leaf1 included, on each attempt, with its kind, bound,
+             interval and three-consecutive rule unchanged; summary.precheck and timing.precheck carry
+             the leaf's wait (leg sonic-vm) and the poll, the leaf in its `leaves`. A MAC absent on the
+             sonic-vm leaf only times the poll out naming that leaf, and an absence there restarts the
+             count. The poll's read reaches the leaf by its own type: the presence read hands
+             `_nos_ntype(topo, src)` to `_nos_collect` (an exact segment of the engine, once), and the
+             engine's `_nos_collect` with leaf1's resolved type drives SONiC's `collect` against a
+             stand-in guest, the second read-back (`show running-config bgpd`) before the route read.
+             Non-vacuity: the live body with the sonic-vm leaf left out of the poll turns the positive
+             and the absent legs red; FRR's type handed for leaf1 makes no read-back, and the path leg
+             is red. The engine is not edited (handover §14.1 names no engine site for row 88).
+  P-B28      (§4.5-e addendum 01, rule B28; REQ-45E-83; handover §15.2 row 83; rulings 45E-S23-R3
+             and -R5) the real `wait_for_bgp` with its EVPN leg, its EVPN reads answered from the
+             committed SONiC-guest captures: a peer Established and negotiated returns its attempt
+             count after the BGP summary, the EVPN summary and FRR's neighbour read, in that order;
+             advertised only dies at the unchanged bound, `<peer ip>:NoNeg` under `EVPN:` (U16); a
+             neighbour read with no answer (a non-zero exit, nothing printed, output that is not
+             JSON, JSON that is not an object) dies with `<peer ip>:no-answer` (45E-S23-R5); a peer
+             not Established makes no neighbour read; without `require_evpn` neither EVPN read is
+             made; the read is FRR's own, held once (45E-S23-R3). The P-RECORD legs are unedited:
+             the fake runtime answers FRR's neighbour read for their peer with the family
+             negotiated. Non-vacuity: the NoNeg arm and the no-answer arm, each removed in a copy
+             of the module, turn their legs red.
 
 Coverage limits (PBE-P2-8): lab-free; the fake clock stands in for wall time;
 the stubs stand in for the runtime, for `wait_for_bgp` (except where P-RECORD
-drives the real one) and for a provider's `convergence_wait`. P-REACH reads
+drives the real one) and for a provider's `convergence_wait`. P-READY stubs
+`verify_lab_ready` and the clock: it does not run a real readiness wait or time
+one, and it reads the block's record, not a results.json written by a run. P-REACH reads
 `_precheck_entry` with an empty participant list -- the worst case, and the
-measured one for every fabric topology; it does not derive participants itself,
+measured one for every fabric topology before §4.5-e WI-4's rule B10, which gives
+every fabric topology the participants of the fabric session set (REQ-45E-18;
+tests/evpn_gen_proof.py P-7 proves them); P-REACH does not derive participants itself,
 and it does not cover topologies the resolver rejects (they never reach the
 precheck). A SystemExit inside the precheck from anything but the waits, the
 guard and the poll's own refusals (a runtime failure inside the presence read,
@@ -120,6 +172,13 @@ show the CI acceptance S24-R5 requires (the EVPN step green on consecutive
 attempts, then green x2) -- that is read from CI, not from here. Nor does it show
 that 3 consecutive attempts outlast the churn a CI fabric shows: BL-P2-4.5c-220's
 withdrawal mechanism is not measured (session-28 rulings note).
+P-B30 (rule B30) stubs the poll's presence read, as every poll leg does; its path leg drives
+the real `_nos_collect` and SONiC's `collect` against a stand-in guest answering from two
+committed captures, so it shows the reads made and their order, not that a SONiC guest
+learns or keeps the MAC: the live proof's P-15 reads that from a guest (handover §15.2 row 88).
+P-B28 (rule B28) answers FRR's neighbour read from the SONiC guest's FRR 8.5.4 captures
+(45E-S21-R7) and, for the P-RECORD legs' peer, with a synthetic read in the same shape; FRR
+10.7.1's own read is the live proof's (handover §15.2 rows 82, 101).
 
 Reports only; writes nothing. Exit 0 = GREEN, 1 = RED.
 """
@@ -129,6 +188,7 @@ import contextlib
 import glob
 import hashlib
 import io
+import json
 import os
 import pathlib
 import re
@@ -297,13 +357,15 @@ class _Clock:
         self.t += float(s)
 
 
-def _run(body, topo, present, parts=None, providers=None, bgp_timeout=(), rec=None):
+def _run(body, topo, present, parts=None, providers=None, bgp_timeout=(), rec=None, epi=None):
     """present(attempt, leaf, mac) -> (probe_ok, predicate). Returns (trace, exited, msg, elapsed).
     `bgp_timeout`: node names whose FRR wait times out (S30-R20's report, then the die).
     `rec`: a list that receives the `_PrecheckRecord` after the run (the handler's call
     emulated on SystemExit, as `cmd_test`'s `except SystemExit:` makes it -- AST-checked
     in P-RECORD -- with the body's own `_pc_stats` at the exit, read from its frame;
-    `{}` when the body had not yet bound it, as `cmd_test` binds it before the try)."""
+    `{}` when the body had not yet bound it, as `cmd_test` binds it before the try).
+    `epi`: the `_expected_peer_ips` the body calls (default: a stub returning ("10.0.0.1",));
+    P-B17 passes the engine's own."""
     clock = _Clock()
     attempt = {"n": 0, "seen": set()}
 
@@ -342,7 +404,7 @@ def _run(body, topo, present, parts=None, providers=None, bgp_timeout=(), rec=No
         _old = sys.stderr
         sys.stderr = err
         try:
-            fn(topo, None, str(topo.get("name")), parts, wait_for_bgp, providers or {}, lambda _n: ("10.0.0.1",),
+            fn(topo, None, str(topo.get("name")), parts, wait_for_bgp, providers or {}, epi or (lambda _n: ("10.0.0.1",)),
                time, _evaluate_invariant_attempt, cassian_tests.retry_until, cassian_common.die, pcr)
         finally:
             sys.stderr = _old
@@ -696,7 +758,7 @@ def _seen(r):
     return r
 
 
-# 1 -- a fabric lab as measured (no participant): the poll accepts.
+# 1 -- a fabric lab with no participant (the measured case before §4.5-e WI-4's rule B10): the poll accepts.
 _r = _seen(_rec(EVPN, ALL, parts=[]))
 check("P-RECORD fabric lab, no participant, accepted: summary.precheck as ruled",
       _r.summary == {"entered": True, "not_entered_reason": None, "participants": [], "session_wait": [],
@@ -713,6 +775,17 @@ check("P-RECORD with FRR participants: sorted names; one wait each, in the order
 check("P-RECORD ... each FRR wait's attempts come from wait_for_bgp's `stats` (attempts_reported true)",
       _r.timing["session_wait"] == [{"node": n, "elapsed_ms": 0, "attempts": 1, "attempts_reported": True} for n in _pn],
       str(_r.timing["session_wait"]))
+# 2b -- §4.5-e WI-4, rule B10 (REQ-45E-18): a fabric lab with the participants the fabric session set
+# gives it, in topology node order: one FRR wait each, in that order, then the poll accepts.
+_dp = [n for _name, _ips in (cassian_engine._precheck_fabric_participants(EVPN) or [])
+       for n in EVPN["nodes"] if n.get("name") == _name]
+_dn = [n["name"] for n in _dp]
+_r = _seen(_rec(EVPN, ALL, parts=_dp))
+check("P-RECORD fabric lab with its derived participants (rule B10, REQ-45E-18): each waited in topology node "
+      "order, established, bound 30; then the poll accepts",
+      bool(_dn) and _r.summary["participants"] == sorted(_dn)
+      and _r.summary["session_wait"] == _waits(_dn, ["established"] * len(_dn))
+      and _r.summary["settle"] == _settle("accepted") and _r.summary["outcome"] == "passed", str(_r.summary))
 # 3 -- the same outcome reached later: summary.precheck identical, timing.precheck not.
 _rl = _seen(_rec(EVPN, _late, parts=[]))
 _ra = _seen(_rec(EVPN, ALL, parts=[]))
@@ -750,15 +823,29 @@ class _CP:
         self.stdout, self.returncode = stdout, returncode
 
 
-class _RT:
-    """`show bgp summary` answers from `states` in turn (the last repeats); EVPN peers established."""
+# Rule B28 (REQ-45E-83): FRR's neighbour read for the P-RECORD legs' EVPN peer, the family negotiated -- synthetic,
+# in the shape of the SONiC guest's capture [030] (45E-S21-R7).
+_NBR_10001 = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertisedAndReceived": true}}}}}'
 
-    def __init__(self, states):
+
+class _RT:
+    """`show bgp summary` answers from `states` in turn (the last repeats); EVPN peers established.
+    Rule B28: FRR's neighbour read is answered by argv from `nbr` ({peer address: (rc, stdout)}), by default 10.0.0.1's
+    with the family negotiated; `evpn` replaces the EVPN summary. Every read is recorded in `calls`."""
+
+    def __init__(self, states, evpn=None, nbr=None):
         self.states, self.n = list(states), 0
+        self.evpn = '{"peers": {"10.0.0.1": {"state": "Established"}}}' if evpn is None else evpn
+        self.nbr = {"10.0.0.1": (0, _NBR_10001)} if nbr is None else dict(nbr)
+        self.calls = []
 
     def exec(self, lab, node, cmd, check=False, capture_output=True):
+        self.calls.append(tuple(cmd))
         if cmd[-1] == "show bgp l2vpn evpn summary json":
-            return _CP('{"peers": {"10.0.0.1": {"state": "Established"}}}')
+            return _CP(self.evpn)
+        for _ip, (_rc, _out) in self.nbr.items():
+            if tuple(cmd) == ("vtysh", "-c", "show bgp neighbors %s json" % _ip):
+                return _CP(_out, _rc)
         s = self.states[min(self.n, len(self.states) - 1)]
         self.n += 1
         return _CP("Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd\n"
@@ -951,6 +1038,440 @@ check("P-RECORD the gate-mode hard-failure writer attaches the \"not-reached\" r
 check("P-RECORD the try body closes the record as passed, as its last statement",
       _gate_try is not None and ast.unparse(_gate_try.body[-1]) == "_pcr.passed(time.time())",
       ast.unparse(_gate_try.body[-1]) if _gate_try is not None else "none")
+
+# --- P-READY (§4.5-e REQ-45E-42; ESC-7 ruling (a); rule B11; handover §15.2 row 42) ---------------
+# The readiness block of cmd_test, between two exact anchors, executed from source as a function
+# against stubs and a fake clock, as the precheck body is above. BEFORE is the d396d5a text,
+# frozen and pinned; it writes no record, and so is the negative control.
+R_START = "    # 2) Node readiness gate (no control-plane assumptions yet)\n"
+R_END = "    # 2.5) Candidate Config Apply (v1.5) - gate-only, atomic, evidenced\n"
+READY_BEFORE = (
+    "# =============================================================================\n"
+    "try:\n"
+    "    verify_lab_ready(rt, topo, lab)\n"
+    "except SystemExit:\n"
+    "    results[\"result\"] = \"fail\"\n"
+    "    finished_at = time.time()\n"
+    "    results[\"summary\"][\"finished_at\"] = finished_at\n"
+    "    results[\"summary\"][\"duration_ms\"] = int((finished_at - started_at) * 1000)\n"
+    "    write_results()\n"
+    "    raise\n"
+    "\n"
+    "# =============================================================================\n"
+)
+READY_BEFORE_SHA = "10d0bbaf1717dd98162c42273aff34973e2b6812940697c50a62a99cdddae36b"
+READY_FAILED = ('    results["summary"]["readiness"] = {"outcome": "failed"}\n'
+                '    results.setdefault("timing", {})["readiness"] = '
+                '{"elapsed_ms": int(round((time.time() - _rd_t0) * 1000))}\n')
+
+
+def _dedent4(text):
+    return "".join(ln[4:] if ln.startswith("    ") else ln for ln in text.splitlines(True))
+
+
+_ri, _rj = ENGINE_SRC.find(R_START), ENGINE_SRC.find(R_END)
+check("P-READY the readiness block's anchors occur once each in the live engine, in order",
+      ENGINE_SRC.count(R_START) == 1 and ENGINE_SRC.count(R_END) == 1 and -1 < _ri < _rj, "%d %d" % (_ri, _rj))
+READY_LIVE = _dedent4(ENGINE_SRC[_ri + len(R_START):_rj]) if -1 < _ri < _rj else ""
+check("P-READY the frozen BEFORE text is the d396d5a block (sha256 pinned)", _sha(READY_BEFORE) == READY_BEFORE_SHA,
+      _sha(READY_BEFORE))
+# The live block is BEFORE with rule B11's lines added and nothing else changed: drop the comment
+# lines, the start mark and the two record writes on each path, and BEFORE remains, byte for byte.
+_rl = [ln for ln in READY_LIVE.splitlines(True)
+       if not (ln.lstrip().startswith("# REQ-45E-42") or ln.startswith("# entry --") or ln.startswith("# (the timing")
+               or ln.startswith("# failure before") or ln == "_rd_t0 = time.time()\n" or "[\"readiness\"]" in ln)]
+check("P-READY the live block is BEFORE plus rule B11's lines: the existing failure path is unchanged",
+      "".join(_rl) == READY_BEFORE, "".join(_rl)[:300])
+
+
+class _ReadyClock:
+    def __init__(self, now):
+        self.now = now
+
+    def time(self):
+        return self.now
+
+
+def _ready_run(body, fail, advance):
+    """Run the block; return (results, writes, exited). verify_lab_ready advances the clock."""
+    src = ("def _ready(results, started_at, rt, topo, lab, verify_lab_ready, write_results, time):\n"
+           + "".join(("    " + ln) if ln.strip() else ln for ln in body.splitlines(True)) + "    return None\n")
+    ns = {}
+    exec(compile(src, "<readiness block>", "exec"), ns)
+    clock = _ReadyClock(100.0)
+    results = {"result": "unknown", "summary": {"started_at": 90.0}}
+    writes = []
+
+    def _verify(rt, topo, lab):
+        clock.now += advance
+        if fail:
+            raise SystemExit(2)
+
+    def _write():
+        writes.append(json.loads(json.dumps(results)))
+
+    exited = False
+    try:
+        ns["_ready"](results, 90.0, None, {}, "lab", _verify, _write, clock)
+    except SystemExit:
+        exited = True
+    return results, writes, exited
+
+
+def _ready_ok(body):
+    """(success leg ok, failure leg ok) for a block text."""
+    r, w, x = _ready_run(body, False, 2.5)
+    ok_s = (not x and w == [] and r["summary"].get("readiness") == {"outcome": "ready"}
+            and r.get("timing") == {"readiness": {"elapsed_ms": 2500}})
+    r, w, x = _ready_run(body, True, 1.25)
+    ok_f = (x and len(w) == 1 and w[0]["result"] == "fail"
+            and w[0]["summary"].get("readiness") == {"outcome": "failed"}
+            and w[0].get("timing") == {"readiness": {"elapsed_ms": 1250}})
+    return ok_s, ok_f
+
+
+_rs, _rf = _ready_ok(READY_LIVE) if READY_LIVE else (False, False)
+check("P-READY success: summary.readiness.outcome \"ready\" and timing.readiness.elapsed_ms (2500), one entry, no write",
+      _rs)
+check("P-READY failure: SystemExit re-raised; the one failure write already carries outcome \"failed\" and elapsed_ms (1250)",
+      _rf)
+_rdom = cassian_engine._audit_filtered_domain({"summary": {"readiness": {"outcome": "ready"}},
+                                               "timing": {"readiness": {"elapsed_ms": 2500}}})
+check("P-READY the tamper digest's domain keeps summary.readiness and drops timing.readiness (D10)",
+      _rdom == {"summary": {"readiness": {"outcome": "ready"}}}, str(_rdom))
+# Non-vacuity (handover §15.2 row 42, "red if a record is missing"): BEFORE writes no record, and
+# a block that writes the failure record after the failure write leaves that write without it.
+_bs, _bf = _ready_ok(READY_BEFORE)
+if not _bs and not _bf:
+    print("MUTATION-FAIL: the readiness block without rule B11 -> no record (both P-READY legs red)")
+check("P-READY NV the d396d5a block (no record) fails both legs", not _bs and not _bf, "%s %s" % (_bs, _bf))
+_late = (READY_LIVE.replace(READY_FAILED, "", 1).replace("    write_results()\n", "    write_results()\n" + READY_FAILED, 1)
+         if READY_LIVE.count(READY_FAILED) == 1 else "")
+_ls, _lf = _ready_ok(_late) if _late else (True, True)
+if _ls and not _lf:
+    print("MUTATION-FAIL: the failure record written after the failure write -> P-READY failure leg red")
+check("P-READY NV the failure record moved after the failure write fails the failure leg only", _ls and not _lf,
+      "%s %s" % (_ls, _lf))
+
+# --- P-B17 (§4.5-e addendum 01, rule B17; REQ-45E-57; handover §15.2 row 57, positive) ---------------
+B17_FIXTURE = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01", "p7-sonic-leaf.yaml")
+B17_LINES = (
+    "        for _fp_name, _fp_peer_ips in (_precheck_fabric_participants(topo) or ()):\n"
+    "            if _fp_name == node_name:\n"
+    "                return tuple(_fp_peer_ips)\n")
+
+
+def _engine_epi(topo, without_b17=False):
+    """The engine's `_expected_peer_ips`, AST-extracted from ENGINE_SRC with `_is_bgp_peer` and
+    `expected_bgp_peers` and bound with the names `cmd_test` binds; with without_b17, rule B17's three
+    lines removed first. None unless each closure, and B17's lines, occur exactly once."""
+    src = ENGINE_SRC
+    if src.count(B17_LINES) != 1:
+        return None
+    if without_b17:
+        src = src.replace(B17_LINES, "", 1)
+    want = ("_is_bgp_peer", "expected_bgp_peers", "_expected_peer_ips")
+    found = {}
+    for nd in ast.walk(ast.parse(src)):
+        if isinstance(nd, ast.FunctionDef) and nd.name in want:
+            found.setdefault(nd.name, []).append(nd)
+    if sorted(found) != sorted(want) or any(len(v) != 1 for v in found.values()):
+        return None
+    nodes = [n for n in topo.get("nodes", []) if isinstance(n, dict)]
+    ns = {"NOS_PROVIDERS": cassian_engine.NOS_PROVIDERS, "nodes_by_name": {n["name"]: n for n in nodes},
+          "links_by_node": cassian_model.build_node_links(topo), "topo": topo,
+          "_precheck_fabric_participants": cassian_engine._precheck_fabric_participants}
+    for w in want:
+        exec(compile(ast.Module(body=found[w], type_ignores=[]), "<cassian_engine.py>", "exec"), ns)
+    return ns["_expected_peer_ips"]
+
+
+class _ConvergenceRecorder:
+    """A sonic-vm provider whose `convergence_wait` records its call and returns."""
+
+    def __init__(self):
+        self.calls = []
+
+    def convergence_wait(self, rt, lab, node, timeout, expected_peer_ips):
+        self.calls.append((node, int(timeout), tuple(expected_peer_ips)))
+
+
+def _b17_run(topo, epi):
+    """The live body on `topo`, its participants as rule B10 selects them; returns (calls, trace, exited, msg)."""
+    prov = _ConvergenceRecorder()
+    by_name = {n["name"]: n for n in topo["nodes"]}
+    parts = [by_name[name] for name, _ips in (cassian_engine._precheck_fabric_participants(topo) or [])]
+    trace, exited, msg, _el = _run(LIVE_BODY, topo, ALL, parts=parts, providers={"sonic-vm": prov}, epi=epi)
+    return prov.calls, trace, exited, msg
+
+
+_b17 = _resolved(B17_FIXTURE)
+_b17_set = dict(cassian_engine._precheck_fabric_participants(_b17) or [])
+_b17_new, _b17_old = _engine_epi(_b17), _engine_epi(_b17, without_b17=True)
+check("P-B17 the engine's _expected_peer_ips is found once, rule B17's lines in it once",
+      _b17_new is not None and _b17_old is not None)
+if _b17_new is not None and _b17_old is not None:
+    _c, _t, _x, _m = _b17_run(_b17, _b17_new)
+    check("P-B17 the sonic-vm leaf1's convergence_wait call carries its session-set peer IPs %s, bound 30"
+          % (_b17_set.get("leaf1"),),
+          _c == [("leaf1", 30, ("172.16.0.0",))] and _b17_set.get("leaf1") == ("172.16.0.0",) and not _x,
+          "%s exited=%s %s" % (_c, _x, _m))
+    check("P-B17 the FRR participants keep the inline wait, in topology node order (spine1, leaf2)",
+          [e[1] for e in _t if e[0] == "bgp"] == ["spine1", "leaf2"], str(_t))
+    _nc = _b17_run(_b17, _b17_old)[0]
+    if _nc == [("leaf1", 30, ())]:
+        print("MUTATION-FAIL: _expected_peer_ips without rule B17's lines -> leaf1 handed () (the linked BGP "
+              "speakers), P-B17 red")
+    check("P-B17 NV without rule B17's lines the call carries the linked BGP speakers, () for a fabric node",
+          _nc == [("leaf1", 30, ())], str(_nc))
+
+# --- P-B30 (§4.5-e addendum 01, rule B30; REQ-45E-88; handover §15.2 row 88, §6.7.2 L418) ---------------
+_B30_MAC, _B30_VNI = "00:11:22:33:44:66", 10100
+_B30_DECL = [{"host": "host2", "mac": _B30_MAC, "vni": _B30_VNI}]
+_B30_EVAL = lambda leaf: ("eval", leaf, _B30_MAC, _B30_VNI, "evpn_mac_route_present")  # noqa: E731
+_B30_LEAVES_LINE = '_evpn_leaves = sorted(str(_l) for _l in (_evpn_fab.get("leaf_nodes") or []))'
+_B30_SKIP_SONIC = ('_evpn_leaves = sorted(str(_l) for _l in (_evpn_fab.get("leaf_nodes") or []) if any('
+                   '_n.get("name") == _l and _n.get("type") == "frr" for _n in topo.get("nodes", [])))')
+# The presence read's dispatch, as `_evaluate_invariant_attempt` makes it for the EVPN kinds: the vantage's own type.
+_B30_DISPATCH = (
+    '        if inv_type in ("evpn_mac_route_present", "evpn_mac_route_absent", "evpn_mac_route_valid", '
+    '"evpn_vni_route_present"):\n'
+    '            mac = str(t.get("_mac") or "").strip().lower()\n'
+    '            vni_i = t.get("_vni_i")\n'
+    '            # Provider seam (REQ-45b-4): the parse filters by observation kind,\n'
+    '            # which the request carries.\n'
+    '            try:\n'
+    '                _obs = _nos_collect(\n'
+    '                    rt, lab, src, _nos_ntype(topo, src),\n'
+    '                    ObservationRequest(kind=inv_type, params={"mac": mac, "vni_i": vni_i}),\n')
+_B30_FX = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01")
+_B30_CAPTURE_MAC = "00:11:22:33:48:01"  # the one MAC of the converged route capture, [005] (VNI 10100)
+
+
+def _b30_settle(outcome, absent=()):
+    return {"kind": "evpn-route-poll", "leaves": ["leaf1", "leaf2"], "declared": _B30_DECL, "k_required": 3,
+            "bound_s": 30, "interval_s": 1, "outcome": outcome, "absent_at_last": list(absent)}
+
+
+def _b30_run(body, present):
+    """The live body on the P-7 fabric, rule B10's participants, the sonic-vm leaf waited through `_Prov`;
+    returns (evals, exited, msg, record)."""
+    by_name = {n["name"]: n for n in _b17["nodes"]}
+    parts = [by_name[name] for name, _ips in (cassian_engine._precheck_fabric_participants(_b17) or [])]
+    rec = []
+    trace, exited, msg, _el = _run(body, _b17, present, parts=parts, providers={"sonic-vm": _Prov()}, rec=rec,
+                                   epi=_b17_new)
+    return [e for e in trace if e[0] == "eval"], exited, msg, rec[0]
+
+
+class _B30Guest:
+    """A stand-in SONiC guest: the running configuration with the EVPN block, and the converged route read."""
+
+    def __init__(self):
+        self.calls = []
+        self.answers = {"show running-config bgpd": "evpn_running_config_block.out",
+                        "show bgp l2vpn evpn route json": "evpn_route_converged.out"}
+
+    def exec(self, lab, node, argv, check=False, capture_output=False, **_kw):
+        self.calls.append(tuple(argv))
+        name = self.answers.get(str(list(argv)[-1]))
+        out = io.open(os.path.join(_B30_FX, name), encoding="utf-8").read() if name else ""
+        return _CP(out, 0 if name else 1)
+
+
+def _b30_path(ntype):
+    """The engine's `_nos_collect` for leaf1 with `ntype`: (guest reads, present)."""
+    from cassian_nos_types import ObservationRequest
+    guest = _B30Guest()
+    obs = cassian_engine._nos_collect(
+        guest, "lab", "leaf1", ntype,
+        ObservationRequest(kind="evpn_mac_route_present", params={"mac": _B30_CAPTURE_MAC, "vni_i": _B30_VNI}),
+        "P-B30 precheck MAC poll")
+    return guest.calls, bool((obs.data or {}).get("present"))
+
+
+_B30_READS = [("vtysh", "-c", "show running-config bgpd"), ("vtysh", "-c", "show bgp l2vpn evpn route json")]
+check("P-B30 the P-7 fabric's EVPN leaves are the sonic-vm leaf1 and the FRR leaf2, one declared host (host2, VNI 10100)",
+      sorted(_b17["fabric"]["evpn"]["leaf_nodes"]) == ["leaf1", "leaf2"]
+      and cassian_engine._nos_ntype(_b17, "leaf1") == "sonic-vm" and cassian_engine._nos_ntype(_b17, "leaf2") == "frr"
+      and [(a.get("host"), a.get("mac")) for a in _b17["fabric"]["evpn"]["host_attachments"]] == [("host2", _B30_MAC)],
+      "%s %s" % (_b17["fabric"]["evpn"]["leaf_nodes"], _b17["fabric"]["evpn"]["host_attachments"]))
+check("P-B30 the live body names the poll's leaves once, as the NV below edits them",
+      LIVE_BODY.count(_B30_LEAVES_LINE) == 1, str(LIVE_BODY.count(_B30_LEAVES_LINE)))
+if _b17_new is not None and LIVE_BODY.count(_B30_LEAVES_LINE) == 1:
+    _skip_body = LIVE_BODY.replace(_B30_LEAVES_LINE, _B30_SKIP_SONIC, 1)
+    # positive: every attempt reads host2's MAC on leaf1 (sonic-vm), then on leaf2; three in a row accept.
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, ALL)
+    _b30_pos = _ev == [_B30_EVAL("leaf1"), _B30_EVAL("leaf2")] * 3 and not _x
+    check("P-B30 the poll reads host2's MAC on the sonic-vm leaf1 and on leaf2, each attempt, through the presence "
+          "read's kind; three in a row accept", _b30_pos, "%s exited=%s %s" % (_ev, _x, _m))
+    _wait_names = [name for name, _ips in (cassian_engine._precheck_fabric_participants(_b17) or [])]
+    check("P-B30 summary.precheck carries leaf1's wait (leg sonic-vm) among the participants' waits and the poll, "
+          "leaf1 in its leaves; passed",
+          _r.summary["session_wait"] == [
+              {"node": n, "leg": ("sonic-vm" if n == "leaf1" else "frr"), "bound_s": 30, "interval_s": 1,
+               "outcome": "established"} for n in _wait_names]
+          and _r.summary["settle"] == _b30_settle("accepted") and _r.summary["outcome"] == "passed"
+          and _r.summary["failure"] is None, str(_r.summary))
+    check("P-B30 timing.precheck carries leaf1's wait (elapsed measured, attempts not reported) and the poll's "
+          "attempts (3, 3 consecutive)",
+          [w for w in _r.timing["session_wait"] if w["node"] == "leaf1"]
+          == [{"node": "leaf1", "elapsed_ms": 3000, "attempts": None, "attempts_reported": False}]
+          and _r.timing["settle"] == {"elapsed_ms": 2000, "attempts": 3, "final_consecutive": 3}, str(_r.timing))
+    # the poll acts on the sonic-vm leaf's read: absent there only, it times out at the bound naming that leaf.
+    _only1 = lambda n, leaf, mac: (True, leaf != "leaf1")  # noqa: E731
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, _only1)
+    _b30_abs = (_x and ("  leaf1: host2 %s (VNI %d) is not in the EVPN MAC-route read\n" % (_B30_MAC, _B30_VNI)) in _m
+                and "  leaf2:" not in _m
+                and _r.summary["settle"] == _b30_settle("timeout-absent", [{"leaf": "leaf1", "host": "host2",
+                                                                            "mac": _B30_MAC, "vni": _B30_VNI}])
+                and _r.summary["failure"] == "evpn-route-timeout" and _r.timing["settle"]["attempts"] == 31)
+    check("P-B30 host2's MAC absent on the sonic-vm leaf only: the poll times out at its bound (31 attempts), naming "
+          "leaf1 and not leaf2; evpn-route-timeout", _b30_abs, "%s | %s" % (_m, _r.summary["settle"]))
+    # the three-consecutive rule holds on the sonic-vm leaf: an absence there at attempt 1 restarts the count.
+    _gap = lambda n, leaf, mac: (True, not (leaf == "leaf1" and n == 1))  # noqa: E731
+    _ev, _x, _m, _r = _b30_run(LIVE_BODY, _gap)
+    check("P-B30 an absence on the sonic-vm leaf at attempt 1 restarts the count: accepted after 5 attempts, interval 1 s",
+          not _x and _r.summary["settle"] == _b30_settle("accepted")
+          and _r.timing["settle"] == {"elapsed_ms": 4000, "attempts": 5, "final_consecutive": 3},
+          "exited=%s %s | %s" % (_x, _m, _r.timing))
+    # NV: the live body with the sonic-vm leaf left out of the poll.
+    _ev, _x, _m, _r = _b30_run(_skip_body, ALL)
+    _nv_pos = _ev == [_B30_EVAL("leaf1"), _B30_EVAL("leaf2")] * 3 and not _x
+    _ev, _x, _m, _r = _b30_run(_skip_body, _only1)
+    _nv_abs = _x and ("  leaf1: host2 %s (VNI %d)" % (_B30_MAC, _B30_VNI)) in _m
+    if not _nv_pos and not _nv_abs:
+        print("MUTATION-FAIL: the sonic-vm leaf left out of the poll -> P-B30's positive and absent legs red")
+    check("P-B30 NV the sonic-vm leaf left out of the poll: the positive leg's reads and the absent leg's timeout are "
+          "both not met", (not _nv_pos) and (not _nv_abs), "positive met=%s absent met=%s" % (_nv_pos, _nv_abs))
+# the same collection path, by the leaf's own type.
+check("P-B30 the presence read hands the vantage's own type to _nos_collect (`_nos_ntype(topo, src)`), once in the engine",
+      ENGINE_SRC.count(_B30_DISPATCH) == 1, str(ENGINE_SRC.count(_B30_DISPATCH)))
+_b30_reads, _b30_present = _b30_path(cassian_engine._nos_ntype(_b17, "leaf1"))
+check("P-B30 the engine's _nos_collect for leaf1 by its resolved type: the second read-back, then the route read; "
+      "the capture's MAC present", _b30_reads == _B30_READS and _b30_present, "%s %s" % (_b30_reads, _b30_present))
+_nv_reads, _nv_present = _b30_path("frr")
+if _nv_reads != _B30_READS:
+    print("MUTATION-FAIL: FRR's type handed for leaf1 -> no read-back, the path leg red")
+check("P-B30 NV FRR's type handed for leaf1 makes no read-back (the path leg's reads not met)",
+      _nv_reads != _B30_READS and ("vtysh", "-c", "show running-config bgpd") not in _nv_reads, str(_nv_reads))
+
+# --- P-B28 (§4.5-e addendum 01, rule B28; REQ-45E-83; handover §15.2 row 83; 45E-S23-R3, -R5) ---------
+import types  # noqa: E402
+
+_B28_FX = os.path.join(_ROOT, "tests", "fixtures", "sonic-4_5e-add01")
+
+
+def _b28_load(name):
+    return io.open(os.path.join(_B28_FX, name), encoding="utf-8").read()
+
+
+_B28_IP = "198.51.100.60"   # the peer the captures key
+_B28_SUM_NEG, _B28_NBR_NEG = _b28_load("evpn_summary_negotiated.out"), _b28_load("evpn_neighbor_negotiated.out")  # [029], [030]
+_B28_SUM_NOT, _B28_NBR_NOT = (_b28_load("evpn_summary_not_negotiated.out"),
+                              _b28_load("evpn_neighbor_not_negotiated.out"))  # [024], [028]: advertised only
+# FRR's neighbour read as row 82 names it, written here, not read from the provider.
+_B28_NBR_ARGV = ("vtysh", "-c", "show bgp neighbors %s json" % _B28_IP)
+_B28_READS = [("vtysh", "-c", "show bgp summary"), ("vtysh", "-c", "show bgp l2vpn evpn summary json"), _B28_NBR_ARGV]
+
+
+def _wfb28(rt, timeout, stats=None, require_evpn=True, fn=None):
+    """The real wait_for_bgp (or `fn`) on `rt`, the fake clock: (attempts or None, died, die's message)."""
+    clock = _Clock()
+    saved = (time.time, time.sleep)
+    time.time, time.sleep = clock.time, clock.sleep
+    old, sys.stderr = sys.stderr, io.StringIO()
+    cassian_common.LAST_ERROR_MSG = ""
+    try:
+        return ((fn or cassian_tests.wait_for_bgp)(rt, "lab", "r1", timeout=timeout, require_evpn=require_evpn,
+                                                    **({} if stats is None else {"stats": stats})), False, "")
+    except SystemExit:
+        return None, True, str(cassian_common.LAST_ERROR_MSG)
+    finally:
+        sys.stderr = old
+        time.time, time.sleep = saved
+
+
+def _b28_neg(fn=None):
+    rt = _RT(["Established"], evpn=_B28_SUM_NOT, nbr={_B28_IP: (0, _B28_NBR_NOT)})
+    st = {}
+    return _wfb28(rt, 2, st, fn=fn), st, rt
+
+
+def _b28_noans(fn=None):
+    out = {}
+    for lbl, ans in (("a non-zero exit", (1, "")), ("nothing printed", (0, "")),
+                     ("output that is not JSON", (0, "% Unknown command")), ("JSON that is not an object", (0, "[]"))):
+        rt = _RT(["Established"], evpn=_B28_SUM_NEG, nbr={_B28_IP: ans})
+        out[lbl] = _wfb28(rt, 2, fn=fn)
+    return out
+
+
+_B28_HEAD = "r1: BGP did not converge within 2s:\n"
+_rt28 = _RT(["Established"], evpn=_B28_SUM_NEG, nbr={_B28_IP: (0, _B28_NBR_NEG)})
+_st28 = {}
+_r28 = _wfb28(_rt28, 30, _st28)
+check("P-B28 row 83: the EVPN peer Established and its neighbour read negotiated (captures [029], [030]): the wait "
+      "returns its attempt count, after the BGP summary, the EVPN summary and FRR's neighbour read",
+      _r28 == (1, False, "") and _st28 == {"attempts": 1} and _rt28.calls == _B28_READS,
+      "%s %s %s" % (_r28, _st28, _rt28.calls))
+(_a28, _d28, _m28), _st28, _rt28 = _b28_neg()
+check("P-B28 row 83: Established with the family advertised only (captures [024], [028]) is not up: at the unchanged "
+      "bound the wait dies, `198.51.100.60:NoNeg` under `EVPN:` (U16); stats as before",
+      (_a28, _d28) == (None, True) and _st28 == {"attempts": 4, "timed_out": True}
+      and _m28.startswith(_B28_HEAD) and _m28.endswith("\nEVPN:\n%s:NoNeg" % _B28_IP) and _B28_NBR_ARGV in _rt28.calls,
+      "%s %s %r" % (_a28, _st28, _m28[-80:]))
+_na28 = {k: v for k, v in _b28_noans().items()
+         if not (v[:2] == (None, True) and v[2].endswith("\nEVPN:\n%s:no-answer" % _B28_IP))}
+check("P-B28 row 83 (45E-S23-R5): a neighbour read with no answer -- a non-zero exit, nothing printed, output that is "
+      "not JSON, JSON that is not an object -- is not up: the wait dies, `198.51.100.60:no-answer` under `EVPN:`",
+      not _na28, str({k: (v[0], v[2][-60:]) for k, v in _na28.items()}))
+_rt28 = _RT(["Established"], evpn=json.dumps({"peers": {_B28_IP: {"state": "Idle"}}}), nbr={_B28_IP: (0, _B28_NBR_NEG)})
+_r28 = _wfb28(_rt28, 2)
+check("P-B28 a peer of the EVPN summary that is not Established makes no neighbour read; the detail its state, as "
+      "before rule B28", _r28[:2] == (None, True) and _B28_NBR_ARGV not in _rt28.calls
+      and _r28[2].endswith("\nEVPN:\n%s:Idle" % _B28_IP), "%s %s" % (_r28, _rt28.calls))
+_rt28 = _RT(["Established"], evpn=_B28_SUM_NOT, nbr={_B28_IP: (0, _B28_NBR_NOT)})
+_r28 = _wfb28(_rt28, 30, require_evpn=False)
+check("P-B28 without `require_evpn` neither EVPN read is made, and the wait returns, as before rule B28",
+      _r28 == (1, False, "") and _rt28.calls == [("vtysh", "-c", "show bgp summary")], "%s %s" % (_r28, _rt28.calls))
+import cassian_nos_frr  # noqa: E402
+check("P-B28 the neighbour read is FRR's, held once (45E-S23-R3): wait_for_bgp's module holds the provider's argv and "
+      "reader, not copies; the argv is the one row 82 names",
+      getattr(cassian_tests, "_frr_evpn_neighbor_argv", None) is cassian_nos_frr._frr_evpn_neighbor_argv
+      and getattr(cassian_tests, "_frr_evpn_capability_value", None) is cassian_nos_frr._frr_evpn_capability_value
+      and tuple(cassian_nos_frr._frr_evpn_neighbor_argv(_B28_IP)) == _B28_NBR_ARGV)
+
+# P-B28 NV: each mutant is the shipped module with one arm removed, loaded as a copy; its leg goes red.
+_B28_NONEG_ARM = ('            elif cap != "advertisedAndReceived":\n'
+                  '                bad.append(f"{peer_ip}:NoNeg")  # U16\n')
+_B28_NOANS_ARM = ('            if cap == "no-answer":\n'
+                  '                bad.append(f"{peer_ip}:no-answer")  # 45E-S23-R5\n'
+                  '            elif cap != "advertisedAndReceived":\n')
+_B28_SRC = io.open(cassian_tests.__file__, encoding="utf-8").read()
+
+
+def _b28_mutant(old, new):
+    if _B28_SRC.count(old) != 1:
+        return None
+    mod = types.ModuleType("cassian_tests_b28_mutant")
+    mod.__file__ = cassian_tests.__file__
+    exec(compile(_B28_SRC.replace(old, new, 1), cassian_tests.__file__, "exec"), mod.__dict__)
+    return mod.wait_for_bgp
+
+
+_nv28 = []
+_fn = _b28_mutant(_B28_NONEG_ARM, "")
+_hit = _fn is not None and _b28_neg(_fn)[0][:2] == (1, False)
+if _hit:
+    print("MUTATION-FAIL: the NoNeg arm removed -> a peer advertised only is up, the row-83 negative red")
+_nv28.append(_hit)
+_fn = _b28_mutant(_B28_NOANS_ARM, '            if cap != "advertisedAndReceived":\n')
+_hit = _fn is not None and all(v[2].endswith(":NoNeg") for v in _b28_noans(_fn).values())
+if _hit:
+    print("MUTATION-FAIL: the no-answer arm removed -> a read with no answer prints NoNeg, the 45E-S23-R5 leg red")
+_nv28.append(_hit)
+check("P-B28 NV the NoNeg arm removed and the no-answer arm removed are each detected", all(_nv28), str(_nv28))
 
 fails =[n for n, ok, _d in checks if not ok]
 for n, ok, d in checks:

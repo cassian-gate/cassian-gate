@@ -25,6 +25,8 @@ from cassian_runtime_container import (
 
 # LD-45C-R10 R1/R2: one bounded header-import line, one symbol, one module.
 from cassian_model import nos_wait_for_bgp_rejection
+# §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
+from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
 
 def ensure_nc(rt: Runtime, lab: str, node: str) -> None:
     cp = rt.exec(
@@ -541,6 +543,13 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
     before the timeout's die, with `stats["timed_out"] = True`, so the caller can
     record the count on either exit. Bounds, interval and timeout are unchanged.
     Declared under DC v2.1 §14 item 8.
+
+    §4.5-e addendum 01, rule B28 (REQ-45E-83; 45E-S23-R3, -R5): with `require_evpn`,
+    a peer of the EVPN summary whose state is Established is up only when FRR's
+    neighbour read shows the EVPN family advertisedAndReceived. A peer not
+    negotiated is listed `<peer ip>:NoNeg` (U16), and a neighbour read with no
+    answer `<peer ip>:no-answer`; either is "not yet". Bounds, interval, `stats`
+    and the timeout's form are unchanged. Declared under DC v2.1 §14 item 8.
     """
     import json
     import time
@@ -588,6 +597,14 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
             state = str((meta or {}).get("state", ""))
             if state.lower() != "established":
                 bad.append(f"{peer_ip}:{state or 'unknown'}")
+                continue
+            # Rule B28 (REQ-45E-83): the family must be negotiated, read for the address the summary keys the peer by.
+            ncp = rt.exec(lab, node, _frr_evpn_neighbor_argv(peer_ip), check=False, capture_output=True)
+            cap = _frr_evpn_capability_value(getattr(ncp, "returncode", None), getattr(ncp, "stdout", ""), peer_ip)
+            if cap == "no-answer":
+                bad.append(f"{peer_ip}:no-answer")  # 45E-S23-R5
+            elif cap != "advertisedAndReceived":
+                bad.append(f"{peer_ip}:NoNeg")  # U16
         if bad:
             last_evpn_details = "\n".join(bad)
             return False
@@ -2913,6 +2930,30 @@ def _fmt_dur_s(dur_ms: object) -> str:
     except Exception:
         return ""
 
+def _scenario_run_step_block(results: dict, scenario_id: str, step_index) -> list[str]:
+    """
+    BL-P2-4.5c-237 (REQ-45E-11, rule B05): the observed-state block for a failed scenario `run` step,
+    rendered from the record of that step's scenario_test_run event (same scenario id and step index; the
+    last such event when there is more than one) exactly as a failed declared test renders its record: a
+    dict observed_state renders the `observed:` block; any other value renders the absence block.
+    """
+    rec: dict = {}
+    for ev in results.get("events") or []:
+        if (
+            isinstance(ev, dict)
+            and ev.get("type") == "scenario_test_run"
+            and str(ev.get("scenario_id") or "").strip() == scenario_id
+            and ev.get("step") == step_index
+        ):
+            rec = ev
+    observed_state = rec.get("observed_state")
+    if isinstance(observed_state, dict):
+        return _format_observed_state_block(observed_state, bool(rec.get("observed_state_truncated")))
+    return _format_observed_state_absence_block(
+        rec.get("meta") or {}, rec.get("from", ""), rec.get("to", ""), rec.get("expected", "")
+    )
+
+
 def _render_scenarios_summary(results: dict) -> str:
     scenarios = results.get("scenarios") or []
     if not isinstance(scenarios, list) or not scenarios:
@@ -3125,6 +3166,14 @@ def _render_scenarios_summary(results: dict) -> str:
                 line_parts.append(f"dur={dur_step}")
 
             out.append("  " + " ".join(line_parts))
+
+            # BL-P2-4.5c-237 (REQ-45E-11, rule B05): a failed `run` step renders its record's block directly
+            # beneath its line; a passed step renders none.
+            if stype == "run" and str(st.get("verdict") or "").strip().lower() == "fail":
+                _step_index = st.get("step") if isinstance(st.get("step"), int) else i
+                out.extend(
+                    _scenario_run_step_block(results, str(s.get("id") or "").strip(), _step_index)
+                )
 
     return "\n".join(out) + "\n"
 

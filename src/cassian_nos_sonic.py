@@ -291,6 +291,15 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     # declare them keeps today's silence and its legs are never called.
     "status_bgp_summary": impl(),
     "status_routes": impl(),
+    # §4.5-e addendum 01, rule B26 (REQ-45E-76; rulings 45E-S13-R1, 45E-S19-R2): the four EVPN kinds whose handlers
+    # rules B23 and B24 wired with no token, and the text-leg token of rule B25's handler, declared in one commit with
+    # rule B22's read-back, which every one of the five runs first (`collect`). `evpn_mac_route_valid` and
+    # `ospf_neighbor_up` stay undeclared; no token is declared for parity.
+    "evpn_bgp_session_up": impl(),
+    "evpn_vni_route_present": impl(),
+    "evpn_mac_route_present": impl(),
+    "evpn_mac_route_absent": impl(),
+    "evpn_mac_route_text": impl(),
 }
 
 
@@ -358,12 +367,29 @@ def _bgp_link_ips_for_node(node_name: str, topo: dict) -> dict[str, tuple[str, s
     return out
 
 
+# §4.5-e addendum 01, rules B18 to B20 (REQ-45E-58 to -63; rulings 45E-S10-R1 and -R2).
+# The engine hands a sonic-vm EVPN participant its session-set peers under this key, on a shallow copy of its
+# node mapping, in memory only (the engine's `_EVPN_SESSION_PEERS_KEY`; this provider imports neither the engine
+# nor the model, so the name is held twice and tests/sonic_provision_supply_proof.py binds the two by behaviour).
+_EVPN_SESSION_PEERS_KEY = "_cassian_evpn_session_peers"
+# Cassian's tunnel name, defined once (rider R-1, S2-11): rule B19 generates with it, and SONiC's EVPN
+# convergence leg (rule B29) reads it. 8 characters, so the guest's kernel device `cassvtep-<VLAN id>` fits 15.
+_CASSIAN_VTEP_NAME = "cassvtep"
+# The NVO entry's name: the literal probe record 01 measured (45E-S10-R1).
+_CASSIAN_EVPN_NVO_NAME = "nvo1"
+# The fragment's record in the node's configuration directory (REQ-45E-63; LD-2): one key, `lines`.
+_FRR_EVPN_FRAGMENT_FILE = "frr_evpn_fragment.json"
+
+
 def gen_node_config(
     node: dict, topo: dict, facts: "Mapping[str, Any] | None" = None
 ) -> "dict[str, Any] | None":
     """Generate the SONiC `config_db.json` OVERLAY for one node (LD-45C-2).
 
-    Returns {"config_db.json": <overlay>} -- a filename -> content mapping.
+    Returns {"config_db.json": <overlay>} -- a filename -> content mapping. For a
+    sonic-vm EVPN participant, whose node mapping carries the session-set peers
+    (rule B18), the mapping holds a second entry, `frr_evpn_fragment.json`: the
+    fragment's record (rules B19 and B20; `_render_evpn_participant`).
     WRITES NOTHING: core serializes through `write_json_canonical`
     (REQ-45C-20/-42; design §:254).
 
@@ -422,6 +448,16 @@ def gen_node_config(
             f"Loopback0|{rid}/32": {},
         }
 
+    # §4.5-e addendum 01, rules B19 and B20 (REQ-45E-59 to -62): a node mapping that
+    # carries the session-set peers is a sonic-vm EVPN participant. Its BGP render is
+    # the fabric's, as `gen_frr_conf` renders an FRR participant (cassian_model.py
+    # L1804-L1814): its own `asn` and `bgp.neighbors`, if declared, are not rendered.
+    # Without the peers key the render below is unchanged.
+    if _EVPN_SESSION_PEERS_KEY in node:
+        fragment = _render_evpn_participant(overlay, node, name, rid, topo)
+        _assert_overlay_platform_clean(overlay, name)
+        return {"config_db.json": overlay, _FRR_EVPN_FRAGMENT_FILE: {"lines": fragment}}
+
     # REQ-45C-2 core: declared `asn` and `bgp.neighbors` render here. The
     # targets are MEASURED on sonic-vm:202405 build fecd4ec81 -- `BGP_GLOBALS`
     # does not exist on this image; the ASN lives in
@@ -474,6 +510,92 @@ def gen_node_config(
 
     _assert_overlay_platform_clean(overlay, name)
     return {"config_db.json": overlay}
+
+
+def _render_evpn_participant(overlay: dict, node: dict, name: str, rid: str,
+                             topo: dict) -> "list[str]":
+    """Rules B19 and B20 for one sonic-vm EVPN participant (REQ-45E-59 to -62).
+
+    Adds to `overlay`, in place: the fabric's ASN as `bgp_asn`; one `BGP_NEIGHBOR`
+    entry per session-set peer, in the shape the declared render authors (`asn`,
+    `local_addr`, `name`); one `VLAN` entry `Vlan<id>` and one `VXLAN_TUNNEL_MAP`
+    entry `cassvtep|map_<vni>_Vlan<id>` (45E-S10-R2) per VLAN the resolved
+    `fabric.evpn` declares, in VLAN order; the `VXLAN_TUNNEL` entry `cassvtep` with
+    the node's router_id as `src_ip`; and the `VXLAN_EVPN_NVO` entry `nvo1` naming
+    that tunnel (45E-S10-R1). No mode key, no platform key, no `INTERFACE` entry.
+
+    Returns the fragment (REQ-45E-62): `router bgp <asn>`, `address-family l2vpn
+    evpn`, one `neighbor <ip> activate` per peer in the order received, then
+    `advertise-all-vni`, and no other line. The peers are the engine's (rule B18);
+    the links are read only for this node's own address toward a peer it was
+    handed, never to decide a peer. A pure function of its arguments (D21).
+    """
+    fabric = topo.get("fabric") if isinstance(topo.get("fabric"), dict) else {}
+    evpn = fabric.get("evpn") if isinstance(fabric.get("evpn"), dict) else {}
+    try:
+        asn_text = str(int(evpn.get("asn")))
+    except (TypeError, ValueError):
+        asn_text = ""
+    vlans = evpn.get("vlans")
+    vlan_vnis: list[tuple[int, int]] = []
+    if isinstance(vlans, dict):
+        try:
+            vlan_vnis = sorted((int(str(k)), int(v["vni"])) for k, v in vlans.items())
+        except (TypeError, ValueError, KeyError):
+            vlan_vnis = []
+    if not asn_text or not vlan_vnis:
+        _fail(
+            "SONiC EVPN generation requires the resolved fabric.evpn",
+            name,
+            "the topology handed to generation carries no fabric.evpn asn or no vlans",
+            "an EVPN participant's tables and fragment are rendered from the resolved "
+            "fabric.evpn that `up` reads from topology.resolved.yaml; this is a "
+            "generation defect",
+            "report this with the topology that produced it",
+        )
+    if not rid:
+        _fail(
+            "SONiC EVPN generation requires a router_id",
+            name,
+            "this EVPN participant has no router_id",
+            "the VXLAN tunnel's source address is the node's router_id (REQ-45E-60), "
+            "and validate requires one for every EVPN participant; this is a "
+            "generation defect",
+            "report this with the topology that produced it",
+        )
+    link_ips = _bgp_link_ips_for_node(name, topo)
+    neighbors: dict[str, dict] = {}
+    activate: list[str] = []
+    for entry in node.get(_EVPN_SESSION_PEERS_KEY) or []:
+        pair = tuple(entry) if isinstance(entry, (list, tuple)) else ()
+        peer_name, peer_ip = (str(pair[0]), str(pair[1])) if len(pair) == 2 else ("", "")
+        local = link_ips.get(peer_name)
+        if local is None or local[1] != peer_ip:
+            _fail(
+                "SONiC EVPN generation found a session peer with no matching link",
+                name,
+                f"session-set peer {peer_name!r} at {peer_ip!r} has no link from "
+                "this node with that address",
+                "the session set and the declared links must agree; generation "
+                "never guesses a neighbour's local address; this is a generation "
+                "defect",
+                "report this with the topology that produced it",
+            )
+        neighbors[peer_ip] = {"asn": asn_text, "local_addr": local[0], "name": peer_name}
+        activate.append(f"neighbor {peer_ip} activate")
+    overlay["DEVICE_METADATA"]["localhost"]["bgp_asn"] = asn_text
+    overlay["BGP_NEIGHBOR"] = neighbors
+    vlan_table: dict[str, dict] = {}
+    tunnel_map: dict[str, dict] = {}
+    for vlan_id, vni in vlan_vnis:
+        vlan_name = f"Vlan{vlan_id}"
+        vlan_table[vlan_name] = {"vlanid": str(vlan_id)}
+        tunnel_map[f"{_CASSIAN_VTEP_NAME}|map_{vni}_{vlan_name}"] = {"vlan": vlan_name, "vni": str(vni)}
+    overlay["VLAN"] = vlan_table
+    overlay["VXLAN_TUNNEL"] = {_CASSIAN_VTEP_NAME: {"src_ip": rid}}
+    overlay["VXLAN_EVPN_NVO"] = {_CASSIAN_EVPN_NVO_NAME: {"source_vtep": _CASSIAN_VTEP_NAME}}
+    overlay["VXLAN_TUNNEL_MAP"] = tunnel_map
+    return [f"router bgp {asn_text}", "address-family l2vpn evpn", *activate, "advertise-all-vni"]
 
 
 def _assert_overlay_platform_clean(overlay: dict, node: str) -> None:
@@ -924,6 +1046,95 @@ def _peers_from_summary(raw: str) -> "dict[str, str]":
     return out
 
 
+def _peer_names_from_summary(raw: str) -> "dict[str, str]":
+    """{peer_ip: peerName} from the same summary read, walked as `_peers_from_summary` walks it.
+
+    Rule B23 (REQ-45E-72) matches the requested peer as FRR's handler does: an entry whose `peerName` equals the
+    peer first, else one whose address is in the request's `peer_ips` (`cassian_nos_frr` L1124-L1126). This reads
+    the first arm's field. The guest's EVPN summary carries no `peerName` (probe record 01 §6.1), so on this image
+    every value is "" and the second arm decides; the arm is kept so that both providers match by one rule.
+    Returns {} for anything unparseable, as `_peers_from_summary` does.
+    """
+    try:
+        data = json.loads((raw or "").strip())
+    except Exception:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    candidates = []
+    if isinstance(data.get("peers"), dict):
+        candidates.append(data["peers"])
+    for value in data.values():
+        if isinstance(value, dict) and isinstance(value.get("peers"), dict):
+            candidates.append(value["peers"])
+    out: "dict[str, str]" = {}
+    for peers in candidates:
+        for peer_ip, meta in peers.items():
+            if isinstance(meta, dict):
+                out.setdefault(str(peer_ip), str(meta.get("peerName") or "").strip())
+    return out
+
+
+# Rule B29 (REQ-45E-87; 45E-S21-R1): the ConfigDB read that tells an EVPN participant. The measured form: on the
+# stock guest it exits 0 and prints nothing (addendum 01 probe record 01 §4, L75, calls [008]-[013]).
+_VXLAN_TUNNEL_ARGV = ("sonic-cfggen", "-d", "--var-json", "VXLAN_TUNNEL")
+
+
+def _evpn_tunnel_participant(rt: "Runtime", lab: str, node: str) -> "tuple[bool | None, str]":
+    """45E-S21-R1, -R2: (participant, reason) from one read of `_VXLAN_TUNNEL_ARGV`.
+
+    Exit 0 with nothing printed is no tunnel table: (False, ""). A JSON object is the table: True when it holds the key
+    `_CASSIAN_VTEP_NAME`, False otherwise -- a tunnel under any other name, such as an operator's own, is not a
+    participant's (S2-11). Anything else is no answer, never "no tunnel": (None, the read's own text, 45E-S21-R4), and
+    the caller polls again. "Nothing printed" is no byte at all, as measured; output that is only white space is
+    output, and it is not a JSON object.
+
+    COVERAGE LIMIT (PBE-P2-8): the stock guest's empty answer is measured; the bytes a present table prints are not
+    (probe record 01 L87 records only that each table read back as loaded). Any JSON object is read as the table;
+    the live proof's P-15 reads the guest's own form.
+    """
+    rc, raw = _sonic_read(rt, lab, node, _VXLAN_TUNNEL_ARGV)
+    if rc != 0:
+        return None, f"`sonic-cfggen` exited {rc} reading the VXLAN tunnel table"
+    if raw == "":
+        return False, ""
+    try:
+        table = json.loads(raw)
+    except Exception:
+        table = None
+    if not isinstance(table, dict):
+        return None, "the VXLAN tunnel table read printed output that is not a JSON object"
+    return _CASSIAN_VTEP_NAME in table, ""
+
+
+def _evpn_convergence_pending(rt: "Runtime", lab: str, node: str,
+                              declared: "tuple[str, ...]") -> "list[str]":
+    """45E-S21-R2 to -R4: what keeps a participant's EVPN leg from being done at this poll; [] when it is done.
+
+    One read of the running configuration first, found as `_evpn_block_found` finds it with no peer required. A read
+    with no answer (45E-S13-R2: a non-zero exit, or nothing but white space) gives 45E-S13-R3's text; an answer
+    without the block gives U8's reason. Only when the block is found, one neighbour read per declared peer (D32),
+    through the single-sourced `_evpn_neighbor_argv`, `_evpn_json_answer` and `_evpn_capability_value`: a peer
+    counts when it reads `advertisedAndReceived`; any other value prints `<ip>:NoNeg` (U17); a read with no answer
+    prints `<ip>:no-answer`. No EVPN summary read is made: the BGP summary already read every peer Established.
+    """
+    rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+    if rc != 0:
+        return [f"`vtysh` exited {rc} reading the running configuration"]
+    if not (running or "").strip():
+        return ["the running configuration read printed nothing"]
+    if not _evpn_block_found(running, ()):
+        return [_EVPN_NOT_IN_RUNNING_CONFIG]
+    pending: "list[str]" = []
+    for ip in declared:
+        nrc, nraw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(ip)))
+        if _evpn_json_answer(nrc, nraw) is None:
+            pending.append(f"{ip}:{_EVPN_NO_ANSWER}")
+        elif _evpn_capability_value(nraw, ip) != _EVPN_NEGOTIATED:
+            pending.append(f"{ip}:NoNeg")
+    return pending
+
+
 def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
                      expected_peers: "tuple[str, ...]") -> None:
     """Bounded wait until every DECLARED peer reads Established.
@@ -950,6 +1161,19 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
     Established. It asserts nothing about the stock peers, which remain in the
     device's own tables; how declared state relates to stock state is routed
     to §4.5-d (BL-P2-4.5c-9).
+
+    THE EVPN LEG (rule B29, REQ-45E-87; 45E-S21-R1 to -R4). At the first poll where every declared peer reads
+    Established, one read of the guest's ConfigDB tunnel table (`_VXLAN_TUNNEL_ARGV`) decides whether this node is an
+    EVPN participant: only a `VXLAN_TUNNEL` entry under `_CASSIAN_VTEP_NAME`, the one constant rule B19 generates
+    with, makes it one. A node that is not one returns at that poll, as at 9663477. For a participant each poll also
+    requires the EVPN block in the running configuration and, for each declared peer, the EVPN family negotiated
+    (`_evpn_convergence_pending`). A read with no answer is "not yet", polled again up to the caller's bound
+    (45E-S21-R2). On the bound, a participant whose declared peers are Established fails with the EVPN leg's own
+    reason and detail (U17; 45E-S21-R4); every other timeout keeps the text below. No argument, restart or node
+    mapping is added: the wait is reached from the precheck and the scenario `wait_for_bgp` step on `type` alone.
+
+    COVERAGE LIMIT (PBE-P2-8): the EVPN leg sees the lines in force and the family negotiated at one poll; a loss
+    after the wait returns is reported by the next EVPN read on this node (U8, U11), not here.
     """
     declared = tuple(str(p).strip() for p in (expected_peers or ()) if str(p).strip())
     if not declared:
@@ -965,6 +1189,8 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
 
     deadline = time.time() + max(int(timeout), 0)
     observed: "dict[str, str]" = {}
+    participant: "bool | None" = None  # unknown until a tunnel read answers (45E-S21-R1)
+    evpn_pending: "list[str]" = []  # what held the EVPN leg at the last poll; empty when the BGP leg held it
     while True:
         # STDOUT ONLY (F-45C-C3-20): the guest's SSH banner lands on stderr and
         # merging it breaks every parse. `check=False` deliberately -- a
@@ -973,11 +1199,34 @@ def convergence_wait(rt: "Runtime", lab: str, node: str, timeout: int,
         cp = rt.exec(lab, node, list(_BGP_SUMMARY_ARGV), check=False,
                      capture_output=True)
         observed = _peers_from_summary(cp.stdout or "")
+        evpn_pending = []
         if all(observed.get(p, "") == "Established" for p in declared):
-            return
+            if participant is None:
+                participant, no_answer = _evpn_tunnel_participant(rt, lab, node)
+                if participant is None:
+                    evpn_pending = [no_answer]
+            if participant is False:
+                return
+            if participant:
+                evpn_pending = _evpn_convergence_pending(rt, lab, node, declared)
+                if not evpn_pending:
+                    return
         if time.time() >= deadline:
             break
         time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+
+    if evpn_pending:
+        # 45E-S21-R4: the declared peers are Established and the EVPN leg is not done. U17's detail: `<ip>:NoNeg`
+        # for a peer not negotiated, U8's reason for an absent block; `<ip>:no-answer`, 45E-S13-R3's texts and the
+        # tunnel read's texts for a read with no answer. U7's remedy. The daemon read below is not made: the BGP
+        # summary answered.
+        _fail(
+            "SONiC BGP did not converge",
+            node,
+            f"declared peers are Established, but EVPN is not ready within {int(timeout)}s",
+            "per-neighbour state at timeout: " + "; ".join(evpn_pending),
+            "check the peer's EVPN configuration for this node, then run cassian up again",
+        )
 
     detail = "; ".join(
         "%s:%s" % (p, observed.get(p) or "not-present")
@@ -1290,6 +1539,343 @@ def _provision_preconfigured(rt: "Runtime", lab: str, node: str,
     return {"config_db.json": declared}
 
 
+# §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; rulings 45E-S11-R1 to -R4). After the routing-daemon wait and,
+# by 45E-S24-R1, a bounded wait for the session peers' neighbours in that same running configuration,
+# `provision` pushes an EVPN participant's FRR fragment (rule B20) through `vtysh`, reads it back once, and waits,
+# bounded, until each session-set peer has negotiated the EVPN family. Single-sourced argv (PBE-P2-6): the proofs
+# import these rather than restating the commands. The forms are the ones probe record 01 measured: the push (§5,
+# call [039]), the `bgpd` running configuration (§7; SA2-O4), the EVPN summary (§6.1) and the neighbour read (§6.3).
+_EVPN_RUNNING_CONFIG_ARGV = ("vtysh", "-c", "show running-config bgpd")
+_EVPN_SUMMARY_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn summary json")
+# The capability values a neighbour read can give (REQ-45E-84): the name of the one key that reads true under
+# `neighborCapabilities.multiprotocolExtensions.l2VpnEvpn`; `absent` when the read shows no EVPN family; and
+# `not-read` when no neighbour read was made (45E-S11-R1).
+_EVPN_CAPABILITY_VALUES = ("advertisedAndReceived", "advertised", "received")
+_EVPN_NEGOTIATED = "advertisedAndReceived"
+# 45E-S11-R4 (row 86, L183; D24, L536): a read that gives no answer is reported as no answer, never as `absent`,
+# `not-present` or "not found". In the session wait it stands as a peer's state (a summary read with no answer) or
+# as its capability value (a neighbour read with no answer).
+_EVPN_NO_ANSWER = "no-answer"
+
+
+def _evpn_json_answer(rc: "Any", raw: str) -> "dict | None":
+    """The JSON object one of B21's JSON reads answered with, or None when it gave no answer (45E-S11-R4; row 86):
+    a non-zero exit, or output not in the reader's format -- nothing printed, output that is not JSON, or JSON that
+    is not an object (rulings note 2 §5). An object is an answer, whatever it lists."""
+    if rc != 0:
+        return None
+    try:
+        doc = json.loads((raw or "").strip())
+    except Exception:
+        return None
+    return doc if isinstance(doc, dict) else None
+
+
+def _evpn_neighbor_argv(peer_ip: str) -> "list[str]":
+    """The neighbour read for one peer (REQ-45E-72): `show bgp neighbors <ip> json`."""
+    return ["vtysh", "-c", f"show bgp neighbors {peer_ip} json"]
+
+
+def _evpn_capability_value(raw: str, peer_ip: str) -> str:
+    """The EVPN capability value of one neighbour read (REQ-45E-84; 45E-S11-R1).
+
+    SHAPE, measured on the guest (probe record 01 §6.3, batch C call [028]; the probe's own reader, batch C
+    L62-L69): the read is an object keyed by the peer's address; under
+    `neighborCapabilities.multiprotocolExtensions` each address family is an object whose one key reads true --
+    `{"advertisedAndReceived": true}` for a negotiated family, `{"advertised": true}` when only this node sends it.
+    Read at that path only: the same read carries a second `l2VpnEvpn` object under another capability (batch C
+    L568), which is not the signal.
+
+    Returns that key's name, or `absent` when the read answered and shows no EVPN family at that path. Output that
+    is not a JSON object is no answer and returns `no-answer`, never `absent` (45E-S11-R4; row 86); a non-zero
+    exit is told apart by the caller, which reads the return code (`_evpn_session_reads`).
+
+    COVERAGE LIMIT (PBE-P2-8): the shape is FRR 8.5.4's on sonic-vm:202405 (D26). Another FRR may print another
+    shape; it would read `absent`, and the wait would fail loudly with U7 rather than pass.
+    """
+    doc = _evpn_json_answer(0, raw)
+    if doc is None:
+        return _EVPN_NO_ANSWER
+    entry = doc.get(peer_ip)
+    caps = entry.get("neighborCapabilities") if isinstance(entry, dict) else None
+    fams = caps.get("multiprotocolExtensions") if isinstance(caps, dict) else None
+    fam = fams.get("l2VpnEvpn") if isinstance(fams, dict) else None
+    if isinstance(fam, dict):
+        for value in _EVPN_CAPABILITY_VALUES:
+            if fam.get(value) is True:
+                return value
+    return "absent"
+
+
+def _evpn_session_reads(rt: "Runtime", lab: str, node: str,
+                        peer_ips: "list[str] | tuple[str, ...]", peer_name: str = "",
+                        detail: bool = False) -> "tuple":
+    """REQ-45E-72's signal for each of `peer_ips` (45E-S11-R1): ({peer: FSM state}, {peer: capability value}).
+
+    One read of the EVPN summary first; then the neighbour read only for a peer that reads `Established`. A peer
+    with no neighbour read carries `not-read`. A peer the summary does not list has no entry in the first
+    mapping. This is the reader rule B23's session check reads the same signal with. STDOUT only (F-45C-C3-20).
+
+    NO ANSWER (45E-S11-R4; row 86; D24). Each read's return code is read, never discarded. A summary read with no
+    answer (`_evpn_json_answer`) gives every one of `peer_ips` the state `no-answer`, and no neighbour read is made;
+    a summary that answered and does not list a peer leaves it out, as before (`not-present` in U7). A neighbour
+    read with no answer gives the capability value `no-answer`. `_peers_from_summary`, which `convergence_wait`
+    shares, is not changed: the distinction is made here, before it is called.
+
+    DETAIL (rule B23; rider rev 15 §4, a Chat-3-tier choice under 45E-S11-R1 and 45E-S14-R1). With `detail`, a third
+    item hands back what B23's handler needs from the same reads, so that a session check makes one summary read:
+    the summary read's return code, whether it answered and whether it printed anything; each listed peer's
+    `peerName`; and, for each neighbour read with no answer, its return code and whether it printed anything.
+    `peer_name` adds FRR's first match arm to the neighbour reads: a listed peer whose `peerName` equals it is read
+    as a peer of `peer_ips` is. The session wait passes neither, so its reads and its two items are as before.
+    """
+    rc, raw = _sonic_read(rt, lab, node, _EVPN_SUMMARY_ARGV)
+    info = {"rc": rc, "answered": False, "printed": bool((raw or "").strip()), "names": {}, "no_answer": {}}
+    if _evpn_json_answer(rc, raw) is None:
+        out = ({str(ip): _EVPN_NO_ANSWER for ip in peer_ips}, {str(ip): "not-read" for ip in peer_ips})
+        return out + (info,) if detail else out
+    states = _peers_from_summary(raw)
+    info["answered"] = True
+    info["names"] = _peer_names_from_summary(raw)
+    want = list(peer_ips)
+    if peer_name:
+        want += [ip for ip in sorted(info["names"]) if info["names"][ip] == peer_name and ip not in want]
+    caps: "dict[str, str]" = {}
+    for ip in want:
+        if states.get(ip) == "Established":
+            nrc, nraw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(ip)))
+            if _evpn_json_answer(nrc, nraw) is None:
+                caps[ip] = _EVPN_NO_ANSWER
+                info["no_answer"][ip] = {"rc": nrc, "printed": bool((nraw or "").strip())}
+            else:
+                caps[ip] = _evpn_capability_value(nraw, ip)
+        else:
+            caps[ip] = "not-read"
+    return (states, caps, info) if detail else (states, caps)
+
+
+def _peers_without_neighbor(running: str, head: str, peer_ips: "list[str]") -> "list[str]":
+    """The session-set peers, in the order given, for which a `show running-config bgpd` read carries no
+    `neighbor <ip> remote-as` line inside the top-level `router bgp <asn>` block (45E-S24-R1). `head` is the
+    fragment's first line, `router bgp <asn>`; the block is delimited as `_absent_fragment_lines` delimits it (a
+    line without an indent starts or ends a block), and each of its indented lines is matched by whole words:
+    `neighbor`, the peer's address, `remote-as`. A line in another block (another `router bgp`, a VRF's) does not
+    count, nor does a `neighbor <ip>` line of another kind.
+    """
+    in_router = False
+    seen: "set[str]" = set()
+    for text in (running or "").splitlines():
+        if not text.startswith(" "):
+            in_router = text.strip() == head
+            continue
+        if in_router:
+            words = text.split()
+            if len(words) >= 3 and words[0] == "neighbor" and words[2] == "remote-as":
+                seen.add(words[1])
+    return [ip for ip in peer_ips if ip not in seen]
+
+
+def _await_session_peer_neighbors(rt: "Runtime", lab: str, node: str, head: str, peer_ips: "list[str]",
+                                  timeout: int = _ROUTING_DAEMON_WAIT_S) -> None:
+    """45E-S24-R1 to -R4: before the push, a bounded wait until the guest's `show running-config bgpd` -- the
+    read-backs' own read, `_EVPN_RUNNING_CONFIG_ARGV` -- carries, inside the `router bgp <asn>` block, a
+    `neighbor <ip> remote-as` line for each session-set peer the engine handed this node (`_peers_without_neighbor`).
+    Called for an EVPN participant only: a node with no fragment issues no added read (REQ-45E-64). No start of
+    `bgp` is added (REQ-45E-70); the push, its argv and its at-once failure are unchanged (REQ-45E-65, -66).
+
+    WHY THIS EXISTS. The fragment's `neighbor <ip> activate` needs the neighbour to exist in bgpd, and bgpd takes it
+    when bgpcfgd renders ConfigDB's BGP_NEIGHBOR after the reconcile restart -- which `_await_routing_daemon` does
+    not see (its coverage limit 1). Measured 2026-12-02 on ai-netsim at cassian-gate@511d379 (session-24 rulings
+    notes 1 to 3): four of seven `up`s of an LD-1 lab stopped at U5. At the stops read, the block held
+    `router bgp <asn>` and no `neighbor` line; the push re-issued at once printed `% Specify remote-as or peer-group
+    commands first`; re-issued about 10 s later it exited 0, and 15 s later the block held
+    ` neighbor <ip> remote-as <asn>`.
+
+    NO ANSWER (45E-S24-R1, -R4; row 86; 45E-S11-R4). A read that exits non-zero, or prints nothing (empty, or white
+    space only), is "not yet" and is polled again like any other.
+
+    BOUND: `timeout` seconds (`_ROUTING_DAEMON_WAIT_S`, 30 s), polled every `_CONVERGENCE_POLL_INTERVAL_S` (1 s); at
+    least one read is always issued. On the bound `up` fails, exit 2 (45E-S24-R2), reporting the wait's last read
+    (45E-S24-R4): a read that answered names each peer without a neighbour, in the order handed (R2's reason, R3's
+    detail); a read with no answer gives its own reason and detail, never "no neighbor" -- never a hang, never
+    silence (Doctrine 1.11).
+
+    COVERAGE LIMITS (PBE-P2-8): the wait sees each peer's neighbour line in bgpd's running configuration once; it
+    does not see a session, which the session wait after the push sees (REQ-45E-68). The 30 s bound is the
+    routing-daemon wait's, not a measured distribution: at the three stops read, the neighbour was taken within
+    10 to 15 s.
+    """
+    want = [str(p) for p in peer_ips]
+    bound = max(int(timeout), 0)
+    start = time.time()
+    deadline = start + bound
+    while True:
+        rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+        answered = rc == 0 and bool((running or "").strip())
+        missing = _peers_without_neighbor(running, head, want) if answered else list(want)
+        if answered and not missing:
+            return
+        if time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    elapsed = int(time.time() - start)
+    if answered:
+        reason = (f"{len(missing)} of {len(want)} session peers have no neighbor in the running configuration "
+                  f"after {elapsed}s (bound {bound}s): " + ", ".join(missing))
+        detail = ("the EVPN lines activate these peers and were not pushed, so this node takes no part in the EVPN "
+                  "control plane")
+    else:
+        reason = (f"the running configuration read gave no answer after {elapsed}s (bound {bound}s): "
+                  + (f"`vtysh` exited {rc}" if rc != 0 else "it printed nothing"))
+        detail = ("nothing was read, so whether BGP holds the session peers is not known; the EVPN lines were not "
+                  "pushed, so this node takes no part in the EVPN control plane")
+    _fail(
+        "SONiC BGP did not take the session peers before the EVPN push",
+        node,
+        reason,
+        detail,
+        "report this with the guest's running configuration, then run cassian up again",
+    )
+
+
+def _push_evpn_fragment(rt: "Runtime", lab: str, node: str, lines: "list[str]") -> None:
+    """REQ-45E-65, -66: one `rt.exec` whose argv is `vtysh`, `-c`, `configure terminal`, then `-c` and one fragment
+    line for each line in order (probe record 01 §5, call [039]). Nothing is written to the guest's filesystem.
+    The push is the provider's own call: the operator's `exec` rule (`_sonic_exec_command_rule`) is unchanged and
+    does not admit it. A non-zero return code fails at once with U5.
+    """
+    argv = ["vtysh", "-c", "configure terminal"]
+    for line in lines:
+        argv += ["-c", line]
+    cp = rt.exec(lab, node, argv, check=False, capture_output=True)
+    rc = getattr(cp, "returncode", 1)
+    if rc != 0:
+        _fail(
+            "SONiC EVPN configuration push failed",
+            node,
+            f"`vtysh` exited {rc} while applying the EVPN lines",
+            "the EVPN lines were not applied, so this node takes no part in the EVPN control plane",
+            "report this with the guest's running configuration, then run cassian up again",
+        )
+
+
+def _absent_fragment_lines(running: str, lines: "list[str]") -> "list[str]":
+    """The fragment lines a `show running-config bgpd` read does not carry where they belong (REQ-45E-67; D23).
+
+    `lines` is the fragment REQ-45E-62 fixes: `router bgp <asn>`, `address-family l2vpn evpn`, then the lines
+    inside that block. Each is matched as a whole line, stripped of its indentation, inside its block -- never as
+    bytes or a position in the file. The block is the `address-family l2vpn evpn` lines of the top-level
+    `router bgp <asn>` block, as the guest prints them (probe record 01 §7: one space before `address-family`, two
+    before each line inside it, then ` exit-address-family`). A line elsewhere in the file does not count.
+
+    COVERAGE LIMIT (PBE-P2-8): this sees that a line is in the running configuration, not that FRR acted on it;
+    the session wait that follows is what sees the family negotiate.
+    """
+    head = lines[0] if len(lines) > 0 else None
+    family = lines[1] if len(lines) > 1 else None
+    in_router = in_family = found_head = found_family = False
+    block: "set[str]" = set()
+    for text in (running or "").splitlines():
+        stripped = text.strip()
+        if not text.startswith(" "):
+            in_router = stripped == head
+            found_head = found_head or in_router
+            in_family = False
+            continue
+        if not in_router:
+            continue
+        if not text.startswith("  "):
+            in_family = stripped == family
+            found_family = found_family or in_family
+            continue
+        if in_family:
+            block.add(stripped)
+    absent = []
+    for i, line in enumerate(lines):
+        if i == 0:
+            present = found_head
+        elif i == 1:
+            present = found_family
+        else:
+            present = found_family and line.strip() in block
+        if not present:
+            absent.append(line)
+    return absent
+
+
+def _read_back_evpn_fragment(rt: "Runtime", lab: str, node: str, lines: "list[str]") -> None:
+    """REQ-45E-67: the first read-back, straight after a push that returned 0. One read of
+    `_EVPN_RUNNING_CONFIG_ARGV`; every fragment line must be in its block (`_absent_fragment_lines`). Presence is
+    immediate, so nothing is polled (D24). If a line is absent, U6 names each absent line.
+
+    NO ANSWER (45E-S11-R4; row 86; D24). A read that exits non-zero, or prints nothing (empty, or white space only),
+    is not read as a configuration without the lines: it fails at once with its own text, whatever it printed.
+    """
+    rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+    if rc != 0 or not (running or "").strip():
+        _fail(
+            "SONiC EVPN configuration could not be read back",
+            node,
+            (f"`vtysh` exited {rc} reading the running configuration after the push" if rc != 0
+             else "the running configuration read after the push printed nothing"),
+            "nothing was read, so whether the EVPN lines are in force is not known",
+            "report this with the guest's running configuration, then run cassian up again",
+        )
+    absent = _absent_fragment_lines(running, lines)
+    if absent:
+        _fail(
+            "SONiC EVPN configuration is not in force",
+            node,
+            f"{len(absent)} of {len(lines)} EVPN lines are absent from the running configuration after the push",
+            "absent: " + "; ".join(absent),
+            "report this with the guest's running configuration, then run cassian up again",
+        )
+
+
+def _await_evpn_sessions(rt: "Runtime", lab: str, node: str, peer_ips: "list[str]",
+                         timeout: int = _ROUTING_DAEMON_WAIT_S) -> None:
+    """REQ-45E-68, -69: bounded wait, after the first read-back, until each session-set peer reads `Established`
+    in the EVPN summary and its neighbour read shows the EVPN family negotiated -- REQ-45E-72's signal, read as
+    `_evpn_session_reads` reads it (45E-S11-R1).
+
+    WHY THIS EXISTS. The push resets the BGP session to the activated peer: `Idle`, then `Established` about 3 s
+    later (probe record 01 §5; D30). A guest whose session never negotiates the family would otherwise leave
+    `up` clean while every EVPN read on it finds nothing.
+
+    BOUND: `timeout` seconds (`_ROUTING_DAEMON_WAIT_S`, 30 s), polled every `_CONVERGENCE_POLL_INTERVAL_S` (1 s);
+    at least one read is always issued. Nothing new is recorded at `up` (R.2 ruling 2). On the bound, U7 names
+    each peer not negotiated with its state (`not-present` when a summary that answered does not list it,
+    `no-answer` when the summary read gave no answer), its capability value (`no-answer` when the neighbour read
+    gave none), and the whole elapsed seconds (45E-S11-R2 to -R4) -- never a hang, never silence (Doctrine 1.11).
+    A read with no answer is polled again like any other, up to the bound (45E-S11-R4).
+
+    COVERAGE LIMIT (PBE-P2-8): the wait sees each peer negotiate once. A loss after `up` returns is reported by the
+    next EVPN read on this node (U8, U11), not here.
+    """
+    want = [str(p) for p in peer_ips]
+    start = time.time()
+    deadline = start + max(int(timeout), 0)
+    while True:
+        states, caps = _evpn_session_reads(rt, lab, node, want)
+        pending = [ip for ip in want
+                   if not (states.get(ip) == "Established" and caps.get(ip) == _EVPN_NEGOTIATED)]
+        if not pending:
+            return
+        if time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    elapsed = int(time.time() - start)
+    _fail(
+        "SONiC EVPN session did not negotiate after the push",
+        node,
+        "; ".join(f"{ip}: {states.get(ip) or 'not-present'}, EVPN family {caps.get(ip, 'not-read')}"
+                  for ip in pending) + f"; after {elapsed}s (bound {max(int(timeout), 0)}s)",
+        "the EVPN lines are in force, but the EVPN family did not negotiate with these peers, so EVPN checks on "
+        "this node would read no routes from them",
+        "check the peer's EVPN configuration for this node, then run cassian up again",
+    )
+
+
 def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
               topo: dict) -> "dict[str, Any] | None":
     """Probe, generate, supply, and return what was applied (R-C3-12/-14).
@@ -1393,6 +1979,21 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     _await_routing_daemon(rt, lab, node,
                           expected=_declared_connected_prefixes(overlay))
 
+    # §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; 45E-S11-R1 to -R3): an EVPN participant's mapping holds the
+    # fragment's entry (rule B20). Wait until bgpd holds a neighbour for each of the node's session-set peers, which
+    # the engine handed it (rule B18; 45E-S24-R1 to -R4), push the fragment, read it back once, and wait for those
+    # peers' sessions. Every call does this, a second `provision` of a live guest included (REQ-45E-71). No start of
+    # `bgp` is added (REQ-45E-70): the push resets the session, it does not restart the unit. A mapping without the
+    # entry returns here as before, with no added read (REQ-45E-64).
+    fragment = out.get(_FRR_EVPN_FRAGMENT_FILE)
+    if fragment is not None:
+        lines = [str(line) for line in (fragment.get("lines") or [])]
+        peer_ips = [str(ip) for _peer, ip in (node_d.get(_EVPN_SESSION_PEERS_KEY) or [])]
+        _await_session_peer_neighbors(rt, lab, node, lines[0] if lines else "", peer_ips)
+        _push_evpn_fragment(rt, lab, node, lines)
+        _read_back_evpn_fragment(rt, lab, node, lines)
+        _await_evpn_sessions(rt, lab, node, peer_ips)
+
     return out
 
 
@@ -1401,10 +2002,12 @@ def _sonic_exec_command_rule(argv: "list[str]") -> "tuple[bool, str]":
 
     Two accepted forms, default-deny otherwise:
 
-    * ``show \u2026`` -- ``argv[0] == "show"``, excluding ``show techsupport``
-      (founder ruling D4, 2026-09-24), which interrupts the device and writes a
-      dump. ``show auto-techsupport`` is a different subcommand and stays
-      accepted. D4 narrows this form only.
+    * ``show \u2026`` -- ``argv[0] == "show"``, excluding ``show`` followed by
+      any leading part of ``techsupport``, from ``t`` to ``techsupport``, in
+      any letter case (founder ruling D4, 2026-09-24; every leading part by
+      BL-P2-4.5c-239, REQ-45E-1). ``show techsupport`` interrupts the device and
+      writes a dump. ``show auto-techsupport`` is a different subcommand, not a
+      leading part, and stays accepted. D4 narrows this form only.
     * ``vtysh -c "show \u2026"`` -- EXACTLY three arguments (founder ruling D2,
       2026-09-24). The guest's ``/usr/bin/vtysh`` is a wrapper that passes every
       argument to FRR's vtysh, which honours repeated ``-c`` and ``-b`` / ``-f``
@@ -1422,7 +2025,10 @@ def _sonic_exec_command_rule(argv: "list[str]") -> "tuple[bool, str]":
         "'show \u2026' or 'vtysh -c \"show \u2026\"'"
     )
     if argv[0] == "show":
-        if len(argv) > 1 and argv[1] == "techsupport":
+        # BL-P2-4.5c-239 (REQ-45E-1, rule B01): refuse ``show`` followed by any
+        # non-empty leading part of ``techsupport``, in any letter case. Decided
+        # from argv alone -- no help text is read and no guest is called.
+        if len(argv) > 1 and argv[1] != "" and "techsupport".startswith(argv[1].lower()):
             return (False, _reason)
         return (True, "")
     if argv[0] != "vtysh" or len(argv) != 3 or argv[1] != "-c":
@@ -1939,6 +2545,285 @@ def _sonic_collect_route_prefix(rt, lab, node, req: "ObservationRequest") -> "Ob
     )
 
 
+# §4.5-e addendum 01, rule B23 (REQ-45E-72, -84; §2 rows 72, 84 and 86; rulings 45E-S11-R1, 45E-S12-R2, 45E-S13-R1,
+# 45E-S14-R1 to -R3). Wired below with no capability token in its own packet (45E-S13-R1); rule B26 declares it, in one
+# commit with rule B22's read-back, which `collect` runs before this handler.
+_EVPN_SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
+
+
+def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B23: `evpn_bgp_session_up` on a SONiC vantage, read as FRR's handler reads it, plus the negotiated family.
+
+    One EVPN summary read, through the reader the session wait shares (`_evpn_session_reads`, 45E-S11-R1): one entry
+    per listed peer with FRR's keys (`neighbor`, `peerName`, `state`, `node`) and `l2VpnEvpn`. The requested peer is
+    matched as FRR's handler matches it (`cassian_nos_frr` L1124-L1126): an entry whose `peerName` equals `peer`, else
+    one whose `neighbor` is in `peer_ips`. For a matched entry whose `state` is `Established` the reader makes the
+    neighbour read for the address the summary keys it by; `present` is true only when that read's `l2VpnEvpn` is
+    `advertisedAndReceived` (row 72). Every other entry carries `not-read` (row 84). An entry's `state` is the
+    summary's FSM state, unchanged. `failedPeers`, `pfxRcd`, `addressFamilyInfo` and the text summary are never read
+    as the signal (SA2-6.2). The keys and value types of `data` and `evidence` are FRR's handler's (row 77).
+
+    NO ANSWER. The summary read follows FRR's handling of the same read (45E-S14-R1): a non-zero exit is carried in
+    `evidence.rc`; output that is empty or not a JSON object gives `parse_error` with no entries; either way the
+    engine's misuse checks, unedited, end the run at exit 2. A neighbour read with no answer (row 86) is a collection
+    failure (45E-S14-R2): `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the
+    entry's `l2VpnEvpn` `no-answer` (45E-S14-R3), and a reason that names the read and the peer.
+
+    COVERAGE LIMIT (PBE-P2-8): the shapes are FRR 8.5.4's on sonic-vm:202405 (D26; probe record 01 §6.1, §6.3; the
+    session-15 capture record §3). A read that exits 0 printing nothing is not told apart from one that printed only
+    white space. A summary read that exits non-zero gives no entries, whatever it printed. STDOUT only (F-45C-C3-20).
+    """
+    peer = str(req.params.get("peer") or "").strip()
+    peer_ips = sorted({str(ip).strip() for ip in (req.params.get("peer_ips") or []) if str(ip).strip()})
+    states, caps, info = _evpn_session_reads(rt, lab, node, peer_ips, peer_name=peer, detail=True)
+    rc = info["rc"]
+    entries: list = []
+    present = False
+    parse_error = ""
+    if not info["answered"]:
+        if rc == 0:
+            parse_error = ("the EVPN summary read printed output that is not a JSON object" if info["printed"]
+                           else "the EVPN summary read printed nothing")
+    else:
+        names = info["names"]
+        for nbr in states:
+            matched = (bool(peer) and names.get(nbr, "") == peer) or nbr in peer_ips
+            entries.append({
+                "neighbor": nbr,
+                "peerName": names.get(nbr, ""),
+                "state": states[nbr],
+                "node": node,
+                "l2VpnEvpn": caps.get(nbr, "not-read") if matched else "not-read",
+            })
+            if matched and states[nbr] == "Established" and caps.get(nbr) == _EVPN_NEGOTIATED:
+                present = True
+        entries.sort(key=lambda e: (e["neighbor"], e["peerName"], e["state"], e["node"]))
+        for nbr in sorted(info["no_answer"]):
+            failed = info["no_answer"][nbr]
+            if failed["rc"] != 0:
+                parse_error = f"`vtysh` exited {failed['rc']} reading the EVPN neighbour {nbr}"
+            elif not failed["printed"]:
+                parse_error = f"the EVPN neighbour read for {nbr} printed nothing"
+            else:
+                parse_error = f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+            present = False
+            break
+    probe_ok = bool(info["answered"]) and not info["no_answer"]
+    return Observation(
+        kind=req.kind,
+        data={"peer": peer, "present": present, "neighbors": entries},
+        evidence=dict({"cmd": _EVPN_SUMMARY_CMD, "rc": rc, "parse_error": parse_error, "neighbors": entries},
+                      probe_ok=probe_ok),
+    )
+
+
+# §4.5-e addendum 01, rule B24 (REQ-45E-73 to -75, -77; §2 rows 73 to 75 and 77; ruling 45E-S13-R1). Wired below with
+# no capability token in its own packet (45E-S13-R1); rule B26 declares the three kinds, in one commit with rule B22's
+# read-back, which `collect` runs before this handler.
+_EVPN_ROUTE_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route json")
+_EVPN_ROUTE_CMD = "vtysh -c 'show bgp l2vpn evpn route json'"
+_EVPN_MAC_ROUTE_KINDS = ("evpn_mac_route_present", "evpn_mac_route_absent")
+_RE_EVPN_ROUTE_TYPE_DIGITS = re.compile(r"[0-9]+")
+
+
+def _evpn_route_type_int(value):
+    """The canonical `route_type` of an EVPN route entry, as FRR's provider gives it (rule B07 of the base,
+    REQ-45E-21): an int is used as is; a string of ASCII digits is converted with int(); any other value stays as
+    received."""
+    if isinstance(value, str) and _RE_EVPN_ROUTE_TYPE_DIGITS.fullmatch(value):
+        return int(value)
+    return value
+
+
+def _sonic_collect_evpn_routes(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B24: `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent` on a SONiC vantage.
+
+    One read of `show bgp l2vpn evpn route json` on the guest (rows 73 to 75), parsed as FRR's handler parses the same
+    read (`cassian_nos_frr._collect_evpn_routes`), with FRR's keys and value types (row 77): `data` is `mac`, `vni_i`,
+    `present` and `evidence_entries`, each entry `mac`, `vni`, `route_type` (an int, rule B07 of the base) and
+    `node`; `evidence` is `cmd`, `rc`, `parse_error` and `probe_ok`.
+
+    SHAPE, measured on the guest (probe record 01 §6.1 to §6.3): the read is one object per route distinguisher, plus
+    `numPrefix` and `numPaths`; an RD object holds `rd` and one object per prefix, whose `paths` is a list of lists
+    of paths. A path carries `mac` and `routeType` (an int) and no `vni`, so the VNI is the RD's route target
+    (`RT:<asn>:<vni>`), taken as FRR's handler takes it. The guest leaves out FRR 10.7.1's per-RD and per-prefix
+    counters; nothing here reads them.
+
+    MATCH, as FRR's: `evpn_vni_route_present` is present when an entry carries the requested VNI; the two MAC kinds
+    when an entry carries the requested MAC and VNI with route type 2. Entries are deduplicated by (mac, vni,
+    route_type, node) in the order read, and the MAC kinds keep only entries that carry a MAC.
+
+    NO ANSWER. "A read with no answer follows FRR's handling of the same read" (rule B24): the return code is carried
+    in `evidence.rc`; `probe_ok` is false for a non-zero exit, or for output that is not JSON, empty output included
+    (`_output_is_not_json`); output that does not parse gives the parser's own message as `parse_error`, and JSON
+    that is not an object gives `unexpected_evpn_json_shape`. The engine decides from there, as it does for FRR.
+
+    It asserts nothing about forwarding and takes no value from an FRR peer's output (rule B24). It reads no
+    validity: `evpn_mac_route_valid` has no handler here and stays undeclared on SONiC (rule B25).
+
+    COVERAGE LIMIT (PBE-P2-8): the shape is FRR 8.5.4's on sonic-vm:202405 (D26). The VNI is the first route target
+    an RD object carries, as in FRR's handler: an RD whose routes carried route targets for two VNIs would give every
+    entry under it the first. STDOUT only (F-45C-C3-20).
+    """
+    mac = str(req.params.get("mac") or "").strip().lower()
+    vni_i = req.params.get("vni_i")
+    rc, out = _sonic_read(rt, lab, node, _EVPN_ROUTE_ARGV)
+    probe_ok = (rc in (0, None))
+    raw = str(out or "").strip()
+    evidence_entries: list = []
+    present = False
+    parse_error = ""
+
+    def _append_entry(mac_val, vni_val, state_val):
+        nonlocal present
+        rec = {
+            "mac": str(mac_val or "").strip().lower(),
+            "vni": vni_val,
+            "route_type": state_val,
+            "node": node,
+        }
+        if req.kind in _EVPN_MAC_ROUTE_KINDS and not rec["mac"]:
+            return
+        evidence_entries.append(rec)
+        if req.kind == "evpn_vni_route_present":
+            if rec["vni"] == vni_i:
+                present = True
+        elif rec["mac"] == mac and rec["vni"] == vni_i:
+            if state_val is None or str(state_val).lower() in ("2", "2-evpn", "macip", "type2"):
+                present = True
+
+    try:
+        doc = json.loads(raw) if raw else {}
+        seen = set()
+        if not isinstance(doc, dict):
+            raise ValueError("unexpected_evpn_json_shape")
+        for rd_key, rd_val in doc.items():
+            if rd_key in ("numPrefix", "numPaths") or not isinstance(rd_val, dict):
+                continue
+            vni_ctx = None
+            m_rt = re.search(r"RT:\d+:(\d+)", json.dumps(rd_val), flags=re.IGNORECASE)
+            if m_rt:
+                try:
+                    vni_ctx = int(m_rt.group(1))
+                except Exception:
+                    vni_ctx = None
+            for prefix_key, prefix_val in rd_val.items():
+                if prefix_key == "rd" or not isinstance(prefix_val, dict):
+                    continue
+                for path_group in list(prefix_val.get("paths") or []):
+                    if not isinstance(path_group, list):
+                        continue
+                    for entry in path_group:
+                        if not isinstance(entry, dict):
+                            continue
+                        mac_val = None
+                        for key in ("mac", "macAddr", "macaddr"):
+                            val = entry.get(key)
+                            if isinstance(val, str) and val.strip():
+                                mac_val = val.strip().lower()
+                                break
+                        vni_val = None
+                        val = entry.get("vni")
+                        if val is not None and str(val).strip() != "":
+                            try:
+                                vni_val = int(val)
+                            except Exception:
+                                vni_val = None
+                        if vni_val is None:
+                            vni_val = vni_ctx
+                        state_val = entry.get("routeType")
+                        if state_val is None:
+                            state_val = entry.get("type")
+                        if isinstance(state_val, str):
+                            state_val = state_val.strip()
+                        state_val = _evpn_route_type_int(state_val)
+                        if req.kind == "evpn_vni_route_present" and vni_val is None:
+                            continue
+                        if req.kind in _EVPN_MAC_ROUTE_KINDS and not mac_val:
+                            continue
+                        sig = (mac_val, vni_val, state_val, node)
+                        if sig in seen:
+                            continue
+                        seen.add(sig)
+                        _append_entry(mac_val, vni_val, state_val)
+    except Exception as e:
+        parse_error = str(e)
+
+    if _output_is_not_json(out):
+        probe_ok = False
+    return Observation(
+        kind=req.kind,
+        data={"mac": mac, "vni_i": vni_i, "present": present, "evidence_entries": evidence_entries},
+        evidence=dict({"cmd": _EVPN_ROUTE_CMD, "rc": rc, "parse_error": parse_error}, probe_ok=probe_ok),
+    )
+
+
+# §4.5-e addendum 01, rule B25 (REQ-45E-78; §2 row 78; rulings 45E-S13-R1, 45E-S19-R1). Wired below with no capability
+# token in its own packet (45E-S13-R1); rule B26 declares `evpn_mac_route_text`, in one commit with rule B22's
+# read-back, which `collect` runs before this handler.
+_EVPN_ROUTE_TEXT_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn route")
+_EVPN_ROUTE_TEXT_CMD = "vtysh -c 'show bgp l2vpn evpn route'"
+_EVPN_ROUTE_TEXT_EXCERPT_CHARS = 2000
+# The guest's route line (probe record 01 §6.1 to §6.3): the status column, then the prefix, with no space after an
+# internal route's status (` *>i[2]:...`; a local route's column ends in a space, ` *> [2]:...`) and no ` RD <rd>`
+# suffix. A type-2 MAC prefix is `[2]:[0]:[48]:[<mac>]`, with or without an IP suffix (`:[32]:[<ip>]`).
+_RE_SONIC_EVPN_MAC_ROUTE_LINE = re.compile(
+    r"^[ \t*>=sdhirSR]*\[2\]:\[0\]:\[48\]:\[([0-9a-f:]{17})\]", re.IGNORECASE
+)
+
+
+def _sonic_collect_evpn_routes_text(rt, lab, node, req: "ObservationRequest") -> "Observation":
+    """Rule B25: the supplementary text leg, `evpn_mac_route_text`, on a SONiC vantage (REQ-45E-78; row 78).
+
+    The engine issues it only when the JSON leg found no matching route (`cassian_engine.py`, the
+    `kind="evpn_mac_route_text"` request). One read of `show bgp l2vpn evpn route` on the guest, parsed in the guest's
+    own form (probe record 01 §6.1 to §6.3): a route line is the status column, then the prefix, with no space after an
+    internal route's status (` *>i[2]:...`) and no ` RD <rd>` suffix; the lines under it (the next hop, the
+    communities) carry no prefix. Each type-2 MAC prefix, `[2]:[0]:[48]:[<mac>]` with or without an IP suffix, is one
+    record with FRR's keys (row 77): `mac` (lower case), `vni` (the test's, as FRR's text leg gives it), `route_type`
+    2 (an int, rule B07 of the base) and `node`. `data` is `records` and `parse_error`; `evidence` is `cmd`, `excerpt`
+    and `returncode`, as FRR's text handler gives them (`cassian_nos_frr._collect_evpn_routes_text`). It decides
+    nothing: the composition, the parse_error merge and the return-code misuse exit stay core.
+
+    NO ANSWER (45E-S19-R1): the read follows FRR's handling of the same read. The return code travels in
+    `evidence.returncode`, so a non-zero exit ends the run through the engine's unedited misuse check (exit 2); output
+    with no route line gives no records and no `parse_error`, so the JSON leg's answer stands; a parse exception gives
+    `parse_error` `text_parse=<e>`. With the handler's token removed the engine's misuse exit applies, as for any
+    provider without it (rule B25); that leg lands with rule B26, which declares the token (45E-S19-R2).
+
+    It reads no validity: no `valid_macs` key, whatever the request asks, and `evpn_mac_route_valid` stays undeclared
+    on SONiC (rule B25).
+
+    COVERAGE LIMIT (PBE-P2-8): the form is FRR 8.5.4's on sonic-vm:202405 (D26). Route type 2 only, as FRR's text leg:
+    type-3 and type-5 lines give no record. A line on which the prefix does not follow the status column is not
+    read. STDOUT only (F-45C-C3-20).
+    """
+    vni_i = req.params.get("vni_i")
+    rc, out = _sonic_read(rt, lab, node, _EVPN_ROUTE_TEXT_ARGV)
+    records: list = []
+    parse_error = ""
+    try:
+        for line in str(out or "").splitlines():
+            m = _RE_SONIC_EVPN_MAC_ROUTE_LINE.match(line)
+            if not m:
+                continue
+            mac_val = str(m.group(1) or "").strip().lower()
+            if not mac_val:
+                continue
+            records.append({"mac": mac_val, "vni": vni_i, "route_type": 2, "node": node})
+    except Exception as e:
+        parse_error = f"text_parse={e}"
+    return Observation(
+        kind=req.kind,
+        data={"records": records, "parse_error": parse_error},
+        evidence={
+            "cmd": _EVPN_ROUTE_TEXT_CMD,
+            "excerpt": str(out or "")[:_EVPN_ROUTE_TEXT_EXCERPT_CHARS],
+            "returncode": rc,
+        },
+    )
+
+
 _SONIC_COLLECT_HANDLERS = {
     "bgp_neighbor": _sonic_collect_bgp_neighbor,
     "bgp_session_up": _sonic_collect_bgp_session_up,
@@ -1953,14 +2838,158 @@ _SONIC_COLLECT_HANDLERS = {
     "route_absent": _sonic_collect_route_table,
     # H1-b3 script 1b: wired with no capability token (D-4; Q13 (a)).
     "route_prefix": _sonic_collect_route_prefix,
+    # §4.5-e addendum 01, rule B23 (packet 5); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
+    "evpn_bgp_session_up": _sonic_collect_evpn_bgp_session_up,
+    # §4.5-e addendum 01, rule B24 (packet 6); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
+    "evpn_vni_route_present": _sonic_collect_evpn_routes,
+    "evpn_mac_route_present": _sonic_collect_evpn_routes,
+    "evpn_mac_route_absent": _sonic_collect_evpn_routes,
+    # §4.5-e addendum 01, rule B25 (packet 7); declared by rule B26 (packet 8). `collect` reads back first (rule B22).
+    "evpn_mac_route_text": _sonic_collect_evpn_routes_text,
 }
 
 
+# §4.5-e addendum 01, rule B22 (REQ-45E-79 to -81, -86, -104; §2 rows 79 to 81, 86 and 104; §6.6 row U8; LD-5 as
+# narrowed by D-5; rulings 45E-S13-R1 to -R3). The second read-back: before each of the four EVPN kinds and the text
+# leg, `collect` reads the guest's `bgpd` running configuration and passes the request to its handler only when the
+# EVPN block is there. A restart of `bgp` removes the lines the push applied (U11), and the EVPN reads would then
+# answer from a guest that takes no part in the EVPN control plane.
+_EVPN_READ_BACK_KINDS = (
+    "evpn_bgp_session_up", "evpn_vni_route_present", "evpn_mac_route_present", "evpn_mac_route_absent",
+    "evpn_mac_route_text",
+)
+_EVPN_RUNNING_CONFIG_CMD = "vtysh -c 'show running-config bgpd'"
+# U8 (§6.6, row U8; REQ-45E-80): the reason a not-found read-back gives, word for word.
+_EVPN_NOT_IN_RUNNING_CONFIG = (
+    "the EVPN lines are not in the guest's running configuration (a restart of bgp removes them); run cassian up again"
+)
+# REQ-45E-104: the value of the marker's `read_back_marker` key. It names the marker as one; nothing reads the value.
+_EVPN_READ_BACK_MARKER = "the EVPN block is not in the guest's running configuration"
+_RE_EVPN_ROUTER_BGP = re.compile(r"router bgp [0-9]+")
+_RE_EVPN_ACTIVATE = re.compile(r"neighbor (\S+) activate")
+
+
+def _evpn_block_lines(running: str) -> "set[str] | None":
+    """The lines, stripped of their indentation, inside the `address-family l2vpn evpn` block of a top-level
+    `router bgp <asn>` block (no `vrf`), or None when there is no such block.
+
+    Parsed as `_absent_fragment_lines` parses the guest's form (probe record 01 §7: one space before
+    `address-family`, two before each line inside it, then ` exit-address-family`): lines inside the block, never
+    whole-file bytes or positions (D23). The request carries no ASN, so any top-level `router bgp <asn>` line opens
+    the block it is looked for in.
+    """
+    in_router = in_family = found = False
+    block: "set[str]" = set()
+    for text in (running or "").splitlines():
+        stripped = text.strip()
+        if not text.startswith(" "):
+            in_router = bool(_RE_EVPN_ROUTER_BGP.fullmatch(stripped))
+            in_family = False
+            continue
+        if not in_router:
+            continue
+        if not text.startswith("  "):
+            in_family = stripped == "address-family l2vpn evpn"
+            found = found or in_family
+            continue
+        if in_family:
+            block.add(stripped)
+    return block if found else None
+
+
+def _evpn_block_found(running: str, peer_ips: "list[str] | tuple[str, ...]") -> bool:
+    """REQ-45E-79's "found": the `address-family l2vpn evpn` line, `advertise-all-vni` and at least one
+    `neighbor <ip> activate` in the block, and, where the request carries a peer address, that peer's line: a
+    `neighbor <ip> activate` for an address of `peer_ips`, the addresses the session check matches its peer by
+    (rule B23; `cassian_nos_frr` L1124-L1126). The neighbour is taken as the guest prints it and compared as text:
+    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7)."""
+    block = _evpn_block_lines(running)
+    if block is None or "advertise-all-vni" not in block:
+        return False
+    activated = {m.group(1) for m in (_RE_EVPN_ACTIVATE.fullmatch(line) for line in block) if m}
+    if not activated:
+        return False
+    wanted = {str(ip).strip() for ip in (peer_ips or []) if str(ip).strip()}
+    return not wanted or bool(wanted & activated)
+
+
+def _evpn_read_back_marker() -> dict:
+    """REQ-45E-104: named as a marker (`read_back_marker`), no route and no session; `mac` and `vni` are None, so it
+    matches no MAC, no VNI and no peer. It lives in memory only: the engine's collection-failure record does not
+    carry it, and it is written to no artifact."""
+    return {"read_back_marker": _EVPN_READ_BACK_MARKER, "mac": None, "vni": None}
+
+
+def _evpn_read_back_failed(req: "ObservationRequest", rc: "Any", reason: str) -> "Observation":
+    """The observation a read-back that did not find the block, or got no answer, gives in place of the handler's
+    (rule B22; LD-5 as narrowed by D-5): `probe_ok` False; `reason` as `parse_error`, where the engine reads it --
+    `evidence` for the session kind and the three JSON route kinds, `data` for the text leg (S2-9); a return code of
+    0 or none; the read-back's command as `cmd`; and, for the session kind and the three JSON route kinds only, one
+    read-back marker in the list the engine reads for that kind (`evidence.neighbors`, `data.evidence_entries`), so
+    that the engine reaches its collection-failure record (`<kind> collection failed on '<node>': <reason>`) and the
+    run continues. The text leg carries no marker (D-5): its `records` stay empty. Each keeps its handler's keys."""
+    if req.kind == "evpn_mac_route_text":
+        return Observation(
+            kind=req.kind,
+            data={"records": [], "parse_error": reason},
+            evidence={"cmd": _EVPN_RUNNING_CONFIG_CMD, "excerpt": "", "returncode": rc},
+        )
+    if req.kind == "evpn_bgp_session_up":
+        return Observation(
+            kind=req.kind,
+            data={"peer": str(req.params.get("peer") or "").strip(), "present": False, "neighbors": []},
+            evidence=dict({"cmd": _EVPN_RUNNING_CONFIG_CMD, "rc": rc, "parse_error": reason,
+                           "neighbors": [_evpn_read_back_marker()]}, probe_ok=False),
+        )
+    return Observation(
+        kind=req.kind,
+        data={"mac": str(req.params.get("mac") or "").strip().lower(), "vni_i": req.params.get("vni_i"),
+              "present": False, "evidence_entries": [_evpn_read_back_marker()]},
+        evidence=dict({"cmd": _EVPN_RUNNING_CONFIG_CMD, "rc": rc, "parse_error": reason}, probe_ok=False),
+    )
+
+
+def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest") -> "Observation | None":
+    """Rule B22: one read of `show running-config bgpd` before the request's handler. None when the block is found;
+    otherwise the observation `_evpn_read_back_failed` gives.
+
+    NO ANSWER (row 86; 45E-S13-R2, -R3). A non-zero exit, or output that is empty or only white space, is no answer:
+    a collection failure with this read's own reason, `` `vtysh` exited <rc> reading the running configuration `` or
+    `the running configuration read printed nothing`, in the not-found observation's shape. A non-zero exit's code
+    travels in the reason; `rc` is None, so the engine's return-code misuse check is not what reports it. An answer
+    without the block gives the not-found observation with U8 as its reason (REQ-45E-79, -80).
+
+    It never pushes, restarts or waits (REQ-45E-81): a read-back that does not find the lines never re-applies them.
+
+    COVERAGE LIMITS (PBE-P2-8). It sees that the lines are in the running configuration, not that FRR acted on them.
+    It does not see a change that removes one peer's line and leaves the block, except the requested peer's line of
+    a session check. It does not see a loss between this read and the read it guards, within one test: with an empty
+    JSON list the run then ends in the engine's misuse exit (exit 2, attributed to normalisation), and otherwise the
+    test reads the JSON answer (S2-4); the next EVPN read reports the loss (U11). The engine never reads the text
+    leg's own usability flag, so the text leg's read-back cannot fail a record by itself: for the MAC kinds the
+    record comes from the JSON leg's read-back, which runs first in the same test. STDOUT only (F-45C-C3-20).
+    """
+    rc, running = _sonic_read(rt, lab, node, _EVPN_RUNNING_CONFIG_ARGV)
+    if rc != 0:
+        return _evpn_read_back_failed(req, None, f"`vtysh` exited {rc} reading the running configuration")
+    if not (running or "").strip():
+        return _evpn_read_back_failed(req, 0, "the running configuration read printed nothing")
+    peer_ips = req.params.get("peer_ips") if req.kind == "evpn_bgp_session_up" else ()
+    if _evpn_block_found(running, peer_ips or ()):
+        return None
+    return _evpn_read_back_failed(req, 0, _EVPN_NOT_IN_RUNNING_CONFIG)
+
+
 def collect(rt, lab, node, req: "ObservationRequest") -> "Observation":
-    """The single SONiC collection entry. A kind with no handler is refused."""
+    """The single SONiC collection entry. A kind with no handler is refused. Before the four EVPN kinds and the text
+    leg, rule B22's read-back runs first (`_evpn_read_back`)."""
     handler = _SONIC_COLLECT_HANDLERS.get(req.kind)
     if handler is None:
         return deferred_leg(f"collect:{req.kind}", "§4.5-d/-e")()
+    if req.kind in _EVPN_READ_BACK_KINDS:
+        failed = _evpn_read_back(rt, lab, node, req)
+        if failed is not None:
+            return failed
     return handler(rt, lab, node, req)
 
 
@@ -2084,8 +3113,9 @@ def _sonic_normalize_bgp_summary(text: str) -> str:
 
     We intentionally discard volatile counters/timers and keep only:
     - neighbor address
-    - ASN (best-effort parse)
-    - state (Established vs Idle/Active/etc.)
+    - ASN (the column the header line names `AS`)
+    - state (the column the header line names `State/PfxRcd`; a numeric
+      value means Established, otherwise Idle/Active/etc.)
 
     Output format (one per neighbor):
       <NEIGHBOR> AS=<ASN or ?> STATE=<STATE>
@@ -2093,11 +3123,19 @@ def _sonic_normalize_bgp_summary(text: str) -> str:
     lines = (text or "").splitlines()
     out: list[str] = []
     in_table = False
+    # BL-P2-4.5c-234 (REQ-45E-3, rule B02): AS and STATE are read from the columns
+    # the header line names, located by the header's own tokens. None when the
+    # header carries no such token.
+    as_col: int | None = None
+    state_col: int | None = None
 
     for line in lines:
         # Detect the table header
         if ("Neighbor" in line) and ("Up/Down" in line):
             in_table = True
+            header = line.split()
+            as_col = next((i for i, tok in enumerate(header) if tok == "AS"), None)
+            state_col = next((i for i, tok in enumerate(header) if tok == "State/PfxRcd"), None)
             out.append(line.rstrip())
             continue
 
@@ -2121,16 +3159,18 @@ def _sonic_normalize_bgp_summary(text: str) -> str:
             out.append(line.rstrip())
             continue
 
-        # Heuristic: AS is the first integer token shortly after the neighbor/V columns
+        # AS: the row's token in the header's AS column, when it is all digits.
         asn: str | None = None
-        for tok in parts[1:6]:
-            if tok.isdigit():
-                asn = tok
-                break
+        if as_col is not None and as_col < len(parts) and parts[as_col].isdigit():
+            asn = parts[as_col]
 
-        # Last token often is State/PfxRcd. If it's numeric => Established.
-        last = parts[-1]
-        state = "Established" if last.isdigit() else last
+        # STATE: the row's token in the header's State/PfxRcd column; numeric =>
+        # Established. Without that column, the last token, as before.
+        if state_col is not None and state_col < len(parts):
+            st = parts[state_col]
+        else:
+            st = parts[-1]
+        state = "Established" if st.isdigit() else st
 
         out.append(f"{nbr} AS={asn or '?'} STATE={state}")
 
@@ -2272,7 +3312,8 @@ SONIC_PROVIDER = NosProvider(
     # -- legs the ratified design does NOT assign to SONiC (NG-9) --
     doctor_checks=deferred_leg("doctor_checks", "unassigned"),
     exec_command_rule=_sonic_exec_command_rule,
-    exec_allowed_forms="show \u2026 or vtysh -c \"show \u2026\" (not show techsupport)",
+    exec_allowed_forms=("show \u2026 or vtysh -c \"show \u2026\" (refused: show followed by any "
+                        "leading part of \"techsupport\", from \"t\" to \"techsupport\", in any letter case)"),
     state_profiles={},
     state_argv_allow=deferred_leg("state_argv_allow", "§4.5-f"),
 )
