@@ -1179,6 +1179,33 @@ jobs:
           python tests/sonic_two_run_live_proof.py "$RUN1" "$BUNDLE"
           python tests/sonic_candidate_apply_live_proof.py --vm-record labs/clab-sonic-change-live-change --mode generated --candidate "$C/sonic/s1.json"
 
+      # §4.5-f WI-5, C4 (handover §14.1 S7, §18 C-6; REQ-45F-43; scope 9.1; F-LD-9 (a)): a gate replay of C2's
+      # baseline with --verify-results, in a step of its own after C2's trap has brought its labs down, so two
+      # SONiC guests are never up together; one boot, no apply. The baseline is copied aside first. The replay
+      # deploys its own lab, named by the engine `<name>-replay-<sha8 of topology.resolved.yaml>`, and the trap
+      # downs it by that name on every exit. A passing comparison prints nothing of its own, so P-6 (in P-5's
+      # script) reads the replay's output and exit code: exit 0, the artifacts line the replay prints only after
+      # the comparison, no verification error, and the replay's verdict core equal to the source's. Its limits:
+      # no candidate is re-applied (the baseline applied none) and no preconfigured node is replayed.
+      - name: SONiC gate replay of the two-run baseline (VM) — cassian replay --gate --verify-results (§4.5-f WI-5, REQ-45F-43)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          SRC=labs/_c4_replay_src
+          LOG=labs/_c4_replay.log
+          rm -rf "$SRC"
+          cp -r labs/clab-sonic-change-live/two_run/baseline "$SRC"
+          test -f "$SRC/results.json"
+          test -f "$SRC/topology.resolved.yaml"
+          RL="sonic-change-live-baseline-replay-$(sha256sum "$SRC/topology.resolved.yaml" | cut -c1-8)"
+          trap './src/cassian.py down "$RL" || true' EXIT
+          rc=0; ./src/cassian.py replay "$SRC" --gate --verify-results 2>&1 | tee "$LOG" || rc=$?
+          python tests/sonic_two_run_live_proof.py --replay "$SRC" "$LOG" "$rc"
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:

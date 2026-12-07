@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""tests/sonic_two_run_live_proof.py -- §4.5-f P-5: C2, a SONiC two-run with a candidate.
+"""tests/sonic_two_run_live_proof.py -- §4.5-f P-5: C2, a SONiC two-run with a candidate; P-6: C4.
 
 Req-IDs (handover §15.2 rows 32, 41, 42 and 44): REQ-45F-41 (the fixture's shape);
 REQ-45F-42 (in the change run the candidate apply is enabled and passed, the scenario's
@@ -7,14 +7,20 @@ session check goes from pass to fail, comparability is ok, and change/results.js
 baseline_diff is byte-identical across two two-runs); REQ-45F-32 (one apply per boot);
 REQ-45F-44 (no phrase of the kind the handover bars, in the files of §14.1 and §14.2).
 WI-4; founder ruling 45F-S2-R1 places C2's CI step (S6) in WI-4.
+P-6 (handover §14.2: "P-5, and P-6's check that the comparison ran"; §15.2 row 43): REQ-45F-43,
+C4: `cassian replay <C2's baseline> --gate --verify-results` reaches the comparison and passes.
+WI-5; its CI step is S7.
 
 Usage:
   python tests/sonic_two_run_live_proof.py --lab-free
   python tests/sonic_two_run_live_proof.py <bundle 1> <bundle 2>
+  python tests/sonic_two_run_live_proof.py --replay <source> <replay log> <replay exit code>
 A bundle is a two-run bundle root (labs/clab-sonic-change-live/two_run); CI step S6 copies
-the first aside, because the second two-run rewrites it. Given two bundles, the lab-free
-legs run as well. Exit 0 when every leg passes, 1 on any failure, 2 on a usage error:
-without arguments nothing is judged and nothing passes.
+the first aside, because the second two-run rewrites it. For --replay, <source> is the copy
+of C2's baseline that CI step S7 replayed (labs/_c4_replay_src), <replay log> the replay's
+output and <replay exit code> its exit code. In every form the lab-free legs run as well.
+Exit 0 when every leg passes, 1 on any failure, 2 on a usage error: without arguments
+nothing is judged and nothing passes.
 
 What it reads. Lab-free: the fixture, the candidate and the files of handover §14.1 and
 §14.2. Bundles: each run's results.json, the change run's apply records
@@ -54,12 +60,34 @@ Legs:
                       their full text. Forced reading of row 44, recorded in the Chat 3
                       rider: none of those lines presents C2, and rewriting them would break
                       REQ-45F-47's additions-only rule and the CLI help pin.
+  43  step            (P-6) CI step S7 follows C2's step and precedes the teardown sweep; it
+                      carries the if-key, copies C2's baseline aside, replays the copy with
+                      --gate --verify-results, downs the replay lab in its trap, and hands this
+                      script the replay's log and exit code.
+  43  limits          (P-6, --replay) C4's limits: the source is a passing run that applied no
+                      candidate and holds no preconfigured node, so no candidate is re-applied
+                      and no preconfigured node is replayed; its topology is the one S7's trap
+                      names.
+  43  verify-results  (P-6, --replay) the replay exited 0 and was a gate replay; its output
+                      carries the artifacts line for its own lab, which the replay prints only
+                      after the --verify-results comparison, and no verification error; its
+                      results.json is its own run's, and its verdict core equals the source's,
+                      by an independent copy of the fields the engine compares. Forced reading
+                      of row 43, recorded in the Chat 3 rider: a passing comparison prints
+                      nothing of its own, so the "verify-results line" is that artifacts line,
+                      with this leg's own line.
   NV                  each leg fails on an in-memory counter-example built from its own
                       property: a test that expects failure, a step without its bound (the
                       product's validator refuses it too), a candidate that keeps r1's key
                       (no effect), a failed apply, a second apply record, a change run whose
                       session check passes, a comparability error, a perturbed baseline_diff,
-                      an added line carrying a barred phrase.
+                      an added line carrying a barred phrase; for P-6, a replay that ended
+                      before the comparison (no artifacts line), with exit 1 or exit 0, a
+                      non-zero exit, a verification error, a differing step verdict, another
+                      run's results.json, an artifacts line for another lab, a source that
+                      failed, applied a candidate, holds a preconfigured node or is of another
+                      topology, a replay that was not a gate replay, and a gate whose S7 lacks
+                      --verify-results, is absent or runs after the teardown sweep.
 
 Coverage limits (PBE-P2-8):
   - The bundle legs judge recorded evidence and re-run no lab. The apply's own read-back is
@@ -70,6 +98,12 @@ Coverage limits (PBE-P2-8):
     spellings; a paraphrase without them is not caught.
   - The lab-free candidate leg assumes the Force10-S6000 port order; the bundle form checks
     the recorded overlays and assumes nothing.
+  - P-6 judges the replay's recorded output and artifacts and re-runs nothing. That the
+    artifacts line follows the comparison is a reading of the shipped code path
+    (cassian_engine.py L1808-L1893 at fc326ad: a passing comparison prints nothing of its own,
+    and the footer after it is the replay's only call of it; cassian_cli.py L417 prints the
+    footer for `test` alone). The step leg reads S7's text; it does not prove the runner
+    reaches the step.
 """
 import collections
 import contextlib
@@ -120,12 +154,17 @@ def check(label, ok, detail=""):
 
 
 ARGS = sys.argv[1:]
+REPLAY = None
 if ARGS == ["--lab-free"]:
     BUNDLES = None
 elif len(ARGS) == 2 and not any(a.startswith("-") for a in ARGS):
     BUNDLES = [Path(a) for a in ARGS]
+elif len(ARGS) == 4 and ARGS[0] == "--replay" and re.fullmatch(r"-?[0-9]+", ARGS[3]):
+    BUNDLES = None
+    REPLAY = (Path(ARGS[1]), Path(ARGS[2]), int(ARGS[3]))
 else:
-    print("usage: sonic_two_run_live_proof.py --lab-free | <bundle 1> <bundle 2>")
+    print("usage: sonic_two_run_live_proof.py --lab-free | <bundle 1> <bundle 2>"
+          " | --replay <source> <replay log> <replay exit code>")
     sys.exit(2)
 
 
@@ -489,6 +528,176 @@ if BUNDLES is not None:
               identity_ok(LOADED[0], LOADED[1]))
 
 
+# ======================================================================== 43: P-6, C4 (WI-5)
+S6_NAME = "SONiC two-run with a candidate (VM)"
+S7_NAME = "SONiC gate replay of the two-run baseline (VM)"
+SWEEP_NAME = "SONiC (VM) teardown sweep"
+GATE_MODE = "Mode: replay (authoritative gate context)"
+REPLAY_ERROR = "ERROR: Replay determinism verification"
+SRC_LAB = BASE_LAB + "-baseline"
+S7_NEEDS = (
+    "if: success() || failure()",
+    "SRC=labs/_c4_replay_src",
+    'cp -r labs/clab-sonic-change-live/two_run/baseline "$SRC"',
+    'RL="' + SRC_LAB + '-replay-$(sha256sum "$SRC/topology.resolved.yaml" | cut -c1-8)"',
+    "trap './src/cassian.py down \"$RL\" || true' EXIT",
+    'rc=0; ./src/cassian.py replay "$SRC" --gate --verify-results 2>&1 | tee "$LOG" || rc=$?',
+    'python tests/sonic_two_run_live_proof.py --replay "$SRC" "$LOG" "$rc"',
+)
+
+
+def gate_steps(text):
+    """The workflow's steps in order: (name, the stripped lines after its name line, up to the next step's)."""
+    out = []
+    for line in text.split("\n"):
+        m = re.match(r"^      - name: (.*)$", line)
+        if m:
+            out.append((m.group(1), []))
+        elif out:
+            out[-1][1].append(line.strip())
+    return out
+
+
+def step_problems(text):
+    steps = gate_steps(text)
+
+    def at(prefix):
+        return [i for i, (n, _) in enumerate(steps) if n.startswith(prefix)]
+
+    s6, s7, sweep = at(S6_NAME), at(S7_NAME), at(SWEEP_NAME)
+    if len(s7) != 1:
+        return ["%d steps named %r" % (len(s7), S7_NAME)]
+    p = []
+    if not (len(s6) == 1 and len(sweep) == 1 and s6[0] < s7[0] < sweep[0]):
+        p.append("S7 is not after C2's step and before the teardown sweep")
+    p += ["S7 lacks the line %r" % need for need in S7_NEEDS if need not in steps[s7[0]][1]]
+    return p
+
+
+def replay_lab(src):
+    """cmd_replay's lab name for a source (cassian_engine.py L1762-L1768 at fc326ad): the topology's name, at
+    most 40 characters, "-replay-", and the first 8 hex of the sha256 of topology.resolved.yaml's bytes."""
+    data = (Path(src) / "topology.resolved.yaml").read_bytes()
+    doc = yaml.safe_load(data) or {}
+    base = str(doc.get("name") or "").strip() or "replay"
+    return "%s-replay-%s" % (base[:40], hashlib.sha256(data).hexdigest()[:8]), doc
+
+
+def _first(d, *keys, default=None):
+    for k in keys:
+        if k in d:
+            return d[k]
+    return default
+
+
+def verdict_core(obj):
+    """The fields --verify-results compares (cassian_engine.py L1815-L1880 at fc326ad), copied independently:
+    result, exit and the counts; per test its name, kind, expected, observed and verdict; per scenario its id
+    and verdict, and per step its id, type, expected, observed and verdict."""
+    def test(t):
+        return {"name": _first(t, "name", default=""), "kind": _first(t, "kind", "type", default=""),
+                "expected": _first(t, "expected", "expect"), "observed": _first(t, "observed"),
+                "verdict": _first(t, "verdict", default="")}
+
+    def step(st):
+        return {"id": _first(st, "id", default=""), "type": _first(st, "type", default=""),
+                "expected": _first(st, "expected"), "observed": _first(st, "observed"),
+                "verdict": _first(st, "verdict", default="")}
+
+    def scen(s):
+        return {"id": _first(s, "id", default=""), "verdict": _first(s, "verdict", default=""),
+                "steps": [step(st) for st in (_first(s, "steps", default=[]) or []) if isinstance(st, dict)]}
+
+    return json.dumps({
+        "result": _first(obj, "result", "RESULT", default=""),
+        "exit": _first(obj, "exit_code", "exit", "EXIT"),
+        "counts": {k: _first(obj, k) for k in ("tests_total", "tests_pass", "tests_fail", "tests_skip",
+                                               "scenarios_total")},
+        "tests": [test(t) for t in (_first(obj, "tests", default=[]) or []) if isinstance(t, dict)],
+        "scenarios": [scen(s) for s in (_first(obj, "scenarios", default=[]) or []) if isinstance(s, dict)],
+    }, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+
+
+def source_problems(src_results, src_topo):
+    """C4's limits, and the passing source a gate replay needs to reach the comparison (lab record N2)."""
+    p = []
+    if (src_results or {}).get("result") != "pass":
+        p.append("the source run's result is %r: a failing gate replay exits before the comparison"
+                 % (src_results or {}).get("result"))
+    if ((src_results or {}).get("candidate_apply") or {}).get("enabled"):
+        p.append("the source applied a candidate, which a replay does not re-apply")
+    pre = [n.get("name") for n in ((src_topo or {}).get("nodes") or [])
+           if isinstance(n, dict) and n.get("sonic_mode") == "preconfigured"]
+    if pre:
+        p.append("the source holds preconfigured node(s) %s, which C4 does not replay" % pre)
+    if (src_topo or {}).get("name") != SRC_LAB:
+        p.append("the source topology is %r, not %s, whose replay lab S7's trap downs"
+                 % ((src_topo or {}).get("name"), SRC_LAB))
+    return p
+
+
+def replay_problems(src_results, log_text, rc, lab, rep_results):
+    lines = [line.rstrip("\r") for line in str(log_text).split("\n")]
+    p = []
+    if rc != 0:
+        p.append("the replay exited %d" % rc)
+    if GATE_MODE not in lines:
+        p.append("the output is not a gate replay's (no %r line)" % GATE_MODE)
+    if ("Artifacts: labs/clab-%s/" % lab) not in lines:
+        p.append("no artifacts line for labs/clab-%s/: the replay ended without reaching the comparison" % lab)
+    err = [line for line in lines if REPLAY_ERROR in line]
+    if err:
+        p.append("verification error: %s" % err[0][:160])
+    if not isinstance(rep_results, dict):
+        p.append("no results.json in labs/clab-%s" % lab)
+    else:
+        if rep_results.get("lab") != lab:
+            p.append("labs/clab-%s/results.json is lab %r's" % (lab, rep_results.get("lab")))
+        if verdict_core(rep_results) != verdict_core(src_results or {}):
+            p.append("the replay's verdict core differs from the source's")
+    return p
+
+
+_NV_LAB = SRC_LAB + "-replay-0a1b2c3d"
+_NV_SRC = {"lab": SRC_LAB, "result": "pass", "candidate_apply": {"enabled": False}, "tests": [],
+           "scenarios": [{"id": SCENARIO, "verdict": "pass", "duration_ms": 5300,
+                          "steps": [{"type": "wait_for", "expected": "pass", "observed": "pass", "verdict": "pass",
+                                     "duration_ms": 5300, "meta": {"attempts": 5}}]}]}
+_NV_REP = copy.deepcopy(_NV_SRC)
+_NV_REP["lab"] = _NV_LAB
+_NV_REP["scenarios"][0]["duration_ms"] = 5400
+_NV_REP["scenarios"][0]["steps"][0].update({"duration_ms": 5400, "meta": {"attempts": 6}})
+_NV_TOPO = {"name": SRC_LAB, "nodes": [{"name": NODE, "type": "sonic-vm", "sonic_mode": "generated"},
+                                       {"name": PEER, "type": "frr"}]}
+_NV_LOG = "\n".join(("Cassian Gate Replay Run", "", "Run Source: labs/_c4_replay_src", GATE_MODE,
+                     "Authority: GATE (authoritative)", "RESULT: PASS", "EXIT: 0",
+                     "Artifacts: labs/clab-%s/" % _NV_LAB, ""))
+_ok = replay_problems(_NV_SRC, _NV_LOG, 0, _NV_LAB, _NV_REP) + source_problems(_NV_SRC, _NV_TOPO)
+check("43 the judgement accepts a replay that reached the comparison, whose timings differ and verdict core does not",
+      not _ok, _ok)
+_GATE_TEXT = TEXTS.get(".github/workflows/cassian.yml", "")
+_sp7 = step_problems(_GATE_TEXT)
+check("43 step: CI step S7 follows C2's step, precedes the teardown sweep, carries the if-key, replays a copy of "
+      "C2's baseline with --gate --verify-results, downs the replay lab in its trap and hands this script the "
+      "log and exit code", not _sp7, _sp7)
+
+if REPLAY is not None:
+    _src, _log, _rc = REPLAY
+    _present = (_src / "results.json").is_file() and (_src / "topology.resolved.yaml").is_file() and _log.is_file()
+    check("43 replay inputs present: %s (results.json, topology.resolved.yaml) and the log %s" % (_src, _log), _present)
+    if _present:
+        RLAB, _src_topo = replay_lab(_src)
+        _src_res = json.loads((_src / "results.json").read_text(encoding="utf-8"))
+        _rep_path = ROOT / "labs" / ("clab-" + RLAB) / "results.json"
+        _rep_res = json.loads(_rep_path.read_text(encoding="utf-8")) if _rep_path.is_file() else None
+        _sp = source_problems(_src_res, _src_topo)
+        check("43 limits: the source is a passing run of %s that applied no candidate and holds no preconfigured node"
+              % SRC_LAB, not _sp, _sp)
+        _rp = replay_problems(_src_res, _log.read_text(encoding="utf-8", errors="replace"), _rc, RLAB, _rep_res)
+        check("43 verify-results: the gate replay of %s exited 0 and reached the comparison (the artifacts line for "
+              "%s, no verification error), and its verdict core equals the source's" % (_src, RLAB), not _rp, _rp)
+
+
 # ======================================================================== NV
 print("== non-vacuity")
 _t = copy.deepcopy(TOPO)
@@ -547,8 +756,49 @@ if BUNDLES is not None and LOADED:
     m = copy.deepcopy(b)
     m["change"]["baseline_diff"]["two_run"]["base_lab"] = "nv"
     check("NV 42e a perturbed baseline_diff turns baseline-diff-identical red", not identity_ok(b, m))
+_m_log = "\n".join(line for line in _NV_LOG.split("\n") if not line.startswith("Artifacts:"))
+_m_log = _m_log.replace("RESULT: PASS", "RESULT: FAIL (validation)").replace("EXIT: 0", "EXIT: 1")
+check("NV 43 a replay that ended before the comparison (the lab record's N2: RESULT: FAIL, EXIT: 1, no artifacts "
+      "line) turns verify-results red", bool(replay_problems(_NV_SRC, _m_log, 1, _NV_LAB, _NV_REP)))
+check("NV 43 the same output with exit 0 (a replay that left before the comparison and exited 0) turns it red",
+      bool(replay_problems(_NV_SRC, _m_log, 0, _NV_LAB, _NV_REP)))
+check("NV 43 a non-zero exit alone turns it red", bool(replay_problems(_NV_SRC, _NV_LOG, 1, _NV_LAB, _NV_REP)))
+check("NV 43 a replay that was not a gate replay turns it red",
+      bool(replay_problems(_NV_SRC, _NV_LOG.replace(GATE_MODE, "Mode: replay (exploration artifacts)"), 0, _NV_LAB,
+                           _NV_REP)))
+check("NV 43 a verification error line turns it red",
+      bool(replay_problems(_NV_SRC, _NV_LOG + REPLAY_ERROR + " failed (verdict core differs)\n", 0, _NV_LAB, _NV_REP)))
+_m = copy.deepcopy(_NV_REP)
+_m["scenarios"][0]["steps"][0]["verdict"] = "fail"
+check("NV 43 a replay whose step verdict differs turns it red", bool(replay_problems(_NV_SRC, _NV_LOG, 0, _NV_LAB, _m)))
+check("NV 43 the source's own results.json in place of the replay's (another lab) turns it red",
+      bool(replay_problems(_NV_SRC, _NV_LOG, 0, _NV_LAB, _NV_SRC)))
+check("NV 43 an artifacts line for another lab turns it red",
+      bool(replay_problems(_NV_SRC, _NV_LOG.replace(_NV_LAB + "/", _NV_LAB + "x/"), 0, _NV_LAB, _NV_REP)))
+_m = copy.deepcopy(_NV_SRC)
+_m["result"] = "fail"
+check("NV 43 a source run that failed turns the limits red", bool(source_problems(_m, _NV_TOPO)))
+_m = copy.deepcopy(_NV_SRC)
+_m["candidate_apply"] = {"enabled": True}
+check("NV 43 a source that applied a candidate turns the limits red", bool(source_problems(_m, _NV_TOPO)))
+_t = copy.deepcopy(_NV_TOPO)
+_t["nodes"][0]["sonic_mode"] = "preconfigured"
+check("NV 43 a source holding a preconfigured node turns the limits red", bool(source_problems(_NV_SRC, _t)))
+_t = copy.deepcopy(_NV_TOPO)
+_t["name"] = "nv"
+check("NV 43 a source of another topology (not the one S7's trap downs) turns the limits red",
+      bool(source_problems(_NV_SRC, _t)))
+check("NV 43 a gate whose S7 replays without --verify-results turns the step leg red",
+      bool(step_problems(_GATE_TEXT.replace('replay "$SRC" --gate --verify-results', 'replay "$SRC" --gate'))))
+check("NV 43 a gate without S7 turns the step leg red",
+      bool(step_problems(_GATE_TEXT.replace("      - name: " + S7_NAME, "      - name: nv"))))
+_i, _j = _GATE_TEXT.find("      - name: " + S7_NAME), _GATE_TEXT.find("      - name: " + SWEEP_NAME)
+_moved = (_GATE_TEXT[:_i] + _GATE_TEXT[_j:] + "\n" + _GATE_TEXT[_i:_j]) if 0 <= _i < _j else ""
+check("NV 43 a gate whose S7 runs after the teardown sweep (every line kept) turns the step leg red",
+      bool(_moved) and bool(step_problems(_moved)))
 
 print("=" * 60)
-print("P-5 (%s): %d passed, %d failed" % ("lab-free" if BUNDLES is None else "bundles", PASSES, len(FAILS)))
+print("P-5 and P-6 (%s): %d passed, %d failed" % ("replay" if REPLAY is not None else
+                                               ("lab-free" if BUNDLES is None else "bundles"), PASSES, len(FAILS)))
 print("RESULT:", "PASS" if not FAILS else "FAIL")
 sys.exit(0 if not FAILS else 1)
