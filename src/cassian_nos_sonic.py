@@ -51,6 +51,7 @@ from cassian_nos_types import (
     NosProvider,
     Observation,
     ObservationRequest,
+    StateProfile,
     StatusObservation,
     deferred_leg,
     impl,
@@ -3828,6 +3829,62 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
     return done(None)
 
 
+# -------------------------
+# State capture (§4.5-f WI-3): three profiles and their argv rule
+# -------------------------
+# REQ-45F-35: the three profiles, with exactly these commands (lab probe record
+# 01 §9). Every routing and BGP command carries timers or stock-peer state, so
+# a capture is supporting evidence only and is never compared across runs
+# (REQ-45F-38; handover D08).
+SONIC_STATE_PROFILES: "dict[str, StateProfile]" = {
+    "sonic-routing-basic": StateProfile(
+        name="sonic-routing-basic",
+        node_types=(SONIC_NODE_TYPE,),
+        commands=(
+            ("vtysh", "-c", "show ip route json"),
+            ("vtysh", "-c", "show ipv6 route json"),
+        ),
+    ),
+    "sonic-bgp-basic": StateProfile(
+        name="sonic-bgp-basic",
+        node_types=(SONIC_NODE_TYPE,),
+        commands=(
+            ("vtysh", "-c", "show bgp summary json"),
+            ("vtysh", "-c", "show bgp ipv4 unicast json"),
+        ),
+    ),
+    "sonic-interfaces-basic": StateProfile(
+        name="sonic-interfaces-basic",
+        node_types=(SONIC_NODE_TYPE,),
+        commands=(
+            ("show", "interfaces", "status"),
+            ("show", "ip", "interfaces"),
+        ),
+    ),
+}
+
+# REQ-45F-37: the rule admits exactly the six argv forms above and refuses every
+# other (B13), in the form of FRR's refusals: the rule, then the profile and the
+# node, then the refused argv. The rule names the six forms it admits.
+_SONIC_STATE_ARGV_FORMS: "tuple[tuple[str, ...], ...]" = tuple(
+    argv for _profile in SONIC_STATE_PROFILES.values() for argv in _profile.commands)
+_SONIC_STATE_ARGV_RULE = (
+    "SONiC commands must be one of the six commands of the SONiC profiles ("
+    + "; ".join(shlex.join(argv) for argv in _SONIC_STATE_ARGV_FORMS) + ")")
+
+
+def _sonic_state_argv_allow(profile: str, node: str, argv: "list[str]") -> "tuple[bool, str]":
+    """SONiC state-capture argv rule (REQ-45F-37).
+
+    Returns the complete operator-facing refusal, which the single decision
+    site in `cassian_state` renders byte for byte (`die(why, code=2)`); the
+    global deny-token floor stays at that site.
+    """
+    if tuple(argv) in _SONIC_STATE_ARGV_FORMS:
+        return (True, "")
+    return (False, f"state-capture: {_SONIC_STATE_ARGV_RULE} (profile '{profile}' node '{node}'): {argv!r}")
+
+
 SONIC_PROVIDER = NosProvider(
     node_type=SONIC_NODE_TYPE,
     default_image=SONIC_DEFAULT_IMAGE,
@@ -3863,6 +3920,7 @@ SONIC_PROVIDER = NosProvider(
     exec_command_rule=_sonic_exec_command_rule,
     exec_allowed_forms=("show \u2026 or vtysh -c \"show \u2026\" (refused: show followed by any "
                         "leading part of \"techsupport\", from \"t\" to \"techsupport\", in any letter case)"),
-    state_profiles={},
-    state_argv_allow=deferred_leg("state_argv_allow", "§4.5-f"),
+    # -- state capture: three profiles and their argv rule (§4.5-f WI-3; REQ-45F-35, -37) --
+    state_profiles=SONIC_STATE_PROFILES,
+    state_argv_allow=_sonic_state_argv_allow,
 )

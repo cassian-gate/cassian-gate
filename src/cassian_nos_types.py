@@ -146,12 +146,17 @@ class CollectTarget:
 
 @dataclass(frozen=True)
 class StateProfile:
-    """State-capture profile shape (phased: concrete fields land with the
-    state leg at §4.5-d alongside `state_argv_allow`; carried here so the
-    provider contract is complete at REQ-45b-2)."""
+    """A state-capture profile a provider contributes (REQ-45F-40).
+
+    It carries the fields an entry of the built-in table
+    (`cassian_state.STATE_CAPTURE_PROFILES`) carries: the profile's name, the
+    node types it applies to, and its commands as argv lists (no shell).
+    `cassian_state` merges every provider's profiles into that table at one
+    site (REQ-45F-36); a capture is supporting evidence only (REQ-45F-38)."""
 
     name: str
-    data: Mapping[str, Any] = field(default_factory=dict)
+    node_types: tuple[str, ...]
+    commands: tuple[tuple[str, ...], ...]
 
 
 @dataclass(frozen=True)
@@ -342,6 +347,24 @@ def validate_provider(p: NosProvider) -> None:
         problems.append("collect_targets must be a tuple")
     if not isinstance(p.state_profiles, Mapping):
         problems.append("state_profiles must be a Mapping")
+    else:
+        # REQ-45F-40: each entry carries the fields a built-in table entry
+        # carries (its name, its node types, its argv commands), in shape.
+        for _key, _sp in p.state_profiles.items():
+            _w = f"state_profiles[{_key!r}]"
+            if not isinstance(_sp, StateProfile):
+                problems.append(f"{_w} must be a StateProfile")
+                continue
+            if not isinstance(_sp.name, str) or not _sp.name or _sp.name != _key:
+                problems.append(f"{_w}.name must be a non-empty str equal to its key")
+            if (not isinstance(_sp.node_types, tuple) or not _sp.node_types
+                    or not all(isinstance(_t, str) and _t for _t in _sp.node_types)):
+                problems.append(f"{_w}.node_types must be a non-empty tuple of non-empty str")
+            if (not isinstance(_sp.commands, tuple) or not _sp.commands
+                    or not all(isinstance(_c, tuple) and _c
+                               and all(isinstance(_a, str) and _a.strip() for _a in _c)
+                               for _c in _sp.commands)):
+                problems.append(f"{_w}.commands must be a non-empty tuple of argv tuples of non-empty str")
     if not p.exec_allowed_forms or not isinstance(p.exec_allowed_forms, str):
         problems.append("exec_allowed_forms must be a non-empty str")
     if problems:
