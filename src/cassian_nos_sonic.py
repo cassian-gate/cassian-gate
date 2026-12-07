@@ -3412,7 +3412,7 @@ _B7_SUMMARY = "SONiC candidate could not be composed"
 _B7_REQUIRED = "re-run on a fresh `up`; the product never composes from a partial base"
 _B8_SUMMARY = "SONiC candidate was loaded but the guest did not become ready"
 _B8_REQUIRED = ("check the candidate's INTERFACE and LOOPBACK_INTERFACE entries against the topology's "
-                "links, then bring the lab up again; one candidate apply per guest boot is supported")
+                "links, then bring the lab up again")
 # B8's texts for `_await_routing_daemon`'s keyword parameter (R-B): the reason,
 # with the bound and the last result, stays the helper's own.
 _B8_TEXTS = {
@@ -3535,7 +3535,7 @@ def candidate_compose(rt: "Runtime", lab: str, node: str, node_d: dict, topo: di
                 node,
                 "%s: BGP_NEIGHBOR has no key for %s" % (file, ", ".join(missing)),
                 "the EVPN fragment is generated from the topology and activates this neighbour; without the "
-                "neighbour in the candidate it cannot be pushed. No bytes were sent and no bgp start was spent",
+                "neighbour in the candidate it cannot be pushed",
                 "keep every EVPN session peer the topology declares in the candidate's BGP_NEIGHBOR table",
             )
             return None
@@ -3555,8 +3555,7 @@ def candidate_compose(rt: "Runtime", lab: str, node: str, node_d: dict, topo: di
                 "the composed DEVICE_METADATA.localhost.bgp_asn is %r; the topology declares %r"
                 % (composed_asn, topo_asn),
                 "the EVPN fragment is generated from the topology under its ASN; a generated candidate that "
-                "does not restate bgp_asn takes the image's stock value. No bytes were sent and no bgp start "
-                "was spent",
+                "does not restate bgp_asn takes the image's stock value",
                 "set DEVICE_METADATA.localhost.bgp_asn in the candidate to the ASN the topology declares",
             )
             return None
@@ -3731,12 +3730,14 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
         _rc, out = _sonic_read(rt, lab, node, _BGP_UNIT_RESULT_ARGV)
         readiness["unit_result"] = out.strip()
         if out.strip() == _START_LIMIT_RESULT:
+            # B12 as applied under 45F-S1-R1: no per-boot apply limit is stated (REQ-45F-56's measurement:
+            # on the pinned image a `config reload` resets the unit's start counter).
             return done(_fail_text(
                 "SONiC routing daemon was refused a start by its start limit",
                 node,
                 "the bgp unit's result is %s (`%s`)" % (_START_LIMIT_RESULT, " ".join(_BGP_UNIT_RESULT_ARGV)),
-                "the bgp unit accepts three starts in 20 minutes: boot, provisioning, and one candidate apply",
-                "bring the lab up again; one candidate apply per guest boot is supported",
+                "the bgp unit's systemd start limit refused the start",
+                "bring the lab up again",
             ))
         return done(failure)
 

@@ -20,11 +20,12 @@ preconfigured-verify-called; 25 session-peers-from-candidate,
 session-not-a-failure, session-record, no-peers-no-wait; 26
 evpn-push-and-readback, evpn-readback-fails, no-fragment-file-read; 27
 evpn-family-never-negotiates, evpn-remote-as-missing (first-wait-shipped-text);
-28 evpn-peer-omitted-before-send, evpn-asn-mismatch; 29 record-keys,
+28 evpn-peer-omitted-before-send, evpn-asn-mismatch, each with its detail text exactly; 29 record-keys,
 failed-apply-record, failed-apply-reaches-gate, tests-not-run; 30 placement
 (in the source, and in a recorded `cassian test <lab> --candidate-config` run
 through the engine's own `cmd_test`); 31 start-limit-text,
-unit-read-only-on-failure, reconcile-unedited; 33 no-reset.
+unit-read-only-on-failure, reconcile-unedited, no-per-boot-limit (45F-S1-R1: B12's
+detail and required clause as ruled; no product text states a per-boot apply limit); 33 no-reset.
 
 Exit 0 when every leg passes; 1 on any failure; 2 without `--lab-free` (the VM
 legs are not in this build).
@@ -313,6 +314,14 @@ for leg, cand, want in (
     check("28 %s: refused in compose, exit 2, before any bytes or reload" % leg,
           code == 2 and all(w in err for w in want) and not any(c[0] == "write" for c in g.calls)
           and S._CANDIDATE_RELOAD_ARGV not in g.argvs(), err)
+check("28 B10's detail is the handover's text, exactly",
+      "detail: the EVPN fragment is generated from the topology and activates this neighbour; without the neighbour "
+      "in the candidate it cannot be pushed\n" in run_apply(Guest(), cand_file({"BGP_NEIGHBOR": {}}),
+                                                           node_d(evpn_peers=[("r1", "198.51.100.28")]))[2])
+check("28 B18's detail is the handover's text, exactly",
+      "detail: the EVPN fragment is generated from the topology under its ASN; a generated candidate that does not "
+      "restate bgp_asn takes the image's stock value\n" in run_apply(
+          Guest(), cand_file({"BGP_NEIGHBOR": {"198.51.100.28": {}}}), node_d(evpn_peers=[("r1", "198.51.100.28")]))[2])
 g = Guest()
 rec, code, err, order = run_apply(g, cand_file({"DEVICE_METADATA": {"localhost": {"bgp_asn": "64999"}}}), node_d())
 check("28 a generated node that is not an EVPN participant may change its ASN", code is None
@@ -344,14 +353,16 @@ for mode, cand in (("generated", CAND_GEN), ("preconfigured", CAND_PRE)):
         A.write_json_canonical(canon, S._merge_field_level(BASE, CAND_GEN))
         check("19 core-writes-and-sends: the bytes sent are the composed file's, written by write_json_canonical",
               composed_file.is_file() and sent_bytes == composed_file.read_bytes() == canon.read_bytes())
-        sent = rec["post_checks"][0] if rec["post_checks"] else {}
-        check("19 the record's sent entry: guest path, the guest's digest, size and the composed path",
-              sent.get("name") == "sent" and sent.get("guest_path") == GUEST
-              and sent.get("sent_sha256") == hashlib.sha256(sent_bytes).hexdigest()
-              and sent.get("sent_bytes") == len(sent_bytes) and sent.get("composed_path") == str(composed_file), sent)
+        _v = {p.get("name"): p.get("value") for p in rec["post_checks"]}
+        check("19 the record's send entries (\u00a77): guest_path, the guest's sent_sha256, sent_bytes, composed_path",
+              [p.get("name") for p in rec["post_checks"]] == ["guest_path", "sent_sha256", "sent_bytes", "composed_path"]
+              and _v["guest_path"] == GUEST and _v["sent_sha256"] == hashlib.sha256(sent_bytes).hexdigest()
+              and _v["sent_bytes"] == len(sent_bytes) and _v["composed_path"] == str(composed_file), rec["post_checks"])
     else:
         check("20 preconfigured-bytes-unchanged: the operator's own bytes are sent; no composed file",
-              sent_bytes == cf.read_bytes() and not composed_file.exists())
+              sent_bytes == cf.read_bytes() and not composed_file.exists()
+              and [p.get("name") for p in rec["post_checks"]] == ["guest_path", "sent_sha256", "sent_bytes"],
+              rec["post_checks"])
     check("19/20 the send comes before the provider's apply", applied and g.calls[-1][0] == "write", g.calls)
 
 
@@ -468,7 +479,8 @@ g.overrides[S._BGP_UNIT_RESULT_ARGV] = cp(0, "start-limit-hit\n")
 rec, code, err, order = run_apply(g, cand_file(CAND_GEN), node_d())
 check("31 start-limit-text: B12 names start-limit-hit and the limit; B8 is not printed",
       rec["result"]["applied_ok"] is False and "SONiC routing daemon was refused a start by its start limit" in err
-      and "start-limit-hit" in err and "one candidate apply per guest boot is supported" in err
+      and "start-limit-hit" in err and "detail: the bgp unit's systemd start limit refused the start\n" in err
+      and "required: bring the lab up again\n" in err
       and "did not become ready" not in err and post(rec, "readiness")["unit_result"] == "start-limit-hit", err)
 g = Guest()
 rec, code, err, order = run_apply(g, cand_file(CAND_GEN), node_d())
@@ -622,6 +634,11 @@ check("31 the apply never calls _reconcile_bgp", not any(isinstance(c, ast.Name)
                                                          for c in ast.walk(_ca)))
 _reset = [p.name for p in SRC.glob("*.py") if "reset-failed" in p.read_text(encoding="utf-8")]
 check("33 no-reset: no product path resets the bgp unit's start counter", not _reset, _reset)
+_limit = [p.name for p in SRC.glob("*.py") if any(t in p.read_text(encoding="utf-8").lower()
+                                                  for t in ("apply per guest boot", "apply per boot", "three starts in"))]
+check("31 no-per-boot-limit (45F-S1-R1): no product text states a per-boot candidate-apply limit", not _limit, _limit)
+for _txt, _want in ((S._B8_REQUIRED, "bring the lab up again"),):
+    check("31 no-per-boot-limit: B8's required clause ends at bringing the lab up again", _txt.endswith(_want), _txt)
 
 # ================================================================ 29, 30: a recorded `cassian test <lab> --candidate-config` run
 # The operative entry point (§15.1 reachability): the engine's own `cmd_test`, on a lab whose resolved
@@ -728,6 +745,11 @@ _kinds = [e[0] for e in ev]
 _ca = (res.get("candidate_apply") or {})
 check("29 entry: the run reaches SONiC's apply through the registry and passes the gate",
       _ca.get("verdict") == "pass" and _kinds.count("apply-start") == 1, (code, _ca, err[-600:]))
+_recs = sorted(TMP.glob("entry-*/labs/**/artifacts/apply/s1.apply.json"))
+_names = [p.get("name") for p in json.loads(_recs[-1].read_text(encoding="utf-8"))["post_checks"]] if _recs else []
+check("29 record-keys (\u00a77): the written record's post_checks entries are named by the \u00a77 keys, in order",
+      _names == ["guest_path", "sent_sha256", "sent_bytes", "composed_path", "sonic_mode", "reload_rc", "readiness",
+                 "read_back", "evpn_fragment", "session_step"], _names)
 if "apply-start" in _kinds and "readiness" in _kinds:
     _a0, _a1, _r = _kinds.index("apply-start"), _kinds.index("apply-end"), _kinds.index("readiness")
     _send = [i for i, e in enumerate(ev) if e == ("write", GUEST)]

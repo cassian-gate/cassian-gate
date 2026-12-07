@@ -367,11 +367,13 @@ def _candidate_apply_via_provider(rt, lab: str, topo: dict, node: str, src: Path
         else:
             data = src.read_bytes()
         digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
-        sent = {"name": "sent", "guest_path": spec.guest_path, "sent_sha256": digest,
-                "sent_bytes": len(data), "composed_path": composed_path}
+        sent = [{"name": "guest_path", "value": spec.guest_path}, {"name": "sent_sha256", "value": digest},
+                {"name": "sent_bytes", "value": len(data)}]
+        if composed_path is not None:
+            sent.append({"name": "composed_path", "value": composed_path})
     rec = spec.apply(rt, lab, node, node_d, topo, src)
     if sent is not None and isinstance(rec.get("post_checks"), list):
-        rec["post_checks"].insert(0, sent)
+        rec["post_checks"][0:0] = sent
     return rec
 
 
