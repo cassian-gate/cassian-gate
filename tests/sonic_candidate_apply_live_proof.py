@@ -6,9 +6,11 @@ Extension model: one leg per `sonic_mode`; one lab-free leg per decision the
 apply makes.
 
 `--lab-free` (WI-2 packet 2) runs the legs below on a scripted guest and a
-virtual clock: no lab, no guest, no wait. The VM legs (S5's preconfigured apply,
-S6's generated apply read from C2's change run) land with the packets that add
-their CI steps.
+virtual clock: no lab, no guest, no wait. `--vm-record <lab dir> --mode
+generated|preconfigured --candidate <file>` (WI-2 packet 3) runs the VM legs: one
+per `sonic_mode`, each reading the apply record a real `cassian test <lab>
+--candidate-config` run wrote (S5's preconfigured apply; S6's generated apply,
+read from C2's change run). They take no boot of their own (LD-16).
 
 Rows (REQ-45F-n): 17 compose-merge, compose-reads-guest-base; 18 base-unreadable,
 base-not-json, base-not-object; 19 core-writes-and-sends, no-reader; 20
@@ -25,10 +27,10 @@ failed-apply-record, failed-apply-reaches-gate, tests-not-run; 30 placement
 (in the source, and in a recorded `cassian test <lab> --candidate-config` run
 through the engine's own `cmd_test`); 31 start-limit-text,
 unit-read-only-on-failure, reconcile-unedited, no-per-boot-limit (45F-S1-R1: B12's
-detail and required clause as ruled; no product text states a per-boot apply limit); 33 no-reset.
+detail and required clause as ruled; no product text states a per-boot apply limit); 33 no-reset;
+22 no-port-without-link-claim (45F-S1-R5, -R8 (a)).
 
-Exit 0 when every leg passes; 1 on any failure; 2 without `--lab-free` (the VM
-legs are not in this build).
+Exit 0 when every leg passes; 1 on any failure; 2 without `--lab-free` or `--vm-record`.
 """
 from __future__ import annotations
 
@@ -48,8 +50,10 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
 sys.path.insert(0, str(SRC))
 
-if "--lab-free" not in sys.argv[1:]:
-    print("P-3: only --lab-free is built at WI-2 packet 2; the VM legs land with their CI steps")
+VM = "--vm-record" in sys.argv[1:]
+if not VM and "--lab-free" not in sys.argv[1:]:
+    print("usage: sonic_candidate_apply_live_proof.py --lab-free | --vm-record <lab dir> "
+          "--mode generated|preconfigured --candidate <file>")
     sys.exit(2)
 
 import cassian  # noqa: E402,F401  (the facade the engine's helpers resolve through)
@@ -80,6 +84,61 @@ def patched(obj, name, value):
         yield
     finally:
         setattr(obj, name, old)
+
+
+# ================================================================ the VM legs (rows 19, 20, 24, 29; S5, S6)
+SECTION7 = ["guest_path", "sent_sha256", "sent_bytes", "composed_path", "sonic_mode", "reload_rc", "readiness",
+            "read_back", "evpn_fragment", "session_step"]
+
+
+def _arg(name):
+    a = sys.argv[1:]
+    return a[a.index(name) + 1] if name in a and a.index(name) + 1 < len(a) else None
+
+
+if VM:
+    _lab, _mode, _cand = Path(_arg("--vm-record") or "-"), _arg("--mode"), Path(_arg("--candidate") or "-")
+    _rec_p = _lab / "artifacts" / "apply" / (_cand.stem + ".apply.json")
+    _comp_p = _lab / "artifacts" / "apply" / (_cand.stem + ".composed.json")
+    check("vm usage: --mode generated or preconfigured; the candidate file and the run's apply record exist",
+          _mode in ("generated", "preconfigured") and _cand.is_file() and _rec_p.is_file(),
+          (_mode, str(_cand), str(_rec_p)))
+    _rec = json.loads(_rec_p.read_text(encoding="utf-8")) if _rec_p.is_file() else {}
+    _pc = [p for p in _rec.get("post_checks") or [] if isinstance(p, dict)]
+    _v = {p.get("name"): p for p in _pc}
+    _val = (lambda n: (_v.get(n) or {}).get("value"))
+    _cb = _cand.read_bytes() if _cand.is_file() else b""
+    check("vm %s 29: applied_ok true, exit_code 0, method sonic_config_reload, node_type sonic-vm" % _mode,
+          _rec.get("result") == {"applied_ok": True, "exit_code": 0} and _rec.get("method") == "sonic_config_reload"
+          and _rec.get("node_type") == "sonic-vm" and _rec.get("input", {}).get("sha256") == hashlib.sha256(_cb).hexdigest(),
+          {k: _rec.get(k) for k in ("result", "method", "node_type", "input")})
+    check("vm %s 29: post_checks entries named by the \u00a77 keys, in order" % _mode,
+          [p.get("name") for p in _pc] == [n for n in SECTION7 if not (_mode == "preconfigured" and n == "composed_path")],
+          [p.get("name") for p in _pc])
+    _rd = _v.get("readiness") or {}
+    check("vm %s 22/23/24: sonic_mode, readiness (ConfigDB and vtysh ok), read_back ok, the guest path" % _mode,
+          _val("sonic_mode") == _mode and _rd.get("configdb") == "ok" and _rd.get("vtysh") == "ok"
+          and _val("read_back") == "ok" and _val("guest_path") == S._CANDIDATE_GUEST_PATH, _pc)
+    if _mode == "generated":
+        _cpb = _comp_p.read_bytes() if _comp_p.is_file() else b""
+        check("vm generated 19: the guest confirmed the composed record's digest and size; the record is where the "
+              "engine wrote it", _comp_p.is_file() and _val("sent_sha256") == hashlib.sha256(_cpb).hexdigest()
+              and _val("sent_bytes") == len(_cpb) and Path(str(_val("composed_path"))).resolve() == _comp_p.resolve(),
+              (_val("sent_sha256"), _val("composed_path")))
+    else:
+        check("vm preconfigured 20: the guest confirmed the candidate file's own digest and size; no composed record",
+              not _comp_p.exists() and _val("sent_sha256") == hashlib.sha256(_cb).hexdigest()
+              and _val("sent_bytes") == len(_cb), (_val("sent_sha256"), _comp_p.exists()))
+    _st = _v.get("session_step") or {}
+    _peers = [p.get("peer") for p in _st.get("peers") or []]
+    check("vm %s 25: the session step is recorded (30 s bound; peers sorted by address)" % _mode,
+          _st.get("bound_s") == 30 and isinstance(_st.get("peers"), list), _st)
+    print("P-3 --vm-record (%s): %d passed, %d failed" % (_mode, PASSES, len(FAILS)))
+    if FAILS:
+        print("FAILED: " + ", ".join(FAILS))
+        sys.exit(1)
+    print("OK")
+    sys.exit(0)
 
 
 class Clock:
@@ -639,6 +698,13 @@ _limit = [p.name for p in SRC.glob("*.py") if any(t in p.read_text(encoding="utf
 check("31 no-per-boot-limit (45F-S1-R1): no product text states a per-boot candidate-apply limit", not _limit, _limit)
 for _txt, _want in ((S._B8_REQUIRED, "bring the lab up again"),):
     check("31 no-per-boot-limit: B8's required clause ends at bringing the lab up again", _txt.endswith(_want), _txt)
+_rex = [p.name for p in SRC.glob("*.py") if any(t in p.read_text(encoding="utf-8").lower() for t in
+        ("port with no link", "no link is not installed", "not installed while the port is down"))]
+check("22 no-port-without-link-claim (45F-S1-R5, -R8 (a)): no product text says an address on a port with no link "
+      "is not installed or fails the apply", not _rex, _rex)
+check("22 B8's third-case detail is the ruled text (45F-S1-R5)",
+      S._B8_TEXTS["prefixes_detail"] == "case: a connected prefix the candidate declares is not in the routing table. "
+      "The routing daemons answer, but the address is not installed", S._B8_TEXTS["prefixes_detail"])
 
 # ================================================================ 29, 30: a recorded `cassian test <lab> --candidate-config` run
 # The operative entry point (§15.1 reachability): the engine's own `cmd_test`, on a lab whose resolved

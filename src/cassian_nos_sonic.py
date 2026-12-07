@@ -3420,9 +3420,7 @@ _B8_TEXTS = {
     "daemons_detail": ("case: vtysh did not answer. The reload returned, but the routing daemons never "
                        "served the routing-table read within the bound"),
     "prefixes_detail": ("case: a connected prefix the candidate declares is not in the routing table. "
-                        "The routing daemons answer, but the address is not installed; an address on a port "
-                        "with no link is not installed while the port is down, so a candidate that addresses "
-                        "such a port fails here"),
+                        "The routing daemons answer, but the address is not installed"),
     "required": _B8_REQUIRED,
 }
 
