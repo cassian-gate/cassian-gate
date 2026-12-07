@@ -230,6 +230,11 @@ def dst_calls(path):
                     out.append((child.lineno, "constant", "literal %r" % dst.value))
                 elif isinstance(dst, ast.Name) and dst.id in consts:
                     out.append((child.lineno, "constant", "module constant %s" % dst.id))
+                elif (os.path.basename(path) == "cassian_engine.py" and isinstance(dst, ast.Attribute)
+                      and dst.attr == "guest_path"):
+                    # §4.5-f WI-2: core's send of a candidate to its CandidateSpec's guest_path; the
+                    # leg below proves every wired guest_path is a provider module constant.
+                    out.append((child.lineno, "spec", "a CandidateSpec's guest_path"))
                 elif (runtime_module and fn is not None and fn.name in _FORWARDERS
                       and isinstance(dst, ast.Name) and dst.id == "dst"
                       and "dst" in [a.arg for a in fn.args.args]):
@@ -248,8 +253,23 @@ for _name in sorted(os.listdir(_SRC)):
         _found += [(_name,) + c for c in dst_calls(os.path.join(_SRC, _name))]
 _product = [c for c in _found if c[2] != "forwarder"]
 check("REQ-45F-3 dst-is-constant: every product call in src/ passes a product constant",
-      _product and all(c[2] == "constant" for c in _product),
+      _product and all(c[2] in ("constant", "spec") for c in _product),
       "; ".join("%s:%d %s (%s)" % c for c in _found))
+_spec_calls = [c for c in _found if c[2] == "spec"]
+check("REQ-45F-3 dst-is-constant: core sends to a CandidateSpec's guest_path at one site, in the engine",
+      len(_spec_calls) == 1 and _spec_calls[0][0] == "cassian_engine.py", repr(_spec_calls))
+import cassian_model as _M  # noqa: E402
+_wired, _bad = [], []
+for _t, _p in sorted(_M.NOS_PROVIDERS.items()):
+    _c = _p.candidate
+    if _c is None or _c.guest_path is None:
+        continue
+    _mod_tree = ast.parse(open(sys.modules[_c.apply.__module__].__file__, encoding="utf-8").read())
+    _vals = {n.value.value for n in _mod_tree.body if isinstance(n, ast.Assign)
+             and isinstance(n.value, ast.Constant) and isinstance(n.value.value, str)}
+    (_wired if _c.guest_path in _vals else _bad).append(_t)
+check("REQ-45F-3 dst-is-constant: every wired CandidateSpec's guest_path is a module-level string constant of "
+      "its provider", _wired and not _bad, "wired %r, not constant %r" % (_wired, _bad))
 check("REQ-45F-3 dst-is-constant reads the two provisioning supply lines",
       sum(1 for c in _product if c[0] == "cassian_nos_sonic.py") >= 2, "%d" % len(_product))
 _syn = ("X = '/tmp/x'\n"

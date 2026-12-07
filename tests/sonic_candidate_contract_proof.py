@@ -348,7 +348,8 @@ for label, kw, want_fail in (
     ("both", {"compose": _compose, "guest_path": "/tmp/cassian-candidate.json"}, False),
     ("neither", {}, False),
 ):
-    prov = dataclasses.replace(S.SONIC_PROVIDER, candidate=dataclasses.replace(_sonic_spec, **kw))
+    _unpaired = dict({"compose": None, "guest_path": None}, **kw)
+    prov = dataclasses.replace(S.SONIC_PROVIDER, candidate=dataclasses.replace(_sonic_spec, **_unpaired))
     code, err, _ = run_exit(T.validate_provider, prov)
     if want_fail:
         check("pairing:%s-rejected (BR-17)" % label, code == 2 and

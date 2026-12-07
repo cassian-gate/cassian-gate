@@ -33,6 +33,10 @@ implementation of the same leg is not looking at a contradiction.
 from __future__ import annotations
 
 import ast
+import contextlib
+import hashlib
+import io
+import ipaddress
 import json
 import re
 import shlex
@@ -909,7 +913,8 @@ def _declared_connected_prefixes(overlay: "Mapping[str, Any] | None") -> "list[s
 
 def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
                           timeout: int = _ROUTING_DAEMON_WAIT_S,
-                          expected: "tuple[str, ...] | list[str]" = ()) -> None:
+                          expected: "tuple[str, ...] | list[str]" = (),
+                          texts: "Mapping[str, str] | None" = None) -> None:
     """Bounded wait, after the reconcile restart, until the guest's routing
     daemons answer the provider's own RIB read with every declared connected
     prefix in it (S29-R7, amended forward by S37-R9; BL-P2-4.5c-224, -236).
@@ -944,6 +949,12 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
     timeout is a §13-grade failure naming the read and its last result --
     never a hang, never silence (Doctrine 1.11).
 
+    TEXTS (§4.5-f R-B; NG-14): `texts` carries a candidate apply's failure
+    texts (B8: `summary`, `daemons_detail`, `prefixes_detail`, `required`).
+    Its default, None, gives the shipped texts and behaviour; `provision`
+    passes none. The reason, with the bound and the last result, is the same
+    either way.
+
     COVERAGE LIMITS (PBE-P2-8), stated rather than implied:
       1. The read proves zebra answers and carries the declared connected
          prefixes. It does not prove staticd or bgpd do; bgpd's readiness for
@@ -976,28 +987,33 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
         if time.time() >= deadline:
             break
         time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    t = texts or {}
     if served:
         _fail(
-            "SONiC routing table lacks the declared prefixes after the reconcile restart",
+            t.get("summary") or "SONiC routing table lacks the declared prefixes after the reconcile restart",
             node,
             f"`{' '.join(_RIB_ARGV)}` did not carry every declared connected "
             f"prefix within {max(int(timeout), 0)}s; last result: {last}",
-            "the routing daemons answer, but the addresses the overlay declares "
-            "are not installed, so a RIB-reading test on this node would read a "
-            "table without them",
-            "report this with the guest's `show ip interface brief` and "
-            "`sonic-cfggen -d --var-json INTERFACE` output",
+            t.get("prefixes_detail") or (
+                "the routing daemons answer, but the addresses the overlay declares "
+                "are not installed, so a RIB-reading test on this node would read a "
+                "table without them"),
+            t.get("required") or (
+                "report this with the guest's `show ip interface brief` and "
+                "`sonic-cfggen -d --var-json INTERFACE` output"),
         )
     _fail(
-        "SONiC routing daemons did not answer after the reconcile restart",
+        t.get("summary") or "SONiC routing daemons did not answer after the reconcile restart",
         node,
         f"`{' '.join(_RIB_ARGV)}` returned no routing table within "
         f"{max(int(timeout), 0)}s; last result: {last}",
-        "the restart that rebuilds FRR from ConfigDB returned, but the routing "
-        "daemons never served the RIB read the route tests make, so every "
-        "RIB-reading test on this node would read a daemon that is not answering",
-        "report this with the guest's `systemctl status bgp` and `docker ps -a` "
-        "output",
+        t.get("daemons_detail") or (
+            "the restart that rebuilds FRR from ConfigDB returned, but the routing "
+            "daemons never served the RIB read the route tests make, so every "
+            "RIB-reading test on this node would read a daemon that is not answering"),
+        t.get("required") or (
+            "report this with the guest's `systemctl status bgp` and `docker ps -a` "
+            "output"),
     )
 
 
@@ -3374,6 +3390,445 @@ def candidate_validate(file: "Path", node_d: dict) -> None:
         )
 
 
+# -------------------------
+# Candidate config: the `compose` and `apply` legs (REQ-45F-17 to -31)
+# -------------------------
+# Product constants (REQ-45F-3): the guest path core sends the candidate's bytes
+# to, the persisted base `compose` reads, the reload, and the one read of the
+# `bgp` unit's result (lab probe record 01 §5.1, §5.3, §6.2). The running
+# database is read with the shipped read, `sonic-cfggen -d --var-json <table>`
+# (`probe_facts`, `_verify_preconfigured_applied`): ConfigDB answering is its
+# PORT read returning a JSON object; the read-back reads each table it compares.
+
+_CANDIDATE_GUEST_PATH = "/tmp/cassian-candidate.json"
+_PERSISTED_CONFIG_ARGV = ("cat", "/etc/sonic/config_db.json")
+_SENT_CANDIDATE_ARGV = ("cat", _CANDIDATE_GUEST_PATH)
+_CONFIGDB_READY_ARGV = ("sonic-cfggen", "-d", "--var-json", "PORT")
+_CANDIDATE_RELOAD_ARGV = ("sudo", "config", "reload", "-y", "-f", _CANDIDATE_GUEST_PATH)
+_BGP_UNIT_RESULT_ARGV = ("systemctl", "show", "bgp", "-p", "Result", "--value")
+_START_LIMIT_RESULT = "start-limit-hit"
+
+_B7_SUMMARY = "SONiC candidate could not be composed"
+_B7_REQUIRED = "re-run on a fresh `up`; the product never composes from a partial base"
+_B8_SUMMARY = "SONiC candidate was loaded but the guest did not become ready"
+_B8_REQUIRED = ("check the candidate's INTERFACE and LOOPBACK_INTERFACE entries against the topology's "
+                "links, then bring the lab up again; one candidate apply per guest boot is supported")
+# B8's texts for `_await_routing_daemon`'s keyword parameter (R-B): the reason,
+# with the bound and the last result, stays the helper's own.
+_B8_TEXTS = {
+    "summary": _B8_SUMMARY,
+    "daemons_detail": ("case: vtysh did not answer. The reload returned, but the routing daemons never "
+                       "served the routing-table read within the bound"),
+    "prefixes_detail": ("case: a connected prefix the candidate declares is not in the routing table. "
+                        "The routing daemons answer, but the address is not installed; an address on a port "
+                        "with no link is not installed while the port is down, so a candidate that addresses "
+                        "such a port fails here"),
+    "required": _B8_REQUIRED,
+}
+
+
+def _captured(fn: Any, *args: Any, **kwargs: Any) -> "tuple[Any, str | None]":
+    """Run a leg that fails through `_fail`; return (its value, None) or (None, its failure text).
+
+    The text is held back so the apply decides what the operator reads (B12
+    replaces B8 on a refused start) and keeps it in the apply record. On
+    success anything the leg printed is passed on to stderr unchanged.
+    """
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(buf):
+            value = fn(*args, **kwargs)
+    except SystemExit as exc:
+        return None, (buf.getvalue() or "exit %s\n" % (exc.code,))
+    sys.stderr.write(buf.getvalue())
+    return value, None
+
+
+def _fail_text(summary: str, node: str, reason: str, detail: str, required: str) -> str:
+    """`_fail`'s message, as `_fail` writes it, without exiting."""
+    return _captured(_fail, summary, node, reason, detail, required)[1] or ""
+
+
+def _merge_field_level(base: dict, cand: dict) -> dict:
+    """§5 "Field-level merge": for each table, key and field the candidate names,
+    the candidate's value replaces the base's; anything the candidate does not
+    name keeps the base's value; where either side's value at a level is not an
+    object, the candidate's value replaces the base's at that level."""
+    out = json.loads(json.dumps(base))
+    for table, keys in cand.items():
+        if not isinstance(keys, dict) or not isinstance(out.get(table), dict):
+            out[table] = json.loads(json.dumps(keys))
+            continue
+        for key, fields in keys.items():
+            if not isinstance(fields, dict) or not isinstance(out[table].get(key), dict):
+                out[table][key] = json.loads(json.dumps(fields))
+                continue
+            for field, value in fields.items():
+                out[table][key][field] = json.loads(json.dumps(value))
+    return out
+
+
+def _neighbor_address(key: Any) -> str:
+    """A `BGP_NEIGHBOR` key's address: `<ip>`, or `<vrf>|<ip>`."""
+    return str(key).rsplit("|", 1)[-1]
+
+
+def _address_order(addr: str) -> "tuple":
+    try:
+        ip = ipaddress.ip_address(addr)
+        return (0, ip.version, int(ip), addr)
+    except ValueError:
+        return (1, 0, 0, addr)
+
+
+def candidate_compose(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict,
+                      file: "Path") -> "dict | None":
+    """The candidate leg `compose` (REQ-45F-17, -18, -28).
+
+    Preconfigured mode: `None`; core sends the operator's file unchanged
+    (REQ-45F-20). Generated mode: the guest's `/etc/sonic/config_db.json`, read
+    in this boot (record §5.1: rewritten at every boot from the image's stock
+    configuration, byte-stable across boots except `mac`; provisioning never
+    rewrites it), with the candidate merged onto it at field level. A base that
+    cannot be read, does not parse or is not an object fails here (B7): the
+    product never composes from a partial base (BR-7).
+
+    On a generated EVPN participant, before any bytes are sent and so before any
+    `bgp` start is spent (REQ-45F-28, BR-13): every session-set peer the engine
+    handed this node must be a key of the candidate's `BGP_NEIGHBOR` (B10), and
+    the composed `DEVICE_METADATA.localhost.bgp_asn` must equal the fabric's ASN
+    the fragment is generated under (B18). A generated node that is not an EVPN
+    participant may change its ASN: the tests judge it.
+    """
+    if str(node_d.get("sonic_mode") or "generated") == "preconfigured":
+        return None
+    cand = json.loads(file.read_bytes())
+    rc, raw = _sonic_read(rt, lab, node, _PERSISTED_CONFIG_ARGV)
+    base = None
+    if rc != 0:
+        why = "%s could not be read (`%s` exited %s)" % (_PERSISTED_CONFIG_ARGV[1], " ".join(_PERSISTED_CONFIG_ARGV), rc)
+    else:
+        try:
+            base = json.loads(raw)
+            why = "" if isinstance(base, dict) else "%s is not a JSON object" % _PERSISTED_CONFIG_ARGV[1]
+        except ValueError as exc:
+            why = "%s did not parse (%s)" % (_PERSISTED_CONFIG_ARGV[1], exc)
+    if why:
+        _fail(
+            _B7_SUMMARY,
+            node,
+            why,
+            "a generated candidate is composed onto the guest's own persisted base, read in this boot; "
+            "without a whole base there is nothing to compose onto, and no bytes were sent",
+            _B7_REQUIRED,
+        )
+        return None
+    composed = _merge_field_level(base, cand)
+    session_peers = [str(ip) for _peer, ip in (node_d.get(_EVPN_SESSION_PEERS_KEY) or [])]
+    if session_peers:
+        declared = {_neighbor_address(k) for k in ((cand.get("BGP_NEIGHBOR") or {})
+                                                    if isinstance(cand.get("BGP_NEIGHBOR"), dict) else {})}
+        missing = [ip for ip in session_peers if ip not in declared]
+        if missing:
+            _fail(
+                "SONiC candidate leaves out an EVPN session peer the topology declares",
+                node,
+                "%s: BGP_NEIGHBOR has no key for %s" % (file, ", ".join(missing)),
+                "the EVPN fragment is generated from the topology and activates this neighbour; without the "
+                "neighbour in the candidate it cannot be pushed. No bytes were sent and no bgp start was spent",
+                "keep every EVPN session peer the topology declares in the candidate's BGP_NEIGHBOR table",
+            )
+            return None
+        fabric = topo.get("fabric") if isinstance(topo.get("fabric"), dict) else {}
+        evpn = fabric.get("evpn") if isinstance(fabric.get("evpn"), dict) else {}
+        try:
+            topo_asn = str(int(evpn.get("asn")))
+        except (TypeError, ValueError):
+            topo_asn = ""
+        meta = composed.get("DEVICE_METADATA") if isinstance(composed.get("DEVICE_METADATA"), dict) else {}
+        local = meta.get("localhost") if isinstance(meta.get("localhost"), dict) else {}
+        composed_asn = str(local.get("bgp_asn", ""))
+        if composed_asn != topo_asn:
+            _fail(
+                "SONiC candidate changes the ASN of an EVPN participant",
+                node,
+                "the composed DEVICE_METADATA.localhost.bgp_asn is %r; the topology declares %r"
+                % (composed_asn, topo_asn),
+                "the EVPN fragment is generated from the topology under its ASN; a generated candidate that "
+                "does not restate bgp_asn takes the image's stock value. No bytes were sent and no bgp start "
+                "was spent",
+                "set DEVICE_METADATA.localhost.bgp_asn in the candidate to the ASN the topology declares",
+            )
+            return None
+    return composed
+
+
+def _strings_equal(a: Any, b: Any) -> bool:
+    """§5 "Compared as strings": scalars by their `str()` forms; lists of equal
+    length element by element (the list clause is I, confirmed in Chat 3's
+    first live packet)."""
+    if isinstance(a, list) or isinstance(b, list):
+        return (isinstance(a, list) and isinstance(b, list) and len(a) == len(b)
+                and all(_strings_equal(x, y) for x, y in zip(a, b)))
+    return str(a) == str(b)
+
+
+def _first_difference(sent: dict, running: dict, overlay: dict) -> "str | None":
+    """REQ-45F-23's two clauses, first difference first (sorted, deterministic):
+    (1) every table, key and field of the sent file is in the running database
+    with an equal value; (2) every key of the provisioned overlay that the sent
+    file leaves out is absent from the running database."""
+    for table in sorted(sent):
+        keys = sent[table]
+        have = running.get(table)
+        if not isinstance(keys, dict):
+            if not _strings_equal(keys, have):
+                return "%s: sent %r, running %r" % (table, keys, have)
+            continue
+        if not isinstance(have, dict):
+            return "%s: sent, not in the running database" % table
+        for key in sorted(keys):
+            fields = keys[key]
+            got = have.get(key)
+            if not isinstance(fields, dict):
+                if not _strings_equal(fields, got):
+                    return "%s|%s: sent %r, running %r" % (table, key, fields, got)
+                continue
+            if not isinstance(got, dict):
+                return "%s|%s: sent, not in the running database" % (table, key)
+            for field in sorted(fields):
+                if field not in got:
+                    return "%s|%s.%s: sent %r, not in the running database" % (table, key, field, fields[field])
+                if not _strings_equal(fields[field], got[field]):
+                    return "%s|%s.%s: sent %r, running %r" % (table, key, field, fields[field], got[field])
+    for table in sorted(overlay or {}):
+        keys = overlay[table]
+        if not isinstance(keys, dict):
+            continue
+        sent_keys = sent.get(table) if isinstance(sent.get(table), dict) else {}
+        run_keys = running.get(table) if isinstance(running.get(table), dict) else {}
+        for key in sorted(keys):
+            if key not in sent_keys and key in run_keys:
+                return ("%s|%s: provisioned, left out of the sent file, still in the running database"
+                        % (table, key))
+    return None
+
+
+def _read_json_object(rt: "Runtime", lab: str, node: str, argv: tuple) -> "tuple[dict | None, str]":
+    rc, raw = _sonic_read(rt, lab, node, argv)
+    if rc != 0:
+        return None, "`%s` exited %s" % (" ".join(argv), rc)
+    try:
+        doc = json.loads(raw)
+    except ValueError as exc:
+        return None, "`%s` did not print JSON (%s)" % (" ".join(argv), exc)
+    if not isinstance(doc, dict):
+        return None, "`%s` did not print a JSON object" % " ".join(argv)
+    return doc, ""
+
+
+def _running_tables(rt: "Runtime", lab: str, node: str, tables: "list[str]") -> "tuple[dict | None, str]":
+    """The running database's tables the read-back compares, one shipped read per
+    table. A table the database does not hold reads as empty (`{}` or nothing
+    printed); a read that fails or prints something else is a failed read-back,
+    never a pass (BR-9)."""
+    out: "dict[str, Any]" = {}
+    for table in sorted(set(tables)):
+        argv = ("sonic-cfggen", "-d", "--var-json", str(table))
+        rc, raw = _sonic_read(rt, lab, node, argv)
+        text = (raw or "").strip()
+        if rc != 0:
+            return None, "`%s` exited %s" % (" ".join(argv), rc)
+        if not text or text == "null":
+            out[table] = {}
+            continue
+        try:
+            value = json.loads(text)
+        except ValueError as exc:
+            return None, "`%s` did not print JSON (%s)" % (" ".join(argv), exc)
+        out[table] = value
+    return out, ""
+
+
+def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict,
+                    file: "Path") -> dict:
+    """The candidate leg `apply` (REQ-45F-21 to -27, -29 to -31), after core has
+    sent the bytes to `_CANDIDATE_GUEST_PATH` (REQ-45F-19, -20).
+
+    Order (§4, fixed): (generated) `probe_facts` and `gen_node_config` in this
+    boot, before the reload (LD-15) -> `sudo config reload -y -f` (never `config
+    load`, never `-l`; the return code is recorded and decides nothing alone,
+    LD-11) -> ConfigDB answering -> the routing daemons answering
+    (`_await_routing_daemon`, `expected` = the candidate's declared connected
+    prefixes in generated mode, `()` in preconfigured mode) -> the read-back
+    (generated: the two clauses against the file on the guest; preconfigured:
+    `_verify_preconfigured_applied`) -> (EVPN participant) the first wait with
+    its shipped text, the push and the fragment's read-back -> the session step,
+    evidence only. On a readiness failure, and only then, one read of the `bgp`
+    unit's result decides between B12 and B8. `_reconcile_bgp` is not called.
+
+    Returns the apply record in the shipped keys (REQ-45F-29, LD-14). A failure
+    is `result.applied_ok: false` with its text in `stderr` (and on the
+    operator's stderr); core's hard gate fails the run and no test runs.
+    """
+    started = time.time()
+    mode = "preconfigured" if str(node_d.get("sonic_mode") or "generated") == "preconfigured" else "generated"
+    raw = file.read_bytes()
+    doc = json.loads(raw)
+    post: "list[dict[str, Any]]" = [{"name": "sonic_mode", "value": mode}]
+    rec: "dict[str, Any]" = {
+        "node": node,
+        "node_type": SONIC_NODE_TYPE,
+        "method": "sonic_config_reload",
+        "input": {"source_path": str(file), "sha256": hashlib.sha256(raw).hexdigest()},
+        "attempt": {"started_at_epoch_ms": int(started * 1000), "duration_ms": 0},
+        "result": {"applied_ok": False, "exit_code": 2},
+        "stdout": "",
+        "stderr": "",
+        "post_checks": post,
+    }
+
+    def done(failure: "str | None") -> dict:
+        rec["attempt"]["duration_ms"] = int((time.time() - started) * 1000)
+        if failure is None:
+            rec["result"] = {"applied_ok": True, "exit_code": 0}
+        else:
+            sys.stderr.write(failure)
+            rec["stderr"] = str(rec["stderr"]) + failure
+            rec["result"] = {"applied_ok": False, "exit_code": 2}
+        return rec
+
+    # LD-15: the provisioned overlay and the fragment, regenerated in this boot, before the reload.
+    overlay: dict = {}
+    fragment = None
+    if mode == "generated":
+        out, failure = _captured(lambda: gen_node_config(node_d, topo, probe_facts(rt, lab, node)))
+        if failure is not None:
+            return done(failure)
+        out = out or {}
+        overlay = out.get("config_db.json") or {}
+        fragment = out.get(_FRR_EVPN_FRAGMENT_FILE)
+
+    # REQ-45F-21: the reload. A reload the runtime could not run to completion is a failed apply (B8).
+    try:
+        cp = rt.exec(lab, node, list(_CANDIDATE_RELOAD_ARGV), check=False, capture_output=True)
+    except (Exception, SystemExit) as exc:
+        post.append({"name": "reload_rc", "value": None})
+        return done(_fail_text(
+            _B8_SUMMARY, node,
+            "case: the reload did not run to completion. `%s` raised %s" % (" ".join(_CANDIDATE_RELOAD_ARGV), exc),
+            "the candidate was sent but the configuration reload was not carried out to its end, so what the "
+            "guest runs is not known", _B8_REQUIRED))
+    rec["stdout"] = str(getattr(cp, "stdout", "") or "")
+    rec["stderr"] = str(getattr(cp, "stderr", "") or "")
+    post.append({"name": "reload_rc", "value": getattr(cp, "returncode", None)})
+
+    readiness: "dict[str, Any]" = {"name": "readiness", "configdb": "bound", "vtysh": None}
+    post.append(readiness)
+
+    def not_ready(failure: str) -> dict:
+        # REQ-45F-31 (R-3): in this branch only, one read of the `bgp` unit's result.
+        _rc, out = _sonic_read(rt, lab, node, _BGP_UNIT_RESULT_ARGV)
+        readiness["unit_result"] = out.strip()
+        if out.strip() == _START_LIMIT_RESULT:
+            return done(_fail_text(
+                "SONiC routing daemon was refused a start by its start limit",
+                node,
+                "the bgp unit's result is %s (`%s`)" % (_START_LIMIT_RESULT, " ".join(_BGP_UNIT_RESULT_ARGV)),
+                "the bgp unit accepts three starts in 20 minutes: boot, provisioning, and one candidate apply",
+                "bring the lab up again; one candidate apply per guest boot is supported",
+            ))
+        return done(failure)
+
+    # REQ-45F-22: ConfigDB answering, bounded, polled.
+    deadline = time.time() + _ROUTING_DAEMON_WAIT_S
+    last = "no read issued"
+    while True:
+        db, last = _read_json_object(rt, lab, node, _CONFIGDB_READY_ARGV)
+        if db is not None or time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    if db is None:
+        return not_ready(_fail_text(
+            _B8_SUMMARY, node,
+            "case: ConfigDB did not answer within %ss; last result: %s" % (_ROUTING_DAEMON_WAIT_S, last),
+            "the reload returned, but the running database never answered its read", _B8_REQUIRED))
+    readiness["configdb"] = "ok"
+
+    # REQ-45F-22: the routing daemons answering (R-B: B8's texts through the keyword parameter).
+    expected = _declared_connected_prefixes(doc) if mode == "generated" else ()
+    _value, failure = _captured(_await_routing_daemon, rt, lab, node, expected=expected, texts=_B8_TEXTS)
+    if failure is not None:
+        readiness["vtysh"] = "bound"
+        marker = "declared prefix(es) not in the table: "
+        if marker in failure:
+            readiness["missing_prefixes"] = failure.split(marker, 1)[1].split("\n", 1)[0].strip().split(", ")
+        return not_ready(failure)
+    readiness["vtysh"] = "ok"
+
+    # REQ-45F-23, -24: the read-back.
+    read_back: "dict[str, Any]" = {"name": "read_back", "value": "ok"}
+    post.append(read_back)
+    if mode == "preconfigured":
+        _value, failure = _captured(_verify_preconfigured_applied, rt, lab, node, doc)
+        if failure is not None:
+            read_back["value"] = "the shipped preconfigured verification failed"
+            return done(failure)
+    else:
+        sent, why = _read_json_object(rt, lab, node, _SENT_CANDIDATE_ARGV)
+        running = None
+        if sent is not None:
+            running, why = _running_tables(rt, lab, node, list(sent) + list(overlay))
+        diff = why or _first_difference(sent or {}, running or {}, overlay)
+        if diff:
+            read_back["value"] = diff
+            return done(_fail_text(
+                "SONiC candidate was not applied as sent",
+                node,
+                diff,
+                "the running database must hold every field of the file sent to %s, and none of the "
+                "provisioned keys that file leaves out; values are compared as strings" % _CANDIDATE_GUEST_PATH,
+                "report this with the guest's `sonic-cfggen -d --var-json <table>` output for the table named",
+            ))
+
+    # REQ-45F-26, -27: an EVPN participant's fragment, from the topology, with the shipped functions.
+    evpn: "dict[str, Any]" = {"name": "evpn_fragment", "value": "not_applicable"}
+    post.append(evpn)
+    session_set = [str(ip) for _peer, ip in (node_d.get(_EVPN_SESSION_PEERS_KEY) or [])]
+    if fragment is not None:
+        lines = [str(line) for line in (fragment.get("lines") or [])]
+        for leg, args in ((_await_session_peer_neighbors, (lines[0] if lines else "", session_set)),
+                          (_push_evpn_fragment, (lines,)),
+                          (_read_back_evpn_fragment, (lines,))):
+            _value, failure = _captured(leg, rt, lab, node, *args)
+            if failure is not None:
+                evpn["value"] = failure.splitlines()[0] if failure.strip() else "failed"
+                return done(failure)
+        evpn["value"] = "ok"
+
+    # REQ-45F-25: the session step, evidence only. Its peers are the candidate's BGP_NEIGHBOR keys.
+    table = doc.get("BGP_NEIGHBOR") if isinstance(doc.get("BGP_NEIGHBOR"), dict) else {}
+    peers = sorted({_neighbor_address(k) for k in table}, key=_address_order)
+    step: "dict[str, Any]" = {"name": "session_step", "bound_s": _ROUTING_DAEMON_WAIT_S, "peers": []}
+    post.append(step)
+    if peers:
+        evpn_peers = [ip for ip in peers if ip in set(session_set)]
+        deadline = time.time() + _ROUTING_DAEMON_WAIT_S
+        while True:
+            _rc, raw_summary = _sonic_read(rt, lab, node, _BGP_SUMMARY_ARGV)
+            states = _peers_from_summary(raw_summary)
+            caps: "dict[str, str]" = _evpn_session_reads(rt, lab, node, evpn_peers)[1] if evpn_peers else {}
+            up = [states.get(ip) == "Established" and (ip not in evpn_peers or caps.get(ip) == _EVPN_NEGOTIATED)
+                  for ip in peers]
+            if all(up) or time.time() >= deadline:
+                break
+            time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+        step["peers"] = [{"peer": ip, "established": states.get(ip) == "Established",
+                          "evpn_negotiated": (caps.get(ip) == _EVPN_NEGOTIATED) if ip in evpn_peers else None}
+                         for ip in peers]
+    return done(None)
+
+
 SONIC_PROVIDER = NosProvider(
     node_type=SONIC_NODE_TYPE,
     default_image=SONIC_DEFAULT_IMAGE,
@@ -3391,12 +3846,14 @@ SONIC_PROVIDER = NosProvider(
     convergence_wait=convergence_wait,
     # -- validation seam: SONiC collection lands at §4.5-d/-e --
     collect=collect,
-    # -- change workflow: §4.5-f (BL-P2-4.5b-2 shape) --
+    # -- change workflow: the candidate legs validate, compose and apply, wired (BL-P2-4.5b-2 shape) --
     candidate=CandidateSpec(
         subdir="sonic",
         extensions=(".json",),
         validate=candidate_validate,
-        apply=deferred_leg("candidate.apply", "§4.5-f WI-2 packet 2"),
+        apply=candidate_apply,
+        compose=candidate_compose,
+        guest_path=_CANDIDATE_GUEST_PATH,
     ),
     # -- operational legs: §4.5-d REQ-45D-19 / REQ-45D-20 (S27-R9, S27-R10) --
     status_bgp_summary=_sonic_status_bgp_summary,

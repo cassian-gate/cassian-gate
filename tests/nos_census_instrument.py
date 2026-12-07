@@ -238,8 +238,9 @@ OWNER_DISPOSITION = {
                                     "(accounted-not-moved per founder ruling A' on F-45b-C3f-1)",
     "cassian_tests.py":             "IN-CELL — parse family relocated, one-line re-import shims remain "
                                     "(REQ-45b-21; shim removal owed at §4.5-c, BL-P2-4.5b-3)",
-    "cassian_candidate.py":         "NON-GOAL — FRR candidate-apply machinery stays core until a handover "
-                                    "owns the apply leg (BL-P2-4.5b-2); subdir mapping registry-derived (REQ-45b-8)",
+    "cassian_candidate.py":         "NON-GOAL — FRR's and nft-fw's candidate-apply machinery stays core (NG-8); a "
+                                    "provider with wired candidate legs is parsed and applied through the registry "
+                                    "(REQ-45F-14); subdir mapping registry-derived (REQ-45b-8)",
     "cassian_model.py":             "STAYS — expectation derivation + validation gates; registry-derived "
                                     "vocabularies (REQ-45b-8/9/11); zero FRR-output parsing",
     "cassian_common.py":            "STAYS — NOS-neutral floor; A-H3/A-H4 re-homes + A-S6 shadowed literal",
