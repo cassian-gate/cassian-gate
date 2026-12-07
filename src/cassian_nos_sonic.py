@@ -41,6 +41,7 @@ import time
 from typing import TYPE_CHECKING, Any, Mapping
 
 from cassian_nos_types import (
+    CandidateSpec,
     CapabilityDisposition,
     CollectTarget,
     NosProvider,
@@ -58,6 +59,8 @@ from cassian_common import (
 )
 
 if TYPE_CHECKING:  # annotation-only (no runtime import of the runtime leaf)
+    from pathlib import Path
+
     from cassian_runtime_container import Runtime
 
 
@@ -3272,6 +3275,105 @@ SONIC_COLLECT_TARGETS = (
 )
 
 
+# -------------------------
+# Candidate config: the `validate` leg (REQ-45F-9 to -11, -53, -58)
+# -------------------------
+
+_CANDIDATE_VALID_DOC = ("a SONiC candidate is a config_db.json document: a JSON object "
+                        "keyed by ConfigDB table")
+_JSON_TYPE_NAMES = {list: "array", str: "string", int: "number", float: "number",
+                    bool: "boolean", type(None): "null"}
+
+
+def candidate_validate(file: "Path", node_d: dict) -> None:
+    """The candidate leg `validate(file, node_d)` (REQ-45F-9 to -11, -58).
+
+    Called by the parser at every parse site with the node's declaration as
+    that site holds it -- resolved on every entry path (REQ-45F-12, -13) --
+    before any runtime action of its path. It reads the file and nothing
+    else. Each refusal exits 2 through `_fail` and states what was wrong,
+    where (the file's path and the table or key) and what would be valid
+    (REQ-45F-53). Order: JSON (B2), object (B3), a routing-mode key in either
+    mode (B17), then the mode's own rule: a generated node refuses
+    platform-owned content (B4); a preconfigured node's candidate must carry
+    PORT and DEVICE_METADATA (B5), the completeness the resolver requires of
+    the operator's artifact. The mode is read as provisioning reads it.
+    """
+    node = str(node_d.get("name") or "")
+    try:
+        doc = json.loads(file.read_bytes())
+    except ValueError as exc:
+        _fail(
+            "SONiC candidate is not valid JSON",
+            node,
+            "%s: %s" % (file, exc),
+            "the candidate cannot be read as a config_db.json document",
+            _CANDIDATE_VALID_DOC,
+        )
+        return
+    if not isinstance(doc, dict):
+        _fail(
+            "SONiC candidate is not a JSON object",
+            node,
+            "%s: the top level is a JSON %s, not an object"
+            % (file, _JSON_TYPE_NAMES.get(type(doc), type(doc).__name__)),
+            "a config_db.json document is keyed by ConfigDB table",
+            _CANDIDATE_VALID_DOC,
+        )
+        return
+    meta = doc.get("DEVICE_METADATA")
+    localhost = meta.get("localhost") if isinstance(meta, dict) else None
+    if not isinstance(localhost, dict):
+        localhost = {}
+    # REQ-45F-58 / BR-22: the provisioning guard's keys and its presence
+    # predicate (assert_routing_mode_clean), so the keys have one source.
+    present = [k for k in _FORBIDDEN_MODE_KEYS if k in localhost]
+    if present:
+        _fail(
+            "SONiC candidate sets the routing configuration mode",
+            node,
+            "%s: %s" % (file, ", ".join("DEVICE_METADATA.localhost." + k for k in present)),
+            "the guest would source its routing configuration somewhere other "
+            "than the tables the candidate lands in, so the candidate would be "
+            "applied but not honoured",
+            "a candidate whose DEVICE_METADATA.localhost sets neither "
+            + " nor ".join(_FORBIDDEN_MODE_KEYS),
+        )
+        return
+    if str(node_d.get("sonic_mode") or "generated") == "preconfigured":
+        missing = [t for t in ("PORT", "DEVICE_METADATA") if t not in doc]
+        if missing:
+            _fail(
+                "SONiC candidate is not a complete config_db.json",
+                node,
+                "%s: no %s table" % (file, " and no ".join(missing)),
+                "on a preconfigured node the candidate is reloaded as the whole "
+                "configuration",
+                "a preconfigured node's candidate replaces the whole configuration "
+                "and carries both PORT and DEVICE_METADATA; or set sonic_mode: "
+                "generated to apply an overlay",
+            )
+        return
+    owned = []
+    for k in _PLATFORM_OWNED:
+        if k == "PORT":
+            if k in doc:
+                owned.append(k)
+        elif k in localhost:
+            owned.append("DEVICE_METADATA.localhost." + k)
+    if owned:
+        _fail(
+            "SONiC candidate carries platform-owned data",
+            node,
+            "%s: %s" % (file, ", ".join(owned)),
+            "on a generated node the platform owns the PORT table and "
+            "DEVICE_METADATA.localhost hwsku, platform and mac; the guest's own "
+            "values are kept",
+            "remove it, or set sonic_mode: preconfigured and supply a complete "
+            "config_db.json",
+        )
+
+
 SONIC_PROVIDER = NosProvider(
     node_type=SONIC_NODE_TYPE,
     default_image=SONIC_DEFAULT_IMAGE,
@@ -3290,7 +3392,12 @@ SONIC_PROVIDER = NosProvider(
     # -- validation seam: SONiC collection lands at §4.5-d/-e --
     collect=collect,
     # -- change workflow: §4.5-f (BL-P2-4.5b-2 shape) --
-    candidate=None,
+    candidate=CandidateSpec(
+        subdir="sonic",
+        extensions=(".json",),
+        validate=candidate_validate,
+        apply=deferred_leg("candidate.apply", "§4.5-f WI-2 packet 2"),
+    ),
     # -- operational legs: §4.5-d REQ-45D-19 / REQ-45D-20 (S27-R9, S27-R10) --
     status_bgp_summary=_sonic_status_bgp_summary,
     status_routes=_sonic_status_routes,

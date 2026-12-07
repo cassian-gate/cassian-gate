@@ -163,12 +163,23 @@ class CandidateSpec:
     silently unified). `validate`/`apply` are the candidate workflow legs;
     the FRR apply machinery is a NON-GOAL here (BL-P2-4.5b-2) and those legs
     carry phased-instantiation placeholders until a handover owns them.
+
+    REQ-45F-16: `validate(file, node_d)` receives the node's resolved
+    declaration; `apply(rt, lab, node, node_d, topo, file)` returns the apply
+    record. `compose` and `guest_path` are set together or not at all
+    (`validate_provider`, BR-17): with `compose`, core calls it, writes a
+    returned document canonically and sends that file's bytes to
+    `guest_path`; a `None` return sends the candidate file's own bytes. Both
+    default to None, so a keyword-built spec that names neither (FRR's,
+    nft-fw's) is unchanged.
     """
 
     subdir: str
     extensions: tuple[str, ...]
     validate: Callable[["Path", dict], None]
-    apply: Callable[["Runtime", str, str, "Path"], dict]
+    apply: Callable[["Runtime", str, str, dict, dict, "Path"], dict]
+    compose: "Callable[[Runtime, str, str, dict, dict, Path], dict | None] | None" = None
+    guest_path: "str | None" = None
 
 
 # -------------------------
@@ -318,6 +329,15 @@ def validate_provider(p: NosProvider) -> None:
             problems.append(f"{opt_leg} must be callable or None")
     if p.candidate is not None and not isinstance(p.candidate, CandidateSpec):
         problems.append("candidate must be a CandidateSpec or None")
+    if isinstance(p.candidate, CandidateSpec):
+        # REQ-45F-16 / BR-17: `compose` and `guest_path` are one pair.
+        _c = p.candidate
+        if (_c.compose is None) != (_c.guest_path is None):
+            problems.append("candidate.compose and candidate.guest_path must be set together or not at all")
+        if _c.compose is not None and not callable(_c.compose):
+            problems.append("candidate.compose must be callable or None")
+        if _c.guest_path is not None and (not isinstance(_c.guest_path, str) or not _c.guest_path):
+            problems.append("candidate.guest_path must be a non-empty str or None")
     if not isinstance(p.collect_targets, tuple):
         problems.append("collect_targets must be a tuple")
     if not isinstance(p.state_profiles, Mapping):

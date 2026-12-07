@@ -8,7 +8,8 @@ from pathlib import Path
 from typing import Any
 
 from cassian_common import die
-from cassian_model import nos_candidate_subdirs
+from cassian_model import NOS_PROVIDERS, nos_candidate_subdirs
+from cassian_nos_types import is_deferred
 from cassian_artifacts import lab_dir
 from cassian_runtime_container import Runtime
 
@@ -93,12 +94,12 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
             f"ERROR: Candidate config directory structure invalid: {cand_dir}\n"
             "Meaning: this candidate-config surface is unsupported or malformed for the current command/topology.\n"
             "Expected structure:\n"
-            "  <dir>/\n"
-            "    <node-name>/\n"
-            "      <config-files>\n"
+            "  <dir>/frr/<node>.conf\n"
+            "  <dir>/nft/<node>.nft or <dir>/nft/<node>.ruleset\n"
+            "  <dir>/sonic/<node>.json\n"
             "Support boundary:\n"
-            "  - supported current surfaces: generated FRR and nft-fw candidate files only\n"
-            "  - unsupported current surfaces: vendor NOS / sonic-vm candidate-config input\n"
+            "  - supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files\n"
+            "  - unsupported current surfaces: any other vendor NOS candidate-config input\n"
             "See operator cheat sheet for exact structure.",
             code=2,
         )
@@ -181,6 +182,54 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
 
         if nft_dir_present and not nft_any:
             _cand_misuse(f"--candidate-config: directory 'nft/' exists but contains no *.nft or *.ruleset files")
+
+    # REQ-45F-8 / -14 (BR-16): a provider whose CandidateSpec.validate is wired
+    # is parsed here, from the registry: the frr/ block's nine per-file checks
+    # in the shipped register (texts B1, with the spec's subdir, extensions and
+    # node type), then the provider's validate(file, node_d) with the node's
+    # declaration as this parse site received it (REQ-45F-12). A provider whose
+    # legs are deferred placeholders (FRR, nft-fw) keeps its literal block
+    # above, unchanged (REQ-45F-15); a deferred leg is never called here.
+    for _sub, _ntype in sorted(_subdir_types.items()):
+        _spec = NOS_PROVIDERS[_ntype].candidate
+        if _spec is None or is_deferred(_spec.validate):
+            continue
+        _exts = tuple(_spec.extensions)
+        _sub_dir = cand_dir / _sub
+        if not _sub_dir.exists():
+            continue
+        if not _sub_dir.is_dir():
+            _cand_misuse(f"--candidate-config: expected directory: {_sub_dir}")
+        _sub_any = False
+        for p in sorted(_sub_dir.iterdir(), key=lambda x: x.name):
+            if p.is_dir():
+                _cand_misuse(f"--candidate-config: unexpected directory under {_sub}/: {p.name}")
+            if p.suffix not in _exts:
+                _cand_misuse(f"--candidate-config: unsupported file under {_sub}/: {p.name} "
+                             f"(only {' or '.join(_exts)} allowed)")
+            if not _is_within_dir(p, cand_dir):
+                _cand_misuse(f"--candidate-config: path traversal detected for file: {_sub}/{p.name}")
+            if p.stat().st_size == 0:
+                _cand_misuse(f"--candidate-config: empty candidate file: {_sub}/{p.name}")
+
+            node = p.stem
+            if node not in nodes_by_name:
+                _cand_misuse(f"--candidate-config: candidate targets unknown node '{node}' (file: {_sub}/{p.name})")
+            if nodes_by_name[node].get("type") != _ntype:
+                _cand_misuse(f"--candidate-config: {_sub}/{p.name} targets node '{node}' but node.type is not '{_ntype}'")
+
+            key = (node, _ntype)
+            if key in seen:
+                _cand_misuse(f"--candidate-config: duplicate candidate for node '{node}' type '{_ntype}'")
+            _spec.validate(p, nodes_by_name[node])
+            seen.add(key)
+            saw_any = True
+            _sub_any = True
+            plan.append({"node": node, "node_type": _ntype, "source_path": str(p)})
+
+        if not _sub_any:
+            _cand_misuse(f"--candidate-config: directory '{_sub}/' exists but contains no "
+                         f"{' or '.join('*' + e for e in _exts)} files")
 
     if not saw_any:
         die(
