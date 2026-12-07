@@ -304,6 +304,11 @@ for _p in ("wf_additions_only_proof.py",  # WI-3, REQ-45E-14, §6.7.4 row 2
 for _p in ("sonic_evpn_collection_live_proof.py",):
     check(f"§4.5-e addendum 01 proof is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
+# §4.5-f WI-4 (handover §14.1 S6; founder ruling 45F-S2-R1): the two proofs C2's step runs, entered with
+# the step (REQ-45E-15). WI-6 enters the other §4.5-f proofs and the two invocation forms (REQ-45F-46).
+for _p in ("sonic_two_run_live_proof.py", "sonic_candidate_apply_live_proof.py"):
+    check(f"§4.5-f WI-4 proof is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
 # Non-vacuity (handover §15.2, negative-proof row 16): with the proof listed, an in-memory
 # gate without its step turns the existing direction red.
 _gate_nv16 = "".join(_l for _l in gate.splitlines(keepends=True)

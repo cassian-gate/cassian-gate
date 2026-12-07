@@ -1147,6 +1147,38 @@ jobs:
           trap './src/cassian.py down "$RL" || true' EXIT
           ./src/cassian.py replay "$SRC" --gate --verify-results
 
+      # §4.5-f WI-4, C2 (handover §14.1 S6, §18 C-5; REQ-45F-32, -41, -42, -44; LD-6, LD-16; founder ruling
+      # 45F-S2-R1): `cassian test --two-run` twice on one fixture, with the candidate that leaves out r1's
+      # neighbour on s1. Four boots in sequence, one SONiC guest at a time (each two-run brings its baseline
+      # lab down before its change lab comes up), one apply in each change run. Each two-run exits 1 on the
+      # change verdict, as shipped; any other code fails the step. The first bundle is copied aside because
+      # the second two-run rewrites it. P-5 compares the change runs' baseline_diff, never diff/summary.json;
+      # P-3 reads the second change run's apply record in its lab directory, which the record's
+      # composed_path names. The trap brings both labs down on every exit, so the sweep needs no entry.
+      - name: SONiC two-run with a candidate (VM) — sonic_two_run_live_proof.py (§4.5-f WI-4, REQ-45F-32/-41/-42/-44)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-change-live-baseline || true; ./src/cassian.py down sonic-change-live-change || true' EXIT
+          T=tests/fixtures/sonic-4_5f/change-live.yaml
+          C=tests/fixtures/sonic-4_5f/cand-drop-peer
+          BUNDLE=labs/clab-sonic-change-live/two_run
+          RUN1=labs/_c2_two_run_1
+          python tests/sonic_two_run_live_proof.py --lab-free
+          ./src/cassian.py validate "$T"
+          rc=0; ./src/cassian.py test --two-run --two-run-topology "$T" --candidate-config "$C" --scenario c2_session || rc=$?
+          test "$rc" -eq 1
+          rm -rf "$RUN1"
+          cp -r "$BUNDLE" "$RUN1"
+          rc=0; ./src/cassian.py test --two-run --two-run-topology "$T" --candidate-config "$C" --scenario c2_session || rc=$?
+          test "$rc" -eq 1
+          python tests/sonic_two_run_live_proof.py "$RUN1" "$BUNDLE"
+          python tests/sonic_candidate_apply_live_proof.py --vm-record labs/clab-sonic-change-live-change --mode generated --candidate "$C/sonic/s1.json"
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:
