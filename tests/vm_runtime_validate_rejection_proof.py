@@ -313,12 +313,13 @@ def main():
         _ec_cu = ""
     except SystemExit as _e:
         _ec_cu = str(_e)
-    check("P-EC copy-UNSUP is direction-accurate (guest NOS), not the falsified 'wrong entity'",
-          "copying files to or from the guest NOS" in _ec_cu and "wrong entity" not in _ec_cu)
+    check("P-EC copy-UNSUP is direction-accurate (from the guest NOS), not the falsified 'wrong entity'",
+          "copying files from the guest NOS" in _ec_cu and "wrong entity" not in _ec_cu)
     check("P-EC copy-UNSUP names substrate_copy_from as the valid substrate-side surface",
           "substrate_copy_from" in _ec_cu)
-    check("P-EC copy-UNSUP defers guest transfer to the named sub-handover",
-          "4.5-f" in _ec_cu)
+    check("P-EC copy-UNSUP names no owning item (REQ-45F-5): copy to the guest is built, reading back is not",
+          "4.5-f" not in _ec_cu
+          and "Reading a guest file back to the host is not built: no product path needs it." in _ec_cu)
 
     # ---------------------------------------------------------------- P-ROUTE (dispatch (d)(v))
     # A substrate op reaches the substrate (bare argv into the wrapper); a NOS op

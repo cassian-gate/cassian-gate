@@ -1509,21 +1509,12 @@ def _provision_preconfigured(rt: "Runtime", lab: str, node: str,
 
     payload = raw_text.replace("\r\n", "\n").replace("\r", "\n")
     payload = payload.rstrip("\n") + "\n"
-    write_cmd = ("printf '%s' " + shlex.quote(payload) + " > "
-                 + shlex.quote(_PRECONFIGURED_GUEST_PATH))
-    cp = rt.exec(lab, node, ["sh", "-c", write_cmd], check=False,
-                 capture_output=True)
-    if getattr(cp, "returncode", 1) != 0:
-        _fail(
-            "SONiC preconfigured artifact could not be staged on the guest",
-            node,
-            f"writing {_PRECONFIGURED_GUEST_PATH} exited "
-            f"{getattr(cp, 'returncode', '?')}",
-            "the artifact is supplied through the exec verb; without the "
-            "staged file `config reload -f` has nothing to apply",
-            "confirm the guest filesystem is writable at /tmp and re-run",
-        )
-        return None
+    # REQ-45F-6 (BL-P2-4.5c-13): the payload travels on stdin through the
+    # runtime's write_bytes_to_node, never in an argument, and is verified by the
+    # guest's sha256sum. A failed transfer exits 2 there (B6; BR-6), so a failed
+    # supply is a failed provision and nothing below runs.
+    rt.write_bytes_to_node(lab, node, payload.encode("utf-8"),
+                           _PRECONFIGURED_GUEST_PATH)
 
     # LD-45C-R17 R3/R10: `config reload -y -f`, never `-l`, never `config load`.
     # LD-45C-R17 R5: the returncode is deliberately NOT consulted -- it
@@ -1888,7 +1879,8 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     ONLY; `_provision_preconfigured` documents the other.
 
     SUPPLY PATH -- GENERATED PATH ONLY (R-C3-12, founder ruling): the overlay
-    reaches the guest through the supported `exec` verb -- write, then
+    reaches the guest through the runtime's `write_bytes_to_node` (REQ-45F-6)
+    -- write, then
     `config load -y`, which
     dispatches to `sonic-cfggen --write-to-db` and MERGES at field level.
     Measured by tests/sonic_within_boot_reprovision_proof.py on sonic-vm:202405
@@ -1903,8 +1895,9 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     mount is NOT used: vrnetlab resolves it to `config replace` + `config save`,
     which is wholesale replacement and is what LD-45C-2 forbids.
 
-    This does NOT use `copy_to_node`, whose REQ-45a-8/B10 UNSUP declaration for
-    vm-runtime guests stands unchanged and is §4.5-f's to lift.
+    The overlay's bytes reach the guest through the runtime's
+    `write_bytes_to_node` (REQ-45F-6): on stdin, verified by the guest's
+    sha256sum, never in an argument.
 
     SERIALIZATION: the string built here is the TRANSPORT payload, not the
     authoritative artifact. Core writes the artifact from this function's
@@ -1941,17 +1934,10 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     payload = json.dumps(overlay, indent=2, sort_keys=True, ensure_ascii=False)
     payload = payload.replace("\r\n", "\n").replace("\r", "\n").rstrip("\n") + "\n"
 
-    write_cmd = "printf '%s' " + shlex.quote(payload) + " > " + shlex.quote(_OVERLAY_GUEST_PATH)
-    cp = rt.exec(lab, node, ["sh", "-c", write_cmd], check=False, capture_output=True)
-    if getattr(cp, "returncode", 1) != 0:
-        _fail(
-            "SONiC overlay could not be staged on the guest",
-            node,
-            f"writing {_OVERLAY_GUEST_PATH} exited {getattr(cp, 'returncode', '?')}",
-            "the overlay is supplied through the exec verb; without the staged "
-            "file `config load` has nothing to merge",
-            "confirm the guest filesystem is writable at /tmp and retry",
-        )
+    # REQ-45F-6 (BL-P2-4.5c-13): the payload travels on stdin through the
+    # runtime's write_bytes_to_node, never in an argument, and is verified by the
+    # guest's sha256sum. A failed transfer exits 2 there (B6; BR-6).
+    rt.write_bytes_to_node(lab, node, payload.encode("utf-8"), _OVERLAY_GUEST_PATH)
 
     cp = rt.exec(lab, node,
                  ["sudo", "config", "load", _OVERLAY_GUEST_PATH, "-y"],

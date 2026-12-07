@@ -106,6 +106,7 @@ _RIB_JOINED = " ".join(S._RIB_ARGV)
 class FakeRuntime:
     def __init__(self, hwsku="Force10-S6000", fail_on=None, rib_script=None):
         self.calls = []
+        self.writes = []  # §4.5-f WI-1: (dst, bytes) of each write_bytes_to_node call, in order
         self._hwsku = hwsku
         self._fail_on = fail_on
         # (rc, stdout) answers to the RIB read, in order; the last repeats.
@@ -125,6 +126,17 @@ class FakeRuntime:
             rc, out = self._rib.pop(0) if len(self._rib) > 1 else self._rib[0]
             return _CP(rc=rc, out=out)
         return _CP(out="")
+
+    def write_bytes_to_node(self, lab, node, data, dst):
+        """§4.5-f WI-1 (REQ-45F-6): the supply line's verb. Recorded in the call
+        sequence where the staging write was, with its bytes kept for the legs that
+        read them; a failure exits 2, as the runtime's verb does (B6, BR-6)."""
+        import hashlib  # this file imports it further down, after the first provision call
+        self.calls.append(["write_bytes_to_node", dst])
+        self.writes.append((dst, data))
+        if self._fail_on and self._fail_on in "write_bytes_to_node " + dst:
+            raise SystemExit(2)
+        return hashlib.sha256(data).hexdigest()
 
 
 class _Clock:
@@ -194,14 +206,19 @@ applied = S.provision(rt, "lab", "s1", NODE, TOPO)
 check("R-C3-14 provision returns the mapping it applied",
       isinstance(applied, dict) and list(applied) == ["config_db.json"])
 
-_stage = [c for c in rt.calls if c[:2] == ["sh", "-c"]]
+_stage = [c for c in rt.calls if c[0] == "write_bytes_to_node"]
 _load = [c for c in rt.calls if "config" in c and "load" in c]
-check("R-C3-12 overlay is staged through the exec verb", len(_stage) == 1)
+check("R-C3-12 / REQ-45F-6 overlay is staged through write_bytes_to_node, to the shipped guest path",
+      len(_stage) == 1 and _stage[0][1] == S._OVERLAY_GUEST_PATH, "%s" % _stage)
 check("R-C3-12 overlay is applied with `config load -y`",
       len(_load) == 1 and _load[0][-1] == "-y" and "sudo" in _load[0])
 check("R-C3-12 NON-VACUITY: copy_to_node is never called",
       not any("copy" in " ".join(c) for c in rt.calls),
-      "REQ-45a-8/B10 UNSUP stands; §4.5-f owns guest file transfer")
+      "the supply line sends through write_bytes_to_node (REQ-45F-6), not copy_to_node")
+_sent = rt.writes[0][1].decode("utf-8") if rt.writes else ""
+check("REQ-45F-6 the payload is in no argument of any guest call",
+      bool(_sent) and not any(_sent in " ".join(c) for c in rt.calls),
+      "%d bytes sent on stdin" % len(_sent))
 check("R-C3-12 staging precedes apply",
       rt.calls.index(_stage[0]) < rt.calls.index(_load[0]))
 
@@ -223,9 +240,9 @@ try:
     _p = Path(_tmp) / "canonical.json"
     write_json_canonical(_p, _overlay)
     _canonical = _p.read_text(encoding="utf-8")
-    _staged = _stage[0][2]
+    _staged = rt.writes[0][1] if rt.writes else b""
     check("REQ-45C-42 transport payload is byte-identical to the canonical form",
-          _canonical in _staged,
+          _staged == _canonical.encode("utf-8"),
           "%d bytes; provider serialization does not diverge from the serializer"
           % len(_canonical))
 finally:
@@ -245,7 +262,7 @@ check("REQ-45C-5 a failed PORT probe fails loud, exit 2", _caught)
 
 _caught = False
 try:
-    S.provision(FakeRuntime(fail_on="printf"), "lab", "s1", NODE, TOPO)
+    S.provision(FakeRuntime(fail_on="write_bytes_to_node"), "lab", "s1", NODE, TOPO)
 except SystemExit as _e:
     _caught = (_e.code == 2)
 check("R-C3-12 a failed staging write fails loud, exit 2", _caught)
@@ -469,6 +486,7 @@ _leg("X7 S37-R9 NON-VACUITY: provision on a guest whose table never carries them
 # is guarded by `_eleg`: on a tree without these rules, or on a loud exit, it records a FAIL, never a traceback.
 import copy  # noqa: E402
 import hashlib  # noqa: E402
+import shlex  # noqa: E402
 import shutil  # noqa: E402
 import tempfile  # noqa: E402
 import types  # noqa: E402
@@ -696,10 +714,27 @@ def _seq_digest(calls):
     return hashlib.sha256(json.dumps(calls, sort_keys=True).encode("utf-8")).hexdigest(), len(calls)
 
 
+def _as_shipped(rt_):
+    """§4.5-f WI-1 (REQ-45F-6): the call sequence with each write_bytes_to_node call
+    re-expressed as the argv 4dc2129 sent for the same bytes to the same path
+    (`sh -c "printf '%s' <payload> > <path>"`, cassian_nos_sonic.py L1944 at 4dc2129),
+    so the digest pinned above, never recomputed, still judges every call and the
+    staged bytes."""
+    sent = iter(rt_.writes)
+    out = []
+    for c in rt_.calls:
+        if c and c[0] == "write_bytes_to_node":
+            dst, data = next(sent)
+            out.append(["sh", "-c", "printf '%s' " + shlex.quote(data.decode("utf-8")) + " > " + shlex.quote(dst)])
+        else:
+            out.append(c)
+    return out
+
+
 def _s1_sequence():
     rt_ = FakeRuntime()
     out = S.provision(rt_, "lab", "s1", NODE, TOPO)
-    return rt_.calls, out
+    return _as_shipped(rt_), out
 
 
 def _b64_sequence():
@@ -717,7 +752,9 @@ def _b64_sequence_nv():
 
 
 _eleg("B18 to B21 REQ-45E-64 regression: for the non-EVPN sonic-vm node s1, provision returns config_db.json only "
-      "and makes the guest calls measured at 9663477, in order (sha256 65c71fa6, 7 calls)", _b64_sequence)
+      "and makes the guest calls measured at 9663477, in order (sha256 65c71fa6, 7 calls); the staging write, sent "
+      "by write_bytes_to_node since §4.5-f (REQ-45F-6), is compared in the argv 4dc2129 sent for the same bytes",
+      _b64_sequence)
 _eleg("REQ-45E-64 NON-VACUITY: that comparison reads the same sequence with one guest call added as differing",
       _b64_sequence_nv)
 
@@ -865,7 +902,8 @@ def _b21_order():
     g = _EvpnGuest(_leaf_rib())
     code, err, _clk = _b21_run(g)
     c, j = g.calls, _joined(g)
-    ok = (code is None and len(c) == 12 and c[3][:2] == ["sh", "-c"] and c[4][:3] == ["sudo", "config", "load"]
+    ok = (code is None and len(c) == 12 and c[3] == ["write_bytes_to_node", S._OVERLAY_GUEST_PATH]
+          and c[4][:3] == ["sudo", "config", "load"]
           and tuple(c[5]) == S._BGP_RECONCILE_ARGV and j[6] == _RIB_JOINED and c[7] == _READBACK_ARGV
           and c[8] == _PUSH_MEASURED and c[9] == _READBACK_ARGV and j[10] == _SUMMARY_JOINED and j[11] == _NBR_JOINED
           and tuple(_READBACK_ARGV) == getattr(S, "_EVPN_RUNNING_CONFIG_ARGV", None))
@@ -886,9 +924,9 @@ def _b21_order_nv():
 def _b21_no_file():
     g = _EvpnGuest(_leaf_rib())
     code, _err, _clk = _b21_run(g)
-    writes = [c for c in g.calls if c[:2] == ["sh", "-c"]]
+    writes = [c for c in g.calls if c[0] == "write_bytes_to_node"]
     rule = S._sonic_exec_command_rule(list(_PUSH_MEASURED))
-    ok = (code is None and len(writes) == 1 and not any("advertise-all-vni" in " ".join(w) for w in writes)
+    ok = (code is None and len(writes) == 1 and not any(b"advertise-all-vni" in d for _p, d in g.writes)
           and _PUSH_MEASURED in g.calls and rule[0] is False)
     return ok, "writes %d; the operator's exec rule on the push: %r" % (len(writes), rule)
 
