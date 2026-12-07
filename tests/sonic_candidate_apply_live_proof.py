@@ -10,7 +10,8 @@ virtual clock: no lab, no guest, no wait. `--vm-record <lab dir> --mode
 generated|preconfigured --candidate <file>` (WI-2 packet 3) runs the VM legs: one
 per `sonic_mode`, each reading the apply record a real `cassian test <lab>
 --candidate-config` run wrote (S5's preconfigured apply; S6's generated apply,
-read from C2's change run). They take no boot of their own (LD-16).
+read from C2's change run). They take no boot of their own (LD-16). Each also reads
+the lab's apply folder: one apply record, the node's own (row 32; WI-6).
 
 Rows (REQ-45F-n): 17 compose-merge, compose-reads-guest-base; 18 base-unreadable,
 base-not-json, base-not-object; 19 core-writes-and-sends, no-reader; 20
@@ -27,7 +28,8 @@ failed-apply-record, failed-apply-reaches-gate, tests-not-run; 30 placement
 (in the source, and in a recorded `cassian test <lab> --candidate-config` run
 through the engine's own `cmd_test`); 31 start-limit-text,
 unit-read-only-on-failure, reconcile-unedited, no-per-boot-limit (45F-S1-R1: B12's
-detail and required clause as ruled; no product text states a per-boot apply limit); 33 no-reset;
+detail and required clause as ruled; no product text states a per-boot apply limit); 32 one-apply
+(the VM legs); 33 no-reset;
 22 no-port-without-link-claim (45F-S1-R5, -R8 (a)).
 
 Exit 0 when every leg passes; 1 on any failure; 2 without `--lab-free` or `--vm-record`.
@@ -133,6 +135,10 @@ if VM:
     _peers = [p.get("peer") for p in _st.get("peers") or []]
     check("vm %s 25: the session step is recorded (30 s bound; peers sorted by address)" % _mode,
           _st.get("bound_s") == 30 and isinstance(_st.get("peers"), list), _st)
+    _ad = _lab / "artifacts" / "apply"
+    _recs = sorted(p.name for p in _ad.glob("*.apply.json")) if _ad.is_dir() else []
+    check("vm %s 32: one apply per boot: the lab's apply folder holds one apply record, this node's" % _mode,
+          _recs == [_cand.stem + ".apply.json"], _recs)
     print("P-3 --vm-record (%s): %d passed, %d failed" % (_mode, PASSES, len(FAILS)))
     if FAILS:
         print("FAILED: " + ", ".join(FAILS))

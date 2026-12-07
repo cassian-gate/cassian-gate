@@ -13,14 +13,17 @@ merge-base step must appear at HEAD, byte for byte, as an ordered subsequence. I
 removed-line count as the check: a line inserted inside an existing step removes no line (V27a).
 
 Fails closed (ESC-5 ruling): a shallow history, an unresolvable merge-base, an unreadable merge-base
-cassian.yml, an unreadable working-tree cassian.yml, or a step split that PyYAML does not confirm is
-a FAIL. It never skips and never passes on any of them. CI's Checkout step keeps its default
+cassian.yml, an unreadable or deleted working-tree cassian.yml, or a step split that PyYAML does not
+confirm is a FAIL. It never skips and never passes on any of them, and none ends it by a traceback
+(BL-P2-4.5c-270 (2); §4.5-f WI-6, REQ-45F-46). CI's Checkout step keeps its default
 depth 1, so the CI step that runs this file fetches the base branch's history first (founder answer 5).
 
 Legs:
   A-HEAD  the working tree against the merge-base: every merge-base step present, in order.
   A-FC    fail-closed, each shown red: a depth-1 clone in a temporary directory; an unreadable
-          merge-base cassian.yml; an unresolvable merge-base.
+          merge-base cassian.yml; an unresolvable merge-base; and (§4.5-f WI-6) this file run whole
+          in a temporary full-history copy whose working-tree cassian.yml is deleted: exit 1, the
+          reason named, no traceback.
   A-NV    on in-memory copies of the working tree's cassian.yml, each shown red: a line inserted
           inside an existing step (V27a), the Checkout step given a fetch-depth, a modified step,
           two steps swapped, a step removed. An added step stays green (additions are admitted).
@@ -219,11 +222,15 @@ def _removed_line_count(old, new):
 _ok, _why = evaluate(ROOT)
 check("A-HEAD every merge-base step of %s is at HEAD byte-identical and in order" % WF_REL, _ok, "; ".join(_why))
 _rc, _mb = _git(ROOT, "merge-base", "HEAD", BASE_REF)
-with open(os.path.join(ROOT, WF_REL), encoding="utf-8") as _fh:
-    HEAD_TEXT = _fh.read()
+try:
+    with open(os.path.join(ROOT, WF_REL), encoding="utf-8") as _fh:
+        HEAD_TEXT = _fh.read()
+except OSError as _e:  # BL-P2-4.5c-270 (2): a deleted or unreadable file fails closed, never by a traceback
+    HEAD_TEXT = None
+    check("A-HEAD fail closed: %s unreadable in the working tree" % WF_REL, False, str(_e))
 _rc2, _BASE_TEXT = _git(ROOT, "show", "%s:%s" % (_mb.strip(), WF_REL)) if _rc == 0 else (1, "")
 _base_steps = parse_steps(_BASE_TEXT) if _rc2 == 0 else {}
-_head_steps = parse_steps(HEAD_TEXT)
+_head_steps = parse_steps(HEAD_TEXT) if HEAD_TEXT is not None else {}
 print("A-HEAD: merge-base %s; steps per job, merge-base %s, HEAD %s"
       % (_mb.strip()[:12] or "-", {j: len(s) for j, s in _base_steps.items()},
          {j: len(s) for j, s in _head_steps.items()}))
@@ -245,6 +252,37 @@ _ok, _why = evaluate(ROOT, head_text=HEAD_TEXT, wf_rel=".github/workflows/__abse
 check("A-FC an unreadable merge-base cassian.yml fails", not _ok and "unreadable" in " ".join(_why), "; ".join(_why))
 _ok, _why = evaluate(ROOT, head_text=HEAD_TEXT, base_ref="refs/remotes/origin/__absent_nv__")
 check("A-FC an unresolvable merge-base fails", not _ok and "merge-base" in " ".join(_why), "; ".join(_why))
+
+
+def _run_with_workflow_deleted():
+    """Run this file, whole, in a temporary full-history copy of the repository at HEAD whose working-tree
+    cassian.yml is deleted; return (exit code, output), or (None, reason) when the copy cannot be made."""
+    with tempfile.TemporaryDirectory() as td:
+        rcs = [_git(td, "init", "-q")[0],
+               _git(td, "fetch", "-q", "--no-tags", "file://" + ROOT, "+HEAD:refs/heads/nv-head",
+                    "+refs/remotes/%s:refs/remotes/%s" % (BASE_REF, BASE_REF))[0],
+               _git(td, "checkout", "-q", "nv-head")[0]]
+        if any(rcs) or not os.path.isfile(os.path.join(td, WF_REL)):
+            return None, "copy not made (rc %s)" % rcs
+        os.remove(os.path.join(td, WF_REL))
+        me = os.path.join(td, "tests", os.path.basename(__file__))
+        with open(os.path.abspath(__file__), "rb") as src, open(me, "wb") as dst:
+            dst.write(src.read())
+        try:
+            r = subprocess.run([sys.executable, "-B", me], cwd=td, capture_output=True, encoding="utf-8",
+                               errors="replace", env=dict(os.environ, PYTHONIOENCODING="utf-8"), timeout=600)
+        except (OSError, subprocess.SubprocessError) as e:
+            return None, "run failed: %s" % e
+        return r.returncode, r.stdout + r.stderr
+
+
+# The run below needs this file's own working-tree cassian.yml: in the copy it starts, that file is deleted, so the
+# copy reaches this point with HEAD_TEXT None and starts no copy of its own.
+if HEAD_TEXT is not None:
+    _rcd, _outd = _run_with_workflow_deleted()
+    check("A-FC a deleted working-tree cassian.yml fails this file run whole: exit 1, the reason named, no traceback",
+          _rcd == 1 and "unreadable in the working tree" in (_outd or "") and "Traceback" not in (_outd or ""),
+          "rc=%s; %s" % (_rcd, (_outd or "")[-300:].replace("\n", " | ")))
 
 # ---- A-NV: non-vacuity on in-memory copies ----------------------------------------------------------
 _job = next((j for j in _base_steps if j in _head_steps and len(_base_steps[j]) >= 3), None)

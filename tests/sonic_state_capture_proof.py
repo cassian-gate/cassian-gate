@@ -7,7 +7,12 @@ rule, and capture's authority boundary.
 
 `--lab-free` (WI-3) runs every leg below on the shipped modules; the one
 recorded `cassian test <lab>` pair runs on a scripted guest. No lab, no guest,
-no wait.
+no wait. `--vm-run <lab dir>` (WI-6, CI step S5) runs row 38's VM leg on the
+folder a real `cassian test <lab> --state-capture both` run wrote with the three
+SONiC profiles, on a lab that declares no test: the six captures are the pre set on
+`s1` (the run returns before the post capture), no pre/post comparison is made,
+and the engine's own verdict core holds none of their content. It takes no boot
+of its own: S5's one boot is shared with P-3's preconfigured apply (LD-16).
 
 Rows (REQ-45F-n): 35 profiles-exact, no-other-node-type; 36 one-merge-site,
 collision (B14, with a built-in and between providers), built-ins-unchanged;
@@ -20,7 +25,7 @@ and valid form.
 
 Every scratch folder is made under one temporary directory, which is removed
 on every exit path. Exit 0 when every leg passes; 1 on any failure; 2 without
-`--lab-free`.
+`--lab-free` or `--vm-run`.
 """
 from __future__ import annotations
 
@@ -42,8 +47,9 @@ REPO = Path(__file__).resolve().parents[1]
 SRC = REPO / "src"
 sys.path.insert(0, str(SRC))
 
-if "--lab-free" not in sys.argv[1:]:
-    print("usage: sonic_state_capture_proof.py --lab-free")
+VM = "--vm-run" in sys.argv[1:]
+if not VM and "--lab-free" not in sys.argv[1:]:
+    print("usage: sonic_state_capture_proof.py --lab-free | --vm-run <lab dir>")
     sys.exit(2)
 
 import cassian  # noqa: E402,F401  (the facade the engine's helpers resolve through)
@@ -457,16 +463,56 @@ def row38():
           and (r0.get("state_capture") or {}).get("enabled") is False, r0.get("state_capture"))
 
 
+def vm_run():
+    """Row 38's VM leg (S5), on the folder of a real `cassian test <lab> --state-capture both` run on a lab that
+    declares no test. The engine runs the pre capture after the candidate apply and returns before the post
+    capture (the default path's no-test return), so the six captures of the three profiles are the pre set on s1,
+    as supporting evidence; no post capture runs, so the pre/post comparison is never made; and the verdict core
+    holds none of their content."""
+    a = sys.argv[1:]
+    i = a.index("--vm-run") + 1
+    lab = Path(a[i]) if i < len(a) else Path("-")
+    rp = lab / "results.json"
+    check("vm usage: --vm-run names a run's lab folder that holds its results.json", rp.is_file(), str(rp))
+    results = json.loads(rp.read_text(encoding="utf-8")) if rp.is_file() else {}
+    vc = product_verdict_core()
+    check("38 vm: the engine's verdict core is found once, with its three helpers, and compiles", vc is not None)
+    core = vc(results) if (vc is not None and results) else None
+    sc = results.get("state_capture") or {}
+    pre = lab / "artifacts" / "state_capture" / "pre" / "s1"
+    recs = []
+    for n in range(1, 7):
+        mp, op = pre / ("cmd-%03d.json" % n), pre / ("cmd-%03d.out.txt" % n)
+        recs.append((json.loads(mp.read_text(encoding="utf-8")) if mp.is_file() else {}, op.is_file()))
+    got = [(r.get("profile"), r.get("argv"), r.get("authority"), out) for r, out in recs]
+    want = [(p, c, "supporting_evidence", True) for p, cmds in PROFILES_35.items() for c in cmds]
+    check("38 vm captures-present (S5): the run holds the six captures of the three profiles on s1, in plan order, "
+          "as supporting evidence", got == want and sc.get("mode") == "both" and sc.get("profiles") == list(PROFILES_35)
+          and (sc.get("pre") or {}).get("ran") == 6, (got, sc.get("mode"), sc.get("profiles"), sc.get("pre")))
+    sd = sc.get("state_diff") or {}
+    check("38 vm never-compared (S5): no post capture ran and no pre/post comparison was made",
+          (sc.get("post") or {}).get("ran") == 0 and not (lab / "artifacts" / "state_capture" / "post").exists()
+          and sd.get("compared") == 0 and not (lab / "artifacts" / "state-diff").exists(),
+          (sc.get("post"), {k: sd.get(k) for k in ("enabled", "compared")}))
+    blob = json.dumps(core, sort_keys=True)
+    check("38 vm core-clean (S5): the verdict core holds none of the captures' content",
+          core is not None and "state_capture" not in blob and not any(p in blob for p in PROFILES_35)
+          and not any(" ".join(c) in blob for cmds in PROFILES_35.values() for c in cmds), blob[:300])
+
+
 try:
-    row35()
-    row36()
-    row37()
-    row40()
-    row38()
+    if VM:
+        vm_run()
+    else:
+        row35()
+        row36()
+        row37()
+        row40()
+        row38()
 finally:
     shutil.rmtree(TMP, ignore_errors=True)
 
-print("P-4 --lab-free: %d passed, %d failed" % (PASSES, len(FAILS)))
+print("P-4 %s: %d passed, %d failed" % ("--vm-run" if VM else "--lab-free", PASSES, len(FAILS)))
 if FAILS:
     print("FAILED: " + ", ".join(FAILS))
     sys.exit(1)
