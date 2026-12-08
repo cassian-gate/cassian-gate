@@ -69,13 +69,13 @@ Legs:
                       and no preconfigured node is replayed; its topology is the one S7's trap
                       names.
   43  verify-results  (P-6, --replay) the replay exited 0 and was a gate replay; its output
-                      carries the artifacts line for its own lab, which the replay prints only
-                      after the --verify-results comparison, and no verification error; its
+                      carries the artifacts line for its own lab (the replay's footer, printed
+                      with or without --verify-results) and no verification error; its
                       results.json is its own run's, and its verdict core equals the source's,
                       by an independent copy of the fields the engine compares. Forced reading
                       of row 43, recorded in the Chat 3 rider: a passing comparison prints
-                      nothing of its own, so the "verify-results line" is that artifacts line,
-                      with this leg's own line.
+                      nothing of its own, so the evidence that it ran and passed is S7's pinned
+                      --verify-results with exit 0, with this leg's own line.
   NV                  each leg fails on an in-memory counter-example built from its own
                       property: a test that expects failure, a step without its bound (the
                       product's validator refuses it too), a candidate that keeps r1's key
@@ -98,12 +98,13 @@ Coverage limits (PBE-P2-8):
     spellings; a paraphrase without them is not caught.
   - The lab-free candidate leg assumes the Force10-S6000 port order; the bundle form checks
     the recorded overlays and assumes nothing.
-  - P-6 judges the replay's recorded output and artifacts and re-runs nothing. That the
-    artifacts line follows the comparison is a reading of the shipped code path
-    (cassian_engine.py L1808-L1893 at fc326ad: a passing comparison prints nothing of its own,
-    and the footer after it is the replay's only call of it; cassian_cli.py L417 prints the
-    footer for `test` alone). The step leg reads S7's text; it does not prove the runner
-    reaches the step.
+  - P-6 judges the replay's recorded output and artifacts and re-runs nothing. That exit 0
+    under S7's pinned --verify-results means the comparison ran and passed is a reading of the
+    shipped code path (cassian_engine.py L1808-L1893 at e5ceb29: the comparison sits inside the
+    `if` at L1808, a mismatch exits 1 at L1889, a missing replay results.json exits 2 at L1813,
+    and a passing comparison prints nothing of its own; the artifacts footer at L1893 lies
+    outside that `if` and prints with or without --verify-results). The step leg reads S7's
+    text; it does not prove the runner reaches the step.
 """
 import collections
 import contextlib
@@ -644,7 +645,7 @@ def replay_problems(src_results, log_text, rc, lab, rep_results):
     if GATE_MODE not in lines:
         p.append("the output is not a gate replay's (no %r line)" % GATE_MODE)
     if ("Artifacts: labs/clab-%s/" % lab) not in lines:
-        p.append("no artifacts line for labs/clab-%s/: the replay ended without reaching the comparison" % lab)
+        p.append("no artifacts line for labs/clab-%s/: the replay did not run to its footer" % lab)
     err = [line for line in lines if REPLAY_ERROR in line]
     if err:
         p.append("verification error: %s" % err[0][:160])
@@ -694,8 +695,9 @@ if REPLAY is not None:
         check("43 limits: the source is a passing run of %s that applied no candidate and holds no preconfigured node"
               % SRC_LAB, not _sp, _sp)
         _rp = replay_problems(_src_res, _log.read_text(encoding="utf-8", errors="replace"), _rc, RLAB, _rep_res)
-        check("43 verify-results: the gate replay of %s exited 0 and reached the comparison (the artifacts line for "
-              "%s, no verification error), and its verdict core equals the source's" % (_src, RLAB), not _rp, _rp)
+        check("43 verify-results: the gate replay of %s exited 0 under S7's pinned --verify-results, its output carries "
+              "the artifacts line for %s and no verification error, and its verdict core equals the source's"
+              % (_src, RLAB), not _rp, _rp)
 
 
 # ======================================================================== NV
