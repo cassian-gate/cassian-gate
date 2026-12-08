@@ -163,6 +163,31 @@ STATE_CAPTURE_PROFILES: dict[str, dict] = {
     },
 }
 
+def _state_capture_merge_provider_profiles(table: dict[str, dict], providers: Any) -> None:
+    """REQ-45F-36: the one site where every provider's `state_profiles` join the
+    profile table, as entries of the built-in shape (argv lists). A name that
+    collides with a built-in profile or with another provider's is a hard error
+    at import (B14), naming the profile and both owners. Built-in entries are
+    not changed."""
+    owners = {name: "the built-in profiles" for name in table}
+    for node_type in sorted(providers):
+        profiles = providers[node_type].state_profiles
+        for name in sorted(profiles):
+            owner = f"the '{node_type}' provider"
+            if name in owners:
+                die(
+                    f"state-capture: profile '{name}' is defined by {owners[name]} and by {owner}; "
+                    "a profile name has one owner",
+                    code=2,
+                )
+            owners[name] = owner
+            table[name] = {
+                "node_types": list(profiles[name].node_types),
+                "commands": [list(argv) for argv in profiles[name].commands],
+            }
+
+_state_capture_merge_provider_profiles(STATE_CAPTURE_PROFILES, NOS_PROVIDERS)
+
 # Hard global deny tokens (no shell metacharacters / compounds)
 _STATE_CAPTURE_DENY_TOKENS = ["|", ";", "&&", "||", ">", "<", "$(", ")", "`", "\n", "\r"]
 

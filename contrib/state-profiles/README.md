@@ -25,6 +25,20 @@ Captures interface administrative and operational state from the FRR node's netw
 
 Aggregates the routing, BGP, OSPF, and interface diagnostic surfaces of `frr-routing-basic`, `frr-bgp-basic`, `frr-ospf-basic`, and `frr-interfaces-basic` into a single 10-command capture. Use this profile when the specific FRR failure domain is unknown and you want a broad snapshot — incident triage, post-mortem evidence, AI advisory consumption — at the cost of larger captured artifacts. OSPF commands are included unconditionally; on non-OSPF topologies they produce empty or daemon-not-running output recorded non-fatally without affecting verdicts.
 
+## sonic-routing-basic
+
+Captures the IPv4 and IPv6 routing tables on the guest of a `sonic-vm` node via `vtysh -c "show ip route json"` and `vtysh -c "show ipv6 route json"`.
+
+## sonic-bgp-basic
+
+Captures BGP state on the guest of a `sonic-vm` node via `vtysh -c "show bgp summary json"` and `vtysh -c "show bgp ipv4 unicast json"`.
+
+## sonic-interfaces-basic
+
+Captures interface state on the guest of a `sonic-vm` node via `show interfaces status` and `show ip interfaces`.
+
+The three SONiC profiles are built in: they come with the SONiC provider, not from this directory. Their output is evidence only; never compared across runs: the routing and BGP commands carry timers and the image's stock peers. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`.
+
 ## Non-authoritative boundary
 
 State profiles are explicitly non-authoritative.

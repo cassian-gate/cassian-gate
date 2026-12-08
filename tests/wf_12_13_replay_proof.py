@@ -13,6 +13,11 @@ reproducible from committed artifacts (BL-§4.3-V1 / Finding B). TM-CI-1 preserv
   REQ-45E-15 (§4.5-e, ER-5, BL-P2-4.5c-64) the lockstep is two-directional: every
              listed proof appears in the gate, and every `python tests/<name>_proof.py`
              invocation in the gate is named in this file's lists.
+  REQ-45F-46 (§4.5-f WI-6, BL-P2-4.5c-270 (1)) the reverse direction also reads
+             `python3.<minor> tests/...` and flagged (`python -B tests/...`) invocations,
+             and the item's new proofs are listed.
+  REQ-45F-48 (§4.5-f WI-6) the docs step S8 is listed, strict, and uses the gate's own
+             Python setup, with no interpreter of its own.
 
 Method (PBE-1b-8): render the real cassian_tests surfaces over committed synthetic
 fixtures, twice, and assert byte-identity; non-vacuity guards against a trivial
@@ -25,6 +30,8 @@ import pathlib
 import re
 import sys
 import tempfile
+
+import yaml
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
@@ -212,10 +219,8 @@ for _p in ("probe_unusable_verdict_proof.py",  # HS-7, WI-13, PO-30 (ruling D4)
 # §4.5-e (REQ-45E-15; ER-5; BL-P2-4.5c-64, discharged by this change): the lockstep is
 # two-directional. The proofs the gate ran before §4.5-b's loop existed are entered here,
 # by the section whose step runs them, so every invocation is named. Coverage limit
-# (PBE-P2-8): the reverse direction matches `python tests/<name>_proof.py` (and
-# `python3`) as written in the gate; a proof run through an interpreter variable (the
-# (d)(2) matrix step's `"$py" tests/...`) or a script not named `*_proof.py` is outside
-# its pattern, and is covered only by the existing direction where a list names it.
+# (PBE-P2-8): the reverse direction's pattern, and what lies outside it, is stated at
+# _INVOKED_RE below (widened by §4.5-f WI-6, REQ-45F-46).
 for _s, _p in (
         ("§4.1", "bl6_observed_state_absence_render_proof.py"),
         ("§4.3", "bl_h3_8_scenarios_summary_existing_type_render_proof.py"),
@@ -304,6 +309,64 @@ for _p in ("wf_additions_only_proof.py",  # WI-3, REQ-45E-14, §6.7.4 row 2
 for _p in ("sonic_evpn_collection_live_proof.py",):
     check(f"§4.5-e addendum 01 proof is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
+# §4.5-f WI-4 (handover §14.1 S6; founder ruling 45F-S2-R1): the two proofs C2's step runs, entered with
+# the step (REQ-45E-15). WI-6 enters the other §4.5-f proofs and the two invocation forms (REQ-45F-46).
+for _p in ("sonic_two_run_live_proof.py", "sonic_candidate_apply_live_proof.py"):
+    check(f"§4.5-f WI-4 proof is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+# §4.5-f WI-6 (handover §6.7.2, §14.1 S1 to S5 and S8; REQ-45F-46, -48; founder ruling 45F-S2-R1): the item's
+# other new proofs, entered with the steps that run them (REQ-45E-15). S5 runs P-3's VM leg (listed above, at WI-4)
+# and P-4's. The docs step S8 runs no proof file; its build command is listed whole, so a gate without the step, or
+# with a build that is not strict, turns this check red (REQ-45F-48: "P-8 lists it").
+for _p in ("vm_guest_copy_proof.py",  # P-1, S1, REQ-45F-1 to -7
+           "sonic_candidate_contract_proof.py",  # P-2, S2, REQ-45F-8 to -16, -53, -58
+           "sonic_state_capture_proof.py",  # P-4, S4 (--lab-free) and S5 (--vm-run), REQ-45F-35 to -40
+           "mkdocs build --strict"):  # S8, REQ-45F-48
+    check(f"§4.5-f WI-6 entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+
+# REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
+# parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
+# gate's `python`, and the gate's setup-python steps are the two it had before §4.5-f. Coverage limit (PBE-P2-8):
+# an interpreter brought in by a command other than a setup-python action is seen only where it is the one the
+# docs step's venv is made from.
+GATE_SETUP_PYTHON = ["Setup Python (guard matrix - 3.10, 3.12)", "Setup Python (pinned)"]
+
+
+def _docs_step_problems(steps):
+    docs = [s for s in steps if "mkdocs build" in str(s.get("run") or "")]
+    p = [] if len(docs) == 1 else ["%d steps run mkdocs build, not 1" % len(docs)]
+    for s in docs:
+        if "uses" in s:
+            p.append("the docs step takes an action: %s" % s.get("uses"))
+        if not re.search(r"(?m)^\s*python -m venv\b", str(s.get("run") or "")):
+            p.append("the docs step does not make its venv with the gate's `python`")
+    setups = [s.get("name") for s in steps if "actions/setup-python" in str(s.get("uses") or "")]
+    if setups != GATE_SETUP_PYTHON:
+        p.append("the gate's setup-python steps are %s" % setups)
+    return p
+
+
+_STEPS = [s for _j in (yaml.safe_load(gate).get("jobs") or {}).values() for s in ((_j or {}).get("steps") or [])
+          if isinstance(s, dict)]
+_dp = _docs_step_problems(_STEPS)
+check("REQ-45F-48 the docs step uses the gate's own Python setup and sets up no interpreter of its own"
+      + ("" if not _dp else " (" + "; ".join(_dp) + ")"), not _dp)
+_ds = next((i for i, s in enumerate(_STEPS) if "mkdocs build" in str(s.get("run") or "")), None)
+check("NV REQ-45F-48 the docs step was found for the counter-examples", _ds is not None)
+if _ds is not None:
+    _m1 = copy.deepcopy(_STEPS)
+    _m1[_ds]["uses"] = "actions/setup-python@v5"
+    _m2 = copy.deepcopy(_STEPS)
+    _m2[_ds]["run"] = str(_m2[_ds]["run"]).replace("python -m venv", "python3.12 -m venv")
+    _m3 = copy.deepcopy(_STEPS) + [{"name": "nv second interpreter", "uses": "actions/setup-python@v5"}]
+    for _label, _ms in (("the docs step given a setup-python action", _m1),
+                        ("the docs step's venv made by another interpreter", _m2),
+                        ("a third setup-python step in the gate", _m3)):
+        check(f"NV REQ-45F-48 {_label} turns the docs-step check red", bool(_docs_step_problems(_ms)))
+check("NV REQ-45F-48 a build that is not strict turns the listed entry red",
+      "mkdocs build --strict" in gate
+      and "mkdocs build --strict" not in gate.replace("mkdocs build --strict", "mkdocs build"))
 # Non-vacuity (handover §15.2, negative-proof row 16): with the proof listed, an in-memory
 # gate without its step turns the existing direction red.
 _gate_nv16 = "".join(_l for _l in gate.splitlines(keepends=True)
@@ -312,7 +375,14 @@ check("NV REQ-45E-16 a gate without the substrate step reds the listed proof's e
       "substrate_target_preservation_proof.py" in gate
       and "substrate_target_preservation_proof.py" not in _gate_nv16)
 
-_INVOKED_RE = r"\bpython3? tests/([A-Za-z0-9_./-]+_proof\.py)\b"
+# REQ-45E-15, widened by §4.5-f WI-6 (REQ-45F-46; BL-P2-4.5c-270 (1)): the reverse direction reads every
+# `python`, `python3` or `python3.<minor>` invocation of `tests/<name>_proof.py` in the gate, with or without
+# single-dash flag groups before the path (`python -B tests/...`, `python3.11 -u tests/...`). Coverage limit
+# (PBE-P2-8): a proof run through an interpreter variable (`"python$v"`, the (d)(2) matrix step's `"$py"`),
+# after a flag that takes a separate value (`-W x`, `-X x`, `-m mod`), through another launcher (`env python`,
+# a venv's own path), or a script not named `*_proof.py`, is outside the pattern, and is covered only by the
+# existing direction where a list names it.
+_INVOKED_RE = r"\bpython(?:3(?:\.[0-9]+)?)?(?:\s+-[A-Za-z]+)*\s+tests/([A-Za-z0-9_./-]+_proof\.py)\b"
 
 
 def _unlisted(gate_text: str) -> list[str]:
@@ -338,6 +408,11 @@ _gate_nv3 = gate + "\n          python3 tests/zz_nv_unlisted_py3_proof.py\n"
 check("NV REQ-45E-15 the same holds for a `python3` invocation",
       "zz_nv_unlisted_py3_proof.py" in _unlisted(_gate_nv3)
       and "zz_nv_unlisted_py3_proof.py" not in _unlisted(gate))
+# §4.5-f WI-6 (REQ-45F-46; BL-P2-4.5c-270 (1)): the two forms the pattern did not read before.
+for _form, _nvp in (("python3.11", "zz_nv_unlisted_py311_proof.py"), ("python -B", "zz_nv_unlisted_pyb_proof.py")):
+    _g = gate + "\n          %s tests/%s\n" % (_form, _nvp)
+    check(f"NV REQ-45F-46 a `{_form} tests/...` invocation of an unlisted proof reds the reverse check",
+          _nvp in _unlisted(_g) and _nvp not in _unlisted(gate))
 
 fails = [n for n, ok in checks if not ok]
 print(f"PO-B3-fold (WF-12/13 replay): {len(checks) - len(fails)}/{len(checks)} checks passed.")

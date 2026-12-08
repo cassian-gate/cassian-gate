@@ -15,6 +15,12 @@ Non-vacuity is two-directional and controlled: MUTATION-FAIL: too-much (an argv 
 oracle rejects must not be accepted) and MUTATION-FAIL: too-little (an argv the
 oracle accepts must not be rejected), each exercised against a deliberately broken
 rule so the harness is shown capable of failing.
+
+§4.5-f WI-3 (REQ-45F-39; rows BL-P2-4.5c-222, -240): the state corpus also
+covers `sonic-vm`'s wired rule against a frozen oracle (the six argv forms of
+REQ-45F-35), in outcome and in message bytes, with its own two-directional
+mutations and a message-bytes mutation; both corpora gain the FRR deny words
+and the vtysh abbreviations row -240 names.
 """
 import shlex, sys, pathlib
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "src"))
@@ -67,6 +73,8 @@ CMDS = [
     'vtysh -c "show ip bgp" ; rm -rf /', "nft list ruleset | grep drop",
     'vtysh -c "show $(whoami)"', "echo `id`", 'vtysh -c "show ip route" > /tmp/x',
     "nft list ruleset & ", 'vtysh -c "show {a}"', "unclosed 'quote",
+    # row BL-P2-4.5c-240: vtysh abbreviations (§4.5-f WI-3)
+    'vtysh -c "sh ip bgp summary"', 'vtysh -c "sho ip route"', 'vtysh -c "conf t"', 'vtysh -c "wr mem"',
 ]
 # "sonic-vm" was removed from this corpus at §4.5-d H1-a2-i (founder ruling
 # (a), 2026-09-24). The ORACLE above is the FROZEN pre-extraction rule from
@@ -79,6 +87,8 @@ CMDS = [
 # is retained by "host" and "bogus-type". SONiC's accept/reject set is owned
 # by `tests/sonic_exec_allowlist_proof.py` (REQ-45D-5).
 # TYPES_S below is the STATE-CAPTURE leg and is NOT changed by that ruling.
+# Since §4.5-f WI-3 its `sonic-vm` cases meet SONiC's wired rule and the
+# frozen `sonic-vm` branch of ORACLE_STATE (REQ-45F-39).
 TYPES = ["frr", "nft-fw", "host", "bogus-type"]
 
 print("== corpus parity: oracle vs live decision site (allowed + reason bytes)")
@@ -182,6 +192,19 @@ def ORACLE_STATE(profile, node, node_type, argv):
             return ("die", f"state-capture: mutation command denied "
                            f"(profile '{profile}' node '{node}'): {argv!r}")
         return ("ok", "")
+    elif node_type == "sonic-vm":
+        # §4.5-f WI-3 (REQ-45F-37, -39): frozen from the handover's REQ-45F-35 and
+        # B13, not read from the provider -- exactly the six argv forms.
+        forms = (("vtysh", "-c", "show ip route json"), ("vtysh", "-c", "show ipv6 route json"),
+                 ("vtysh", "-c", "show bgp summary json"), ("vtysh", "-c", "show bgp ipv4 unicast json"),
+                 ("show", "interfaces", "status"), ("show", "ip", "interfaces"))
+        if tuple(argv) in forms:
+            return ("ok", "")
+        return ("die", "state-capture: SONiC commands must be one of the six commands of the SONiC profiles ("
+                       "vtysh -c 'show ip route json'; vtysh -c 'show ipv6 route json'; "
+                       "vtysh -c 'show bgp summary json'; vtysh -c 'show bgp ipv4 unicast json'; "
+                       "show interfaces status; show ip interfaces) "
+                       f"(profile '{profile}' node '{node}'): {argv!r}")
     else:
         return ("die", f"state-capture: unsupported node type '{node_type}' for profile '{profile}' node '{node}'")
 
@@ -206,6 +229,16 @@ ARGVS = [
     ["sysctl","-n","net.ipv4.ip_forward"], ["sysctl","-w","net.ipv4.ip_forward=1"],
     ["ip","addr"], ["ip","link"], ["ss","-tulpn"], ["ip","neigh"], ["ip","xfrm"],
     ["echo","`id`"], ["cat",">","/tmp/x"], [], ["  "], ["ok","$(whoami)"],
+    # §4.5-f WI-3: the six SONiC forms (REQ-45F-35) and their near misses (REQ-45F-37)
+    ["vtysh","-c","show ip route json"], ["vtysh","-c","show ipv6 route json"],
+    ["vtysh","-c","show bgp summary json"], ["vtysh","-c","show bgp ipv4 unicast json"],
+    ["show","interfaces","status"], ["show","ip","interfaces"],
+    ["vtysh","-c","show ip route"], ["vtysh","-c","SHOW ip route json"], ["vtysh","-c","sh ip route json"],
+    ["show","interfaces","status","Ethernet0"], ["show","ip","interface"], ["show","interfaces"],
+    ["sudo","show","ip","interfaces"], ["show","runningconfiguration","all"],
+    # row BL-P2-4.5c-240: FRR state deny words, each the first its argv meets, and an abbreviation
+    ["vtysh","-c","show write memory"], ["vtysh","-c","show clear counters"], ["vtysh","-c","show end"],
+    ["vtysh","-c","show exit"], ["vtysh","-c","show conf t"], ["vtysh","-c","sh ip bgp summary"],
 ]
 TYPES_S = ["frr", "nft-fw", "host", "sonic-vm", "bogus-type"]
 
@@ -220,16 +253,16 @@ for t in TYPES_S:
             print(f"  FAIL  type={t!r} argv={a!r}\n        oracle={exp!r}\n        live  ={got!r}")
 check(bad == 0, f"state parity over {len(TYPES_S)*len(ARGVS)} cases, 0 mismatches (got {bad})")
 
-print("== state placeholders retired (REQ-45D-7 exit criterion)")
-for t in ("frr", "nft-fw"):
+print("== state placeholders retired (REQ-45D-7 exit criterion; sonic-vm at §4.5-f WI-3, REQ-45F-37)")
+for t in ("frr", "nft-fw", "sonic-vm"):
     check(not is_deferred(M.NOS_PROVIDERS[t].state_argv_allow), f"{t} state_argv_allow is wired")
 
 print("== single decision site: no per-type branch remains for the dispatched types")
 ssrc = (pathlib.Path(__file__).resolve().parents[1] / "src" / "cassian_state.py").read_text()
 fn = ssrc[ssrc.index("def _state_capture_validate_argv_or_die("):]
 fn = fn[:fn.index("\ndef ", 1)]
-check('node_type == "frr"' not in fn and 'node_type == "nft-fw"' not in fn,
-      "frr/nft-fw branches gone from the state decision site")
+check('node_type == "frr"' not in fn and 'node_type == "nft-fw"' not in fn and 'node_type == "sonic-vm"' not in fn,
+      "frr/nft-fw/sonic-vm: no per-type branch at the state decision site")
 check('node_type == "host"' in fn, "host branch retained inline (in-file coverage limit, PBE-P2-8)")
 check("state_argv_allow(profile, node, argv)" in fn, "dispatch to provider.state_argv_allow present")
 
@@ -255,6 +288,33 @@ check(tl_s, "state harness detects an over-rejecting rule")
 _swap_s(_real_s)
 check(all(LIVE_STATE("p1","n1","frr",a) == ORACLE_STATE("p1","n1","frr",a) for a in ARGVS),
       "control: restored state rule reproduces the oracle")
+
+print("== NON-VACUITY (state leg, sonic-vm: two-directional and message bytes, with control) -- §4.5-f WI-3")
+_real_sv = M.NOS_PROVIDERS["sonic-vm"].state_argv_allow
+def _swap_sv(fn_):
+    M.NOS_PROVIDERS = type(M.NOS_PROVIDERS)({
+        **{k: (dataclasses.replace(v, state_argv_allow=fn_) if k == "sonic-vm" else v)
+           for k, v in M.NOS_PROVIDERS.items()}})
+    S.NOS_PROVIDERS = M.NOS_PROVIDERS
+
+def _sv_differs():
+    return any(LIVE_STATE("p1","n1","sonic-vm",a) != ORACLE_STATE("p1","n1","sonic-vm",a) for a in ARGVS)
+
+def _sv_other_bytes(p, n, a):
+    ok, why = _real_sv(p, n, a)
+    return (ok, why.replace("six commands", "6 commands"))
+
+_swap_sv(lambda p, n, a: (True, ""))
+print("  MUTATION-FAIL: too-much" if _sv_differs() else "  CONTROL BROKEN: too-much not detected")
+check(_sv_differs(), "sonic-vm state harness detects an over-accepting rule")
+_swap_sv(lambda p, n, a: (False, "nope"))
+print("  MUTATION-FAIL: too-little" if _sv_differs() else "  CONTROL BROKEN: too-little not detected")
+check(_sv_differs(), "sonic-vm state harness detects an over-rejecting rule")
+_swap_sv(_sv_other_bytes)
+print("  MUTATION-FAIL: message bytes" if _sv_differs() else "  CONTROL BROKEN: message bytes not detected")
+check(_sv_differs(), "sonic-vm state harness detects a refusal whose message bytes differ")
+_swap_sv(_real_sv)
+check(not _sv_differs(), "sonic-vm control: restored state rule reproduces the oracle")
 
 print("PASS" if not FAILS else "FAILED: " + "; ".join(FAILS))
 sys.exit(0 if not FAILS else 1)

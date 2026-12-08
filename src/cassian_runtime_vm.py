@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import shlex
 import subprocess
 from pathlib import Path
@@ -193,6 +194,33 @@ class VmRuntime(Runtime):
             timeout_s=timeout_s,
         )
 
+    def write_bytes_to_node(self, lab: str, node: str, data: bytes, dst: str) -> str:
+        # REQ-45F-1 (LD-3; F-LD-16 (a)): the bytes travel on the remote shell's
+        # stdin through the wrapper chain -- docker exec -i <wrapper> sshpass ...
+        # ssh ... 'cat > <dst>' -- so they appear in no argument (REQ-45F-3), and
+        # no host file and no wrapper temporary is made. REQ-45F-2 / BR-6: the
+        # guest's own sha256sum of <dst> is read from stdout only (D14: ssh's
+        # noise lines are on stderr and are never parsed) and must equal the
+        # digest of `data`. A non-zero transport exit, a digest that differs or
+        # one that cannot be read fails here, exit 2 (B6). No retry.
+        want = hashlib.sha256(data).hexdigest()
+        write = _VM_LOCALE_PIN + shlex.join(["sh", "-c", "cat > " + shlex.quote(dst)])
+        cp = self._wrapped.exec_stdin(
+            lab, node, _vm_ssh_argv(self._wrapped.node_id(lab, node), write), data
+        )
+        if cp.returncode != 0:
+            _die_transfer(node, dst, "transport exited " + str(cp.returncode))
+        got = _guest_sha256(
+            self.exec(lab, node, ["sha256sum", dst], check=False, capture_output=True), dst
+        )
+        if got is None:
+            _die_transfer(node, dst, "the guest's sha256sum could not be read")
+        if got != want:
+            _die_transfer(
+                node, dst, "digest mismatch (sent " + want[:12] + ", guest " + got[:12] + ")"
+            )
+        return want
+
     # --- lifecycle (wrapper; delegated -- Pin B / B04) ----------------------
 
     def node_id(self, lab: str, node: str) -> str:
@@ -253,11 +281,16 @@ class VmRuntime(Runtime):
         # ContainerRuntime (REQ-45a-8; pcap retrieval restored).
         return self._wrapped.copy_from_node(lab, node, src_path, dst_path, check=check)
 
-    # --- explicit-unsupported (deny-by-default -- REQ-45a-8 / B10) ---------
+    # --- guest copy: copy_to_node is built on write_bytes_to_node (REQ-45F-4);
+    # --- copy_from_node stays explicit-unsupported (deny-by-default -- REQ-45a-8 / B10)
 
     def copy_to_node(self, lab: str, node: str, src: Path, dst: str) -> subprocess.CompletedProcess:
-        _die_copy_unsupported("copy_to_node", node)
-        raise RuntimeError("unreachable")
+        # REQ-45F-4 / BR-18 (ruling 0.9 point 6): a thin use of the verb -- the
+        # file's bytes, verified on the guest. The shipped return shape is kept:
+        # rc 0 with the verified sha256 on stdout; every failure has already
+        # exited 2 inside write_bytes_to_node.
+        digest = self.write_bytes_to_node(lab, node, Path(src).read_bytes(), dst)
+        return subprocess.CompletedProcess(["write_bytes_to_node", dst], 0, stdout=digest, stderr="")
 
     def copy_from_node(
         self,
@@ -274,19 +307,57 @@ class VmRuntime(Runtime):
 
 def _die_copy_unsupported(op: str, node: str) -> None:
     """
-    REQ-45a-8 / B10: §13-grade explicit-UNSUP. Names the operation, the node, the
-    valid surface, and the deferral home. Shape mirrors the shipped exec-into gate
-    message (offending value -> "Valid:" clause -> DC §10 citation).
+    REQ-45a-8 / B10: §13-grade explicit-UNSUP. Names the operation, the node and
+    the valid surface. Shape mirrors the shipped exec-into gate message
+    (offending value -> "Valid:" clause -> DC §10 citation). REQ-45F-5: only
+    copy_from_node reaches it, exit 2; copy_to_node is built on
+    write_bytes_to_node.
     """
     die(
         "runtime." + op + ": node " + repr(node) + " has resolved runtime 'vm'; "
-        "copying files to or from the guest NOS of a vm-runtime node is NOT "
-        "SUPPORTED in this release. Bare copy_* means the NOS (addendum §4.1), "
-        "and guest file transfer is not built. Valid: give the operation a node "
+        "copying files from the guest NOS of a vm-runtime node is NOT "
+        "SUPPORTED in this release. Bare copy_* means the NOS (addendum §4.1). "
+        "Valid: give the operation a node "
         "whose resolved runtime is 'container'; for substrate-side files (the "
         "vrnetlab launcher container, e.g. pcaps) use substrate_copy_from. "
-        "Guest file transfer for vm-runtime nodes is deferred to Phase 2 §4.5-f "
-        "(DC v2.1 §10, 'Model vs runtime backend')."
+        "Reading a guest file back to the host is not built: no product path "
+        "needs it. (DC v2.1 §10, 'Model vs runtime backend').",
+        code=2,
+    )
+
+
+def _guest_sha256(cp: Any, dst: str) -> str | None:
+    """
+    REQ-45F-2: the digest the guest's `sha256sum <dst>` printed on stdout, or None.
+    The answer is exactly one line, '<64 lowercase hex>  <dst>', with exit 0;
+    stderr is never read (D14).
+    """
+    if getattr(cp, "returncode", 1) != 0:
+        return None
+    out = getattr(cp, "stdout", None)
+    if isinstance(out, bytes):
+        out = out.decode("utf-8", errors="replace")
+    lines = (out or "").splitlines()
+    if len(lines) != 1:
+        return None
+    parts = lines[0].split("  ", 1)
+    if len(parts) != 2 or parts[1] != dst:
+        return None
+    digest = parts[0]
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    return digest
+
+
+def _die_transfer(node: str, dst: str, why: str) -> None:
+    """
+    B6 (REQ-45F-2, BR-6): the transfer failed. Exit 2, naming the node, the
+    destination and which of the three checks failed.
+    """
+    die(
+        "runtime.write_bytes_to_node: guest file transfer failed: node "
+        + repr(node) + ", destination " + dst + ": " + why + ".",
+        code=2,
     )
 
 
@@ -337,6 +408,9 @@ class NodeDispatchingRuntime(Runtime):
 
     def copy_to_node(self, lab: str, node: str, src: Path, dst: str) -> subprocess.CompletedProcess:
         return self._for(node).copy_to_node(lab, node, src, dst)
+
+    def write_bytes_to_node(self, lab: str, node: str, data: bytes, dst: str) -> str:
+        return self._for(node).write_bytes_to_node(lab, node, data, dst)
 
     def copy_from_node(
         self,

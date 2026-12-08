@@ -37,15 +37,21 @@ Legs:
            §14.1: "15 (VM)-named, all keyed", fourteen with the key and the
            teardown sweep with ``always()``; read so at §4.5-d session 27 and
            recorded in the second session-27 rulings note, §3.1).
-  W-LABEL  every step whose name contains "§4.5-d" carries
-           ``if: success() || failure()`` exactly. It reaches the §4.5-d steps
-           outside the §9 table (the -32 rc=5 proof, the EVPN precheck poll and
-           the route-reflector next-hop-self proof).
+  W-LABEL  every step whose name contains one of the section labels "§4.5-d",
+           "§4.5-e" or "§4.5-f" carries ``if: success() || failure()`` exactly.
+           It reaches the §4.5-d steps outside the §9 table (the -32 rc=5 proof,
+           the EVPN precheck poll and the route-reflector next-hop-self proof)
+           and, since §4.5-f WI-6 (REQ-45F-45; BL-P2-4.5c-253), the §4.5-e and
+           §4.5-f steps. The labels are an enumerated list: a step whose name
+           carries none of them is outside this leg (PBE-P2-14), and each label
+           is shown red on counter-examples of its own under W-NV.
   W-NV     non-vacuity: on in-memory copies of the parsed steps, each leg is
            shown to FAIL on a counter-example built from its own property --
-           a key removed from a §9-named step, from a (VM)-named step and from
-           a §4.5-d-labelled step outside §9; a present §9 proof whose step is
-           renamed away; a new (VM)-named step added without a key.
+           a key removed from a §9-named step, from a (VM)-named step, from
+           a §4.5-d-labelled step outside §9 and from a step of each other
+           label; a present §9 proof whose step is renamed away; a new
+           (VM)-named step added without a key; a new step of each label
+           added without a key.
 
 Coverage limits, stated in-file (PBE-P2-8):
   - Reads .github/workflows/cassian.yml as YAML; it proves the KEY, not that a
@@ -133,8 +139,13 @@ def w_vm(steps):
     return bad, len(vm)
 
 
+# W-LABEL's sections. §4.5-e and §4.5-f since §4.5-f WI-6 (REQ-45F-45; BL-P2-4.5c-253). An enumerated list:
+# a step whose name carries none of these is outside the leg (PBE-P2-14).
+LABELS = ("§4.5-d", "§4.5-e", "§4.5-f")
+
+
 def w_label(steps):
-    lab = [s for s in steps if "§4.5-d" in str(s.get("name") or "")]
+    lab = [s for s in steps if any(l in str(s.get("name") or "") for l in LABELS)]
     bad = ["%r has if=%r" % (s.get("name"), if_of(s)) for s in lab if if_of(s) != KEY]
     return bad, len(lab)
 
@@ -170,9 +181,12 @@ print("W-VM: %d (VM)-named steps examined" % _n)
 
 # ---- W-LABEL ---------------------------------------------------------------
 _b, _n = w_label(STEPS)
-check("W-LABEL every §4.5-d-labelled step carries if: %s" % KEY, not _b, "; ".join(_b))
-check("W-LABEL at least one §4.5-d step examined (the leg was reached)", _n > 0, "labelled=%d" % _n)
-print("W-LABEL: %d §4.5-d-labelled steps examined" % _n)
+check("W-LABEL every step labelled %s carries if: %s" % (", ".join(LABELS), KEY), not _b, "; ".join(_b))
+for _l in LABELS:
+    _nl = sum(1 for s in STEPS if _l in str(s.get("name") or ""))
+    check("W-LABEL at least one %s step examined (the leg was reached for that label)" % _l, _nl > 0,
+          "labelled=%d" % _nl)
+print("W-LABEL: %d labelled steps examined (%s)" % (_n, ", ".join(LABELS)))
 
 # ---- W-NV ------------------------------------------------------------------
 def _first(steps, pred):
@@ -207,6 +221,13 @@ if None not in (_i9, _ivm, _ilab):
     _add = copy.deepcopy(STEPS) + [{"name": "SONiC new leg (VM) — x_proof.py (§4.5-d)", "run": "true"}]
     check("W-NV W-VM fails when a (VM) step is added without a key", bool(w_vm(_add)[0]))
     check("W-NV W-LABEL fails when a §4.5-d step is added without a key", bool(w_label(_add)[0]))
+    for _l in LABELS[1:]:
+        _il = _first(STEPS, lambda s, _l=_l: _l in str(s.get("name") or ""))
+        check("W-NV a %s step found" % _l, _il is not None)
+        if _il is not None:
+            check("W-NV W-LABEL fails when a %s step loses its key" % _l, bool(w_label(_unkey(STEPS, _il))[0]))
+        _addl = copy.deepcopy(STEPS) + [{"name": "new step (%s)" % _l, "run": "true"}]
+        check("W-NV W-LABEL fails when a %s step is added without a key" % _l, bool(w_label(_addl)[0]))
     _pend = w_name(STEPS, lambda f: True)[0]
     check("W-NV a not-yet-stepped §9 proof becomes a FAIL once its file exists",
           (not _p) or bool(_pend))

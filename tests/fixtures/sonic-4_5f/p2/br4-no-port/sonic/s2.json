@@ -1,0 +1,10 @@
+{
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65002",
+      "hwsku": "Force10-S6000",
+      "mac": "52:54:00:12:34:56",
+      "platform": "x86_64-kvm_x86_64-r0"
+    }
+  }
+}

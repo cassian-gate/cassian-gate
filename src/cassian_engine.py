@@ -330,6 +330,53 @@ def _provision_nos_providers(rt, lab_name: str, topo: dict) -> None:
             write_json_canonical(out_path, content)
 
 
+def _candidate_apply_via_provider(rt, lab: str, topo: dict, node: str, src: Path, spec) -> "dict[str, Any]":
+    """REQ-45F-14, -19, -20 (BR-16, BR-21): a candidate whose provider's `apply` leg is wired.
+
+    Core owns order and evidence (handover §13). The node's declaration is the
+    one the lab's resolved topology carries, with the EVPN session peers handed
+    on a shallow copy exactly as `_provision_nos_providers` hands them to
+    `provision`. Then `compose`; then core writes a returned document through
+    `write_json_canonical` to the apply directory as `<node>` + ".composed.json"
+    and sends that file's bytes, or, when `compose` returns None, the
+    candidate file's own bytes, to the spec's `guest_path`; then the
+    provider's `apply`. The composed record is evidence only: nothing reads it
+    back. A failure in `compose` or in the transfer exits through SystemExit,
+    which the candidate block records as a failed apply; after a failed
+    `compose` no bytes reach the guest.
+    """
+    node_d: dict = {}
+    for n in topo.get("nodes", []) or []:
+        if isinstance(n, dict) and str(n.get("name") or "").strip() == node:
+            node_d = n
+            break
+    evpn_sessions = fabric_evpn_session_set(topo) or {}
+    if node_d.get("type") == "sonic-vm" and node in evpn_sessions:
+        node_d = dict(node_d)
+        node_d[_EVPN_SESSION_PEERS_KEY] = [(peer, ip) for peer, ip, _rr_client in evpn_sessions[node]]
+    sent = None
+    if spec.compose is not None:
+        doc = spec.compose(rt, lab, node, node_d, topo, src)
+        composed_path = None
+        if doc is not None:
+            out = _candidate_artifacts_dir(lab) / f"{node}.composed.json"
+            out.parent.mkdir(parents=True, exist_ok=True)
+            write_json_canonical(out, doc)
+            data = out.read_bytes()
+            composed_path = str(out)
+        else:
+            data = src.read_bytes()
+        digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
+        sent = [{"name": "guest_path", "value": spec.guest_path}, {"name": "sent_sha256", "value": digest},
+                {"name": "sent_bytes", "value": len(data)}]
+        if composed_path is not None:
+            sent.append({"name": "composed_path", "value": composed_path})
+    rec = spec.apply(rt, lab, node, node_d, topo, src)
+    if sent is not None and isinstance(rec.get("post_checks"), list):
+        rec["post_checks"][0:0] = sent
+    return rec
+
+
 def _gate_hard_failure_phase(gate_phase, err_msg) -> str:
     """The phase a gate-mode hard-failure record carries.
 
@@ -10947,7 +10994,13 @@ def cmd_test(args: argparse.Namespace) -> None:
             # Always emit a per-node artifact for every attempted node.
             rec: dict[str, Any]
             try:
-                if ntype == "frr":
+                # REQ-45F-14 / BR-16: the registry first. A provider whose candidate `apply` leg is
+                # wired is applied through it; deferred legs (FRR, nft-fw) keep the literal branches
+                # below; `candidate=None` falls to the unsupported record, as shipped.
+                _cand_spec = getattr(NOS_PROVIDERS.get(ntype), "candidate", None)
+                if _cand_spec is not None and getattr(_cand_spec.apply, "cassian_deferred_leg", None) is None:
+                    rec = _candidate_apply_via_provider(rt, lab, topo, node, src, _cand_spec)
+                elif ntype == "frr":
                     rec = _candidate_apply_frr_generated_only(rt, lab, topo, node, src)
                 elif ntype == "nft-fw":
                     rec = _candidate_apply_nft(rt, lab, node, src)

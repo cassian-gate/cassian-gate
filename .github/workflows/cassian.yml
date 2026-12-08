@@ -944,6 +944,65 @@ jobs:
           ./src/cassian.py test "$TOPO"
           python -c 'import json, sys; t = json.load(open(sys.argv[1]))["tests"]; v = sorted((x["name"], x["verdict"]) for x in t); print(v); sys.exit(0 if len(v) == 2 and all(r == "pass" for _n, r in v) else 1)' "labs/clab-${LAB}/results.json"
 
+      # §4.5-f WI-6 (handover §14.1 S1 to S4, §6.7.2; REQ-45F-1 to -40): the lab-free legs of the item's four new
+      # proofs, one step each, so a red step names its proof. P-1, guest file transfer on vm-runtime nodes; P-2,
+      # the SONiC candidate contract and its registry dispatch; P-3, the SONiC candidate apply on a scripted guest
+      # (its VM legs run in S5 and S6); P-4, the SONiC state-capture profiles, argv rule and authority boundary (its
+      # VM leg runs in S5). Each proof is entered in the lockstep list in this commit (REQ-45E-15, REQ-45F-46).
+      # Additions only (REQ-45F-47).
+      - name: guest file transfer proof — vm_guest_copy_proof.py (§4.5-f WI-6, S1, REQ-45F-1 to -7)
+        if: success() || failure()
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python tests/vm_guest_copy_proof.py
+
+      - name: SONiC candidate contract proof — sonic_candidate_contract_proof.py (§4.5-f WI-6, S2, REQ-45F-8 to -16, -53, -58)
+        if: success() || failure()
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python tests/sonic_candidate_contract_proof.py
+
+      - name: SONiC candidate apply proof, lab-free legs — sonic_candidate_apply_live_proof.py (§4.5-f WI-6, S3, REQ-45F-17 to -31, -33)
+        if: success() || failure()
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python tests/sonic_candidate_apply_live_proof.py --lab-free
+
+      - name: SONiC state capture proof, lab-free legs — sonic_state_capture_proof.py (§4.5-f WI-6, S4, REQ-45F-35 to -38, -40)
+        if: success() || failure()
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          python tests/sonic_state_capture_proof.py --lab-free
+
+      # §4.5-f WI-6 (handover §14.1 S8, §18 C-7; REQ-45F-48; BL-P2-4.6-10): the docs build, strict, on every gate
+      # run. The docs dependencies go into a venv made from the gate's pinned interpreter (`python`, set up above),
+      # so they stay out of the interpreter the other steps use, and no other interpreter is set up. The site is
+      # written under the runner's temporary folder, outside the checkout. Lab-free. Additions only (REQ-45F-47).
+      - name: docs build, strict — mkdocs build --strict (§4.5-f WI-6, S8, REQ-45F-48)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+        run: |
+          set -euo pipefail
+          V="$RUNNER_TEMP/docs-venv"
+          python -m venv --clear "$V"
+          "$V/bin/python" -m pip install --upgrade pip
+          "$V/bin/python" -m pip install -r requirements-docs.txt
+          "$V/bin/python" -m mkdocs build --strict --site-dir "$RUNNER_TEMP/docs-site"
+
       # §4.5-d VM-1 -- scope §9 row 15: one fixture, one boot, one declared FRR<->SONiC
       # session carrying REQ-45D-8 first, then -1, -16 and -19 (S29-R5), and the two
       # §15.2 negatives. The proof drives `cassian test --name` and `cassian status`
@@ -1146,6 +1205,91 @@ jobs:
           RL="sonic-evpn-live-replay-$(sha256sum "$SRC/topology.resolved.yaml" | cut -c1-8)"
           trap './src/cassian.py down "$RL" || true' EXIT
           ./src/cassian.py replay "$SRC" --gate --verify-results
+
+      # §4.5-f WI-4, C2 (handover §14.1 S6, §18 C-5; REQ-45F-32, -41, -42, -44; LD-6, LD-16; founder ruling
+      # 45F-S2-R1): `cassian test --two-run` twice on one fixture, with the candidate that leaves out r1's
+      # neighbour on s1. Four boots in sequence, one SONiC guest at a time (each two-run brings its baseline
+      # lab down before its change lab comes up), one apply in each change run. Each two-run exits 1 on the
+      # change verdict, as shipped; any other code fails the step. The first bundle is copied aside because
+      # the second two-run rewrites it. P-5 compares the change runs' baseline_diff, never diff/summary.json;
+      # P-3 reads the second change run's apply record in its lab directory, which the record's
+      # composed_path names. The trap brings both labs down on every exit, so the sweep needs no entry.
+      - name: SONiC two-run with a candidate (VM) — sonic_two_run_live_proof.py (§4.5-f WI-4, REQ-45F-32/-41/-42/-44)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-change-live-baseline || true; ./src/cassian.py down sonic-change-live-change || true' EXIT
+          T=tests/fixtures/sonic-4_5f/change-live.yaml
+          C=tests/fixtures/sonic-4_5f/cand-drop-peer
+          BUNDLE=labs/clab-sonic-change-live/two_run
+          RUN1=labs/_c2_two_run_1
+          python tests/sonic_two_run_live_proof.py --lab-free
+          ./src/cassian.py validate "$T"
+          rc=0; ./src/cassian.py test --two-run --two-run-topology "$T" --candidate-config "$C" --scenario c2_session || rc=$?
+          test "$rc" -eq 1
+          rm -rf "$RUN1"
+          cp -r "$BUNDLE" "$RUN1"
+          rc=0; ./src/cassian.py test --two-run --two-run-topology "$T" --candidate-config "$C" --scenario c2_session || rc=$?
+          test "$rc" -eq 1
+          python tests/sonic_two_run_live_proof.py "$RUN1" "$BUNDLE"
+          python tests/sonic_candidate_apply_live_proof.py --vm-record labs/clab-sonic-change-live-change --mode generated --candidate "$C/sonic/s1.json"
+
+      # §4.5-f WI-5, C4 (handover §14.1 S7, §18 C-6; REQ-45F-43; scope 9.1; F-LD-9 (a)): a gate replay of C2's
+      # baseline with --verify-results, in a step of its own after C2's trap has brought its labs down, so two
+      # SONiC guests are never up together; one boot, no apply. The baseline is copied aside first. The replay
+      # deploys its own lab, named by the engine `<name>-replay-<sha8 of topology.resolved.yaml>`, and the trap
+      # downs it by that name on every exit. A passing comparison prints nothing of its own, so P-6 (in P-5's
+      # script) reads the replay's output and exit code: exit 0, the artifacts line the replay prints only after
+      # the comparison, no verification error, and the replay's verdict core equal to the source's. Its limits:
+      # no candidate is re-applied (the baseline applied none) and no preconfigured node is replayed.
+      - name: SONiC gate replay of the two-run baseline (VM) — cassian replay --gate --verify-results (§4.5-f WI-5, REQ-45F-43)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          SRC=labs/_c4_replay_src
+          LOG=labs/_c4_replay.log
+          rm -rf "$SRC"
+          cp -r labs/clab-sonic-change-live/two_run/baseline "$SRC"
+          test -f "$SRC/results.json"
+          test -f "$SRC/topology.resolved.yaml"
+          RL="sonic-change-live-baseline-replay-$(sha256sum "$SRC/topology.resolved.yaml" | cut -c1-8)"
+          trap './src/cassian.py down "$RL" || true' EXIT
+          rc=0; ./src/cassian.py replay "$SRC" --gate --verify-results 2>&1 | tee "$LOG" || rc=$?
+          python tests/sonic_two_run_live_proof.py --replay "$SRC" "$LOG" "$rc"
+
+      # §4.5-f WI-6 (handover §14.1 S5, §18 C-4; REQ-45F-20, -24, -29, -32, -38; LD-16): one boot of the
+      # preconfigured fixture and one apply of S5's preconfigured candidate, in one `cassian test` run that also
+      # captures the three SONiC profiles. `both`, the step's named alternative to `post`: the fixture declares no
+      # test, and a run with no test returns before the post capture, so `post` would capture nothing; the pre
+      # capture runs after the candidate apply and before that return, and the pre/post comparison, which only the
+      # post capture runs, is never reached (REQ-45F-38). P-3 reads the run's apply record (the operator's own
+      # bytes, no composed record, one apply record in the lab); P-4 reads the run's captures and results.json (the
+      # six captures, as supporting evidence; no post capture and no comparison; a verdict core with none of their
+      # content). In a step of its own after S7, so two SONiC guests are never up together; the trap brings the
+      # lab down on every exit, and the sweep below already names this lab. Additions only (REQ-45F-47).
+      - name: SONiC preconfigured candidate apply with state capture (VM) — sonic_candidate_apply_live_proof.py, sonic_state_capture_proof.py (§4.5-f WI-6, S5, REQ-45F-20/-24/-29/-32/-38)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-preconfigured-boot || true' EXIT
+          LAB=sonic-preconfigured-boot
+          C=tests/fixtures/sonic-4_5f/p3/preconfigured
+          ./src/cassian.py up topologies/sonic-preconfigured-boot.yaml --reconfigure
+          ./src/cassian.py test "$LAB" --candidate-config "$C" --state-capture both --state-profile sonic-routing-basic --state-profile sonic-bgp-basic --state-profile sonic-interfaces-basic
+          python tests/sonic_candidate_apply_live_proof.py --vm-record "labs/clab-$LAB" --mode preconfigured --candidate "$C/sonic/s1.json"
+          python tests/sonic_state_capture_proof.py --vm-run "labs/clab-$LAB"
 
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()

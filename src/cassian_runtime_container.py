@@ -1554,6 +1554,22 @@ class Runtime:
         """
         raise NotImplementedError
 
+    def write_bytes_to_node(self, lab: str, node: str, data: bytes, dst: str) -> str:
+        """
+        REQ-45F-1 (LD-3): write `data` to `dst` on the node's NOS and return the
+        sha256 the NOS read back. VmRuntime implements it for vm-runtime guests.
+        Every other runtime refuses explicitly, exit 2 (B16): a container node
+        takes copy_to_node. No product path calls it for a container node.
+        """
+        die(
+            "runtime.write_bytes_to_node: node " + repr(node) + " has resolved "
+            "runtime 'container'; this verb writes bytes to the guest NOS of a "
+            "vm-runtime node and is not implemented for this runtime. Valid: use "
+            "copy_to_node for a container node.",
+            code=2,
+        )
+        raise RuntimeError("unreachable")
+
     def is_running_id(self, node_id: str) -> bool:
         """
         Return True if the runtime instance identified by node_id exists and is running.
@@ -1626,6 +1642,27 @@ class ContainerRuntime(Runtime):
 
         # Non-interactive calls: capture output by default so helpers can parse stdout
         return run(argv, check=check, capture_output=capture_output, timeout_s=timeout_s)
+
+    def exec_stdin(
+        self,
+        lab: str,
+        node: str,
+        cmd: list[str],
+        data: bytes,
+        timeout_s: float | None = None,
+    ) -> subprocess.CompletedProcess:
+        """
+        REQ-45F-7 (LD-3): run `cmd` in the node's container with `data` on its
+        stdin (`docker exec -i`), output captured as bytes. A new method, not a
+        parameter: no exec or substrate_exec signature changes, and
+        cassian_common.run, which has no stdin, is not edited. Its one caller is
+        VmRuntime.write_bytes_to_node. The argv is echoed as run() echoes it.
+        """
+        import cassian_common
+        argv = ["docker", "exec", "-i", self.node_id(lab, node), *cmd]
+        if not cassian_common.QUIET_RUN:
+            print("+", " ".join(argv))
+        return subprocess.run(argv, input=data, capture_output=True, timeout=timeout_s, check=False)
     
     def copy_from_node(
         self,

@@ -43,7 +43,8 @@ The rejection is explicit and names the valid surface: give the referencing node
 
 Copying is stated honestly rather than approximated:
 
-- **`copy_*` to/from the guest NOS is UNSUPPORTED on vm-runtime nodes** and is deferred to §4.5-f. The guest-file direction is not available in this release.
+- **`copy_to_node` to the guest NOS works on vm-runtime nodes**: the bytes go to the guest on the remote shell's stdin, through the wrapper, and are checked against the guest's `sha256sum`; a transfer that fails or does not match exits `2`.
+- **`copy_from_node` from the guest NOS is not supported**: reading a guest file back to the host is not built, because no product path needs it.
 - **`substrate_copy_from` works** — it retrieves a file from the vrnetlab wrapper (the substrate), not the guest.
 - **`substrate_copy_to` is intentionally absent** — it is demand-led and not shipped until a concrete need appears.
 

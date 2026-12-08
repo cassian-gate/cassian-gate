@@ -238,19 +238,20 @@ OWNER_DISPOSITION = {
                                     "(accounted-not-moved per founder ruling A' on F-45b-C3f-1)",
     "cassian_tests.py":             "IN-CELL — parse family relocated, one-line re-import shims remain "
                                     "(REQ-45b-21; shim removal owed at §4.5-c, BL-P2-4.5b-3)",
-    "cassian_candidate.py":         "NON-GOAL — FRR candidate-apply machinery stays core until a handover "
-                                    "owns the apply leg (BL-P2-4.5b-2); subdir mapping registry-derived (REQ-45b-8)",
+    "cassian_candidate.py":         "NON-GOAL — FRR's and nft-fw's candidate-apply machinery stays core (NG-8); a "
+                                    "provider with wired candidate legs is parsed and applied through the registry "
+                                    "(REQ-45F-14); subdir mapping registry-derived (REQ-45b-8)",
     "cassian_model.py":             "STAYS — expectation derivation + validation gates; registry-derived "
                                     "vocabularies (REQ-45b-8/9/11); zero FRR-output parsing",
     "cassian_common.py":            "STAYS — NOS-neutral floor; A-H3/A-H4 re-homes + A-S6 shadowed literal",
     "cassian.py":                   "STAYS — facade re-export surface only; no FRR logic defined",
     "cassian_runtime_container.py": "STAYS — substrate + vty(); frozen (REQ-45b-P7); one _normalize_prefix shim",
     "cassian_ai.py":                "STAYS — advisory/AI prose; NOS-agnostic, no FRR execution path",
-    "cassian_cli.py":               "ZERO-TOUCH — argparse surface (A-S6: vty help-text improvement is a docs residual)",
+    "cassian_cli.py":               "STAYS — argparse surface; its help text names the candidate directory contract (frr/, nft/, sonic/; REQ-45F-49)",
     "cassian_artifacts.py":         "STAYS — artifact mechanics; NOS-agnostic",
     "cassian_import.py":            "STAYS — importer; NOS-agnostic",
     "cassian_runtime_vm.py":        "STAYS — VM runtime backend (§4.5-a); node_runtime_map model-homed (REQ-45b-12)",
-    "cassian_state.py":             "STAYS — state capture; state leg deferred to §4.5-d",
+    "cassian_state.py":             "STAYS — state capture; provider state profiles merged at one site (REQ-45F-36), each provider's state argv rule read from the registry",
     "cassian_two_run.py":           "STAYS — two-run comparison; NOS-agnostic",
 }
 undispositioned, per_owner = [], {}

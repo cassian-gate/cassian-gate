@@ -292,7 +292,7 @@ def _two_run_populate_baseline_diff(results_path: Path, summary: dict[str, Any])
 
 
 def _cmd_test_two_run(args: argparse.Namespace) -> None:
-    from cassian import cmd_up, cmd_test, cmd_collect, cmd_down, _candidate_parse_dir_or_die, ensure_valid_topology
+    from cassian import cmd_up, cmd_test, cmd_collect, cmd_down, _candidate_parse_dir_or_die, ensure_valid_topology, resolve_topology
     base_topo_path = _two_run_load_yaml_path(str(getattr(args, "two_run_topology")))
     topo = load_yaml(base_topo_path) or {}
     if not isinstance(topo, dict):
@@ -315,7 +315,10 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
 
     # Pre-validate candidate dir *before any runs* so we fail fast without deploying labs.
     # This enforces the "recognized inputs exist" invariant and gives a deterministic error.
-    _candidate_parse_dir_or_die(topo, cand_dir)
+    # REQ-45F-13: the parse receives the validated, resolved topology, so a provider's
+    # validate(file, node_d) sees the node's resolved declaration (REQ-45F-12).
+    ensure_valid_topology(topo)
+    _candidate_parse_dir_or_die(resolve_topology(topo, topo_path=base_topo_path), cand_dir)
 
     # Bundle root (stable)
     bundle_root = LABS_DIR / f"clab-{base_name}" / "two_run"

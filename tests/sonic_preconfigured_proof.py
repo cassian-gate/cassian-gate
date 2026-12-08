@@ -664,6 +664,13 @@ def main():
                 stderr = ""
             return _CP()
 
+        def write_bytes_to_node(self, lab, node, data, dst):
+            # §4.5-f WI-1 (REQ-45F-6): the supply line's verb, recorded where the
+            # staging write was, so (8c) still observes it; answers the digest.
+            import hashlib
+            self.sent.append(["write_bytes_to_node", dst])
+            return hashlib.sha256(data).hexdigest()
+
     applied = None
     S.probe_facts, S.gen_node_config = _pf, _gnc
     rt = _Rt()
