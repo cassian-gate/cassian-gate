@@ -1,0 +1,818 @@
+#!/usr/bin/env python3
+"""HS-8 -- unusable-read sweep proof (Stage-1 gap item (d)(2), WI-15 script 2; PO-32, REQ-S1D2-42, C-32).
+
+Founder rulings: S1D2-S9-R1 to -R6 (rulings note 17); S1D2-S10-R6 (rulings note 21); S1D2-S18-R1 to -R5
+(rulings note 31); the shared unusable-read rule of S1D2-S1-R18 (rulings note 4).
+
+REQ-S1D2-42 (S1D2-S18-R2: the text of rulings note 17 section 4 reading 4, where `-R1` is S1D2-S9-R1): "on every
+check and node type the catalogue marks implemented, on the test path and in scenario `wait_for`, a read that
+produced no answer (`-R1`) fails whatever `expect` says and carries evidence `read_unusable`; an answer in the
+reader's format keeps its verdict. Failure: any such cell passes, or an answering read changes verdict."
+
+Legs
+  F  FORMAT   the in-file FORMAT table declares the reader's format of exactly the cells the catalogue marks
+              implemented: a cell missing from it, or an entry for a cell that is not implemented, fails the proof.
+  S  SWEEP    every implemented (check, node type) cell on the test path, under both expects, in each failure mode
+              its declared format admits: the read raised; it exited 255 with a stderr line; and, for a JSON reader
+              only, output that is not JSON and empty output (S1D2-S9-R4; S1D2-S10-R6 (i), (iii)). A cell that
+              PASSES is a silent false pass and fails the proof. A raise or a non-zero exit is loud: counted, not
+              judged (S1D2-S9-R4). A cell the harness cannot drive fails the proof.
+  W  WAIT     every type wait_for_predicate dispatches (read from its source), on every node type where that check
+              is implemented, the same modes, under both expects: a step that PASSES fails the proof.
+  U  UNUSABLE every test-path cell recorded `fail` carries evidence `read_unusable`.
+  A  ANSWER   every answer the in-file ANSWERS table gives a json or text cell (output in that reader's own format,
+              which the reader classifies as answered), on the test path and in wait_for, under both expects: the
+              outcome on the live code equals the outcome with `_read_unusable` disabled, no record carries
+              `read_unusable`, and every cell reaches a verdict on at least one of its answers (S1D2-S18-R3).
+  A2 SHAPE    S1D2-S18-R5: on every implemented interface_state cell, valid JSON outside that reader's own format
+              (`{}`, `[]`, a list of two interfaces, an operstate outside the seven kernel values) is no answer: it
+              fails under both expects and carries `read_unusable`; with `_read_unusable` disabled, `expect: fail`
+              passes on it (the leg's control).
+  R  RENDER   every unanswered test-path cell whose record is a collection failure, rendered through the real
+              cassian_tests._format_test_summary: its `<type> collection failed on '<node>': <reason>` line, and,
+              for an invariant record, no observed_state and the absence block (E4; S1D2-S18-R4).
+  B  READ-BACK §4.5-e addendum 01, rule B22 (rows 79, 80, 86 and 104; S2-4; D-5): through the engine's own
+              evaluation, the session kind and the three JSON route kinds on sonic-vm, under both expects, with the
+              guest's running configuration answered (a) without the EVPN block: a collection-failure record whose
+              `error` is `<kind> collection failed on 'n1': ` and U8 (row 80), `read_unusable` in its evidence, no
+              exit 2, the handler's read never issued, and the observation's one read-back marker in the list the
+              engine reads (`read_back_marker`, `mac` None, `vni` None), with no marker in the record (row 104);
+              (b) with the block: the handler's read follows (row 79's positive); (c) with no answer (a non-zero
+              exit; nothing printed): a collection failure with that read's own reason (row 86, R3). The marker
+              removed from the not-found observation, for the session kind and `evpn_vni_route_present`: the
+              evaluation ends with the misuse exit, 2 -- this leg is RED if that exit does not occur (row 104's
+              negative, R.4). The fifth handler, the text leg, at provider level: its running-configuration read
+              without the block, or with no answer, gives no record and the read's reason in `data.parse_error`, with
+              no marker (D-5); core never reads the text leg's usability flag, so it has no cell through the engine
+              (S2-4). SONiC's neighbour read (row 86): with the running configuration and the summary answered,
+              the neighbour read with a non-zero exit, output that is not JSON and nothing printed is a collection
+              failure whose reason names the read and the peer (45E-S14-R2, -R3). FRR's neighbour read (row 86; rule
+              B27, REQ-45E-82): on an frr vantage, with the summary answered, the same three modes are a collection
+              failure with the same reasons, under both expects; answered with the family negotiated, it is not
+              (the cell's control).
+  M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
+              `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
+              helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
+              (`ip -4 route show`, a text reader no shared decision covers) declares every completed read answered,
+              by an anchored one-line edit of its source. Each mutant must make named cells pass silently and its
+              sweep fail; the unmutated sweep above is the control (S1D2-S18-R3, C-32).
+
+Coverage limits (PBE-P2-8), stated so a PASS is not read as more than it is:
+  1. A mock runtime and one two-node topology stub (n1 of the type under test, n2 an frr peer). No device, no
+     lab; what a real device prints when a read gives no answer is not exercised here.
+  2. FORMAT is a hand declaration, bound to the catalogue's implemented cells by leg F but not derived from the
+     readers' code: a reader whose declared format is wrong is swept in the wrong modes.
+  3. The text reader (FRR route_prefix, `ip -4 route show`) is swept for a raise and exit 255 only: for it, empty
+     output is the route's absence, an answer (S1D2-S10-R6 (i)), and any text is in its format.
+  4. ping, tcp and exec are swept for a raise and exit 255 only; their unusable-read texts are WI-13's and
+     WI-14's, rendered by HS-7 (tests/probe_unusable_verdict_proof.py), not by leg R.
+  5. Loud cells are counted, not judged: a raise escaping the check function or an exit 2 (rows BL-P2-S1D2-45 and
+     -53). A wait_for with expect: pass that never succeeds no longer raises TypeError: row BL-P2-4.5c-243 is
+     fixed in the 4.5-e base (REQ-45E-12, rule B06), and such a wait is a failed outcome.
+  6. Each mutant shows that the sweep fails when that one decision is disabled. A future site that bypasses every
+     shared decision is caught by the sweep itself on the live code, not by a mutant.
+  7. Leg A's answers are the ANSWERS table's, one to three per cell, hand-written in each reader's format; other
+     in-format answers (a "no BGP instance" body, a table with many rows) are not swept. A wait_for with
+     expect: pass on an answer that never satisfies it is a failed outcome, no longer a TypeError (row
+     BL-P2-4.5c-243, fixed by REQ-45E-12): compared, not judged.
+  8. The failure modes are injected at the runtime's exec seam. A read that does not go through rt.exec is not
+     reached by any mode, and is visible here only as a cell that does not fail.
+  10. §4.5-e addendum 01 (rule B22): a SONiC EVPN cell's first read is the running-configuration read, a text read;
+     legs S and W fail every read, so they meet that read only. The handler's own reads are met through leg B (the
+     neighbour read) and leg A, where the running configuration (and, for the session kind, the summary) is
+     answered from FIXED. The running configuration is hand-written in the guest's form (probe record 01 §7); the
+     committed captures are COLL's. Row 86's FRR neighbour read landed with FRR's EVPN session fix (rule B27,
+     REQ-45E-82 to -85), not with rule B22; it too is met in leg B only, with the summary answered.
+  9. JSON in the wrong shape is not a sweep mode. Whether it is an answer is the reader's own declaration
+     (probe_ok, S1D2-S18-R5); this proof meets it in leg A2 for interface_state, and where ANSWERS avoids `{}`
+     because a reader's format rules it out.
+
+usage: python tests/unusable_read_sweep_proof.py           (the proof; PYTHONPATH=src, from the repo root)
+       python tests/unusable_read_sweep_proof.py --cells   (prints the implemented cells, for FORMAT)
+       python tests/unusable_read_sweep_proof.py --mutant <name>   (leg M's child; a name in MUTANTS)
+"""
+import ast
+import collections
+import contextlib
+import inspect
+import io
+import os
+import subprocess
+import sys
+import textwrap
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SRC = ROOT / "src"
+sys.path.insert(0, str(SRC))
+
+import cassian_catalogue as C  # noqa: E402
+import cassian_engine as E  # noqa: E402
+import cassian_nos_frr as NOS_FRR  # noqa: E402
+import cassian_nos_sonic as NOS_SONIC  # noqa: E402
+import cassian_tests as T  # noqa: E402
+
+# The reader's format of every (check, node type) cell the catalogue marks implemented (leg F binds it).
+#   json  -- a JSON reader: swept for raise, exit 255, output that is not JSON and empty output
+#   text  -- a text reader: swept for raise and exit 255 (coverage limit 3)
+#   probe -- the ping/tcp dataplane probe: raise and exit 255 (coverage limit 4)
+#   exec  -- a user-declared command: raise and exit 255 (coverage limit 4)
+FORMAT = {
+    ("bgp_as_path", "frr"): "json", ("bgp_as_path", "sonic-vm"): "json",
+    ("bgp_community", "frr"): "json", ("bgp_community", "sonic-vm"): "json",
+    ("bgp_localpref_equals", "frr"): "json", ("bgp_localpref_equals", "sonic-vm"): "json",
+    ("bgp_med_equals", "frr"): "json", ("bgp_med_equals", "sonic-vm"): "json",
+    ("bgp_neighbor", "frr"): "json", ("bgp_neighbor", "sonic-vm"): "json",
+    ("bgp_session_up", "frr"): "json", ("bgp_session_up", "sonic-vm"): "json",
+    ("evpn_bgp_session_up", "frr"): "json",
+    ("evpn_mac_route_absent", "frr"): "json",
+    ("evpn_mac_route_present", "frr"): "json",
+    ("evpn_mac_route_valid", "frr"): "json",
+    ("evpn_vni_route_present", "frr"): "json",
+    # §4.5-e addendum 01, rule B26: the four kinds SONiC declares. Each first reads the running configuration (rule
+    # B22, a text read; coverage limit 10), then the handler's JSON read.
+    ("evpn_bgp_session_up", "sonic-vm"): "json", ("evpn_mac_route_absent", "sonic-vm"): "json",
+    ("evpn_mac_route_present", "sonic-vm"): "json", ("evpn_vni_route_present", "sonic-vm"): "json",
+    ("exec", "frr"): "exec", ("exec", "nft-fw"): "exec", ("exec", "sonic-vm"): "exec",
+    ("interface_state", "frr"): "json", ("interface_state", "nft-fw"): "json",
+    ("ospf_neighbor_up", "frr"): "json",
+    ("ping", "frr"): "probe", ("ping", "nft-fw"): "probe", ("ping", "sonic-vm"): "probe",
+    ("route_absent", "frr"): "json", ("route_absent", "sonic-vm"): "json",
+    ("route_advertised_to", "frr"): "json", ("route_advertised_to", "sonic-vm"): "json",
+    ("route_not_advertised_to", "frr"): "json", ("route_not_advertised_to", "sonic-vm"): "json",
+    ("route_prefix", "frr"): "text", ("route_prefix", "sonic-vm"): "json",
+    ("route_present", "frr"): "json", ("route_present", "sonic-vm"): "json",
+    ("tcp", "frr"): "probe", ("tcp", "nft-fw"): "probe",
+}
+
+MODES = {"json": ("raise", "rc255", "garbage", "empty"), "text": ("raise", "rc255"),
+         "probe": ("raise", "rc255"), "exec": ("raise", "rc255")}
+EXPECTS = ("pass", "fail")
+
+# Leg A's answers: output in the reader's own format, which the reader classifies as answered (probe_ok True,
+# S1D2-S9-R2). A json cell answers `{}` and the text cell empty output (the route's absence, S1D2-S10-R6 (i)),
+# except where the reader's format rules `{}` out or `{}` ends before a verdict:
+IFACE_UP = '[{"ifname": "eth1", "flags": ["BROADCAST", "UP", "LOWER_UP"], "operstate": "UP"}]'
+RIB_HAS = '{"10.9.9.0/24": [{"prefix": "10.9.9.0/24"}]}'
+RIB_OTHER = '{"10.8.8.0/24": [{"prefix": "10.8.8.0/24"}]}'
+BGP_PFX = '{"prefix": "10.9.9.0/24", "paths": [{"metric": 100, "locPrf": 100, "bestpath": {"overall": true}}]}'
+ADV_HAS = '{"advertisedRoutes": {"10.9.9.0/24": {"prefix": "10.9.9.0/24"}}}'
+ADV_NONE = '{"advertisedRoutes": {}}'
+# §4.5-e addendum 01 (rules B22 to B25). The guest's running configuration, hand-written in its form (probe record 01
+# §7: one space before `address-family`, two before each line inside it). The engine derives a session check's
+# requested address from the link's first address (src/cassian_engine.py L6062-L6072; live fixtures list the vantage
+# second, S2-13), which here is n1's, so the block activates both of the link's addresses.
+RUNCFG_BLOCK = ("Building configuration...\n\nCurrent configuration:\n!\nrouter bgp 65001\n bgp router-id 10.0.0.1\n"
+                " neighbor 10.0.0.1 remote-as 65002\n neighbor 10.0.0.2 remote-as 65002\n !\n address-family ipv4 unicast\n"
+                "  neighbor 10.0.0.2 activate\n exit-address-family\n !\n address-family l2vpn evpn\n"
+                "  neighbor 10.0.0.1 activate\n  neighbor 10.0.0.2 activate\n  advertise-all-vni\n exit-address-family\n"
+                "exit\n!\nend\n")
+RUNCFG_NO_BLOCK = ("Building configuration...\n\nCurrent configuration:\n!\nrouter bgp 65001\n bgp router-id 10.0.0.1\n"
+                   " neighbor 10.0.0.2 remote-as 65002\n !\n address-family ipv4 unicast\n  neighbor 10.0.0.2 activate\n"
+                   " exit-address-family\nexit\n!\nend\n")
+SUMMARY_EST = '{"routerId": "10.0.0.1", "as": 65001, "peers": {"10.0.0.1": {"remoteAs": 65002, "state": "Established"}}}'
+NEI_NEG = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertisedAndReceived": true}}}}}'
+NEI_ADV = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertised": true}}}}}'
+ROUTE_HAS = ('{"10.0.0.1:2": {"rd": "10.0.0.1:2", "[2]:[0]:[48]:[aa:bb:cc:00:00:01]": {"paths": [[{"mac": '
+             '"aa:bb:cc:00:00:01", "routeType": 2, "extendedCommunity": {"string": "RT:65001:100 ET:8"}}]]}}, '
+             '"numPrefix": 1, "numPaths": 1}')
+ROUTE_OTHER = ('{"10.0.0.1:3": {"rd": "10.0.0.1:3", "[2]:[0]:[48]:[aa:bb:cc:00:00:99]": {"paths": [[{"mac": '
+               '"aa:bb:cc:00:00:99", "routeType": 2, "extendedCommunity": {"string": "RT:65001:200 ET:8"}}]]}}, '
+               '"numPrefix": 1, "numPaths": 1}')
+RUNCFG_ARGV = tuple(NOS_SONIC._EVPN_RUNNING_CONFIG_ARGV)
+SUMMARY_ARGV = tuple(NOS_SONIC._EVPN_SUMMARY_ARGV)
+NEIGHBOR_ARGV = tuple(NOS_SONIC._evpn_neighbor_argv("10.0.0.1"))
+# Rule B27 (REQ-45E-82): FRR's collector's summary read (src/cassian_nos_frr.py writes it inline; the same text as
+# SONiC's) and its neighbour read for the requested address, 10.0.0.1 (the link's first address, as above), as
+# row 82 names it. Written here, not read from the provider, so that a wrong argv in the provider is seen.
+FRR_SUMMARY_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn summary json")
+FRR_NEIGHBOR_ARGV = ("vtysh", "-c", "show bgp neighbors 10.0.0.1 json")
+ROUTE_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_ARGV)
+ROUTE_TEXT_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_TEXT_ARGV)
+# U8, word for word (addendum 01 §6.6; REQ-45E-80): written here, not read from the provider, so that row 80 compares.
+U8 = ("the EVPN lines are not in the guest's running configuration (a restart of bgp removes them); "
+      "run cassian up again")
+# Reads answered whatever the mode or answer, per cell: what leg A and leg B read before the read under test. The
+# text read's empty output is an answer with no route (the text reader's format).
+_EVPN_FIXED_ROUTE = {RUNCFG_ARGV: RUNCFG_BLOCK, ROUTE_TEXT_ARGV: ""}
+FIXED = {
+    ("evpn_bgp_session_up", "sonic-vm"): {RUNCFG_ARGV: RUNCFG_BLOCK, SUMMARY_ARGV: SUMMARY_EST},
+    ("evpn_vni_route_present", "sonic-vm"): _EVPN_FIXED_ROUTE,
+    ("evpn_mac_route_present", "sonic-vm"): _EVPN_FIXED_ROUTE,
+    ("evpn_mac_route_absent", "sonic-vm"): _EVPN_FIXED_ROUTE,
+}
+ANSWERS = {
+    # the engine's interface_state reader (`ip -j link show <if>`) takes one JSON list holding one interface
+    # object with a closed-set operstate (H5 B-RT06); on `{}` it leaves probe_ok False: no answer (S1D2-S18-R5)
+    ("interface_state", "frr"): (IFACE_UP,), ("interface_state", "nft-fw"): (IFACE_UP,),
+    # SONiC's one RIB read takes a non-empty JSON object keyed by IPv4 prefixes; `{}` is its "empty RIB read",
+    # probe_ok False (cassian_nos_sonic._rib_prefixes)
+    ("route_present", "sonic-vm"): (RIB_HAS, RIB_OTHER), ("route_absent", "sonic-vm"): (RIB_HAS, RIB_OTHER),
+    ("route_prefix", "sonic-vm"): (RIB_HAS, RIB_OTHER),
+    ("route_present", "frr"): ("{}", RIB_HAS), ("route_absent", "frr"): ("{}", RIB_HAS),
+    # `{}` is an answer here but ends in exit 2 (the evidence-normalization misuse exit); the second answer
+    # reaches a verdict
+    ("bgp_med_equals", "frr"): ("{}", BGP_PFX), ("bgp_med_equals", "sonic-vm"): ("{}", BGP_PFX),
+    ("bgp_localpref_equals", "frr"): ("{}", BGP_PFX), ("bgp_localpref_equals", "sonic-vm"): ("{}", BGP_PFX),
+    ("route_advertised_to", "sonic-vm"): ("{}", ADV_HAS, ADV_NONE),
+    ("route_not_advertised_to", "sonic-vm"): ("{}", ADV_HAS, ADV_NONE),
+    # §4.5-e addendum 01: the read after FIXED's (the neighbour read; the route JSON read)
+    ("evpn_bgp_session_up", "sonic-vm"): (NEI_NEG, NEI_ADV),
+    ("evpn_vni_route_present", "sonic-vm"): (ROUTE_HAS, ROUTE_OTHER),
+    ("evpn_mac_route_present", "sonic-vm"): (ROUTE_HAS, ROUTE_OTHER),
+    ("evpn_mac_route_absent", "sonic-vm"): (ROUTE_HAS, ROUTE_OTHER),
+}
+
+
+def answers(cid, nt, fmt):
+    return ANSWERS.get((cid, nt), ("{}",) if fmt == "json" else ("",))
+
+
+# Leg M's mutants. FRR's route_prefix read flag is decided from the exit code in the reader itself (WI-15 script 1a);
+# its mutant edits that one line in memory, so exit 255 reads as an answer again.
+MUTANTS = ("read_unusable", "output_is_not_json", "probe", "route_prefix_read_flag")
+ROUTE_PREFIX_FLAG = "probe_ok=(rc in (0, None))),"
+
+# Leg A2's outputs: valid JSON outside the interface_state reader's own format (S1D2-S18-R5).
+SHAPES = ("{}", "[]", '[{"ifname": "eth1", "operstate": "UP"}, {"ifname": "eth2", "operstate": "UP"}]',
+          '[{"ifname": "eth1", "flags": ["UP", "LOWER_UP"], "operstate": "SIDEWAYS"}]')
+ABSENCE = "detail: (structured failure detail unavailable for this invariant type)"
+
+ENG = (SRC / "cassian_engine.py").read_text(encoding="utf-8")
+_LINES = ENG.splitlines(keepends=True)
+_CT = [n for n in ast.parse(ENG).body if isinstance(n, ast.FunctionDef) and n.name == "cmd_test"][0]
+CHILD = {n.name: textwrap.dedent("".join(_LINES[n.lineno - 1:n.end_lineno]))
+         for n in _CT.body if isinstance(n, ast.FunctionDef)}
+
+checks = []
+
+
+def check(name, ok, detail=""):
+    checks.append((name, bool(ok)))
+    print(f"[{'PASS' if ok else 'FAIL'}] {name}" + (f" | {detail}" if detail else ""), flush=True)
+
+
+class CP:
+    def __init__(self, rc, out, err):
+        self.returncode, self.stdout, self.stderr, self.args = rc, out, err, []
+
+
+class ModeRT:
+    """A runtime whose every read fails in one mode, or answers `answer` with exit 0.
+
+    §4.5-e addendum 01: `fixed` maps a read's argv to the output it answers with exit 0, whatever the mode; with
+    `target`, only that read takes the mode, and every other read answers from `fixed`, else `answer`."""
+
+    def __init__(self, mode, answer=None, fixed=None, target=None):
+        self.mode, self.answer, self.calls = mode, answer, []
+        self.fixed, self.target = dict(fixed or {}), (tuple(target) if target else None)
+
+    def is_running(self, *a, **k):
+        return True
+
+    def exec(self, lab, node, argv, *a, **k):
+        self.calls.append(argv)
+        key = tuple(argv) if isinstance(argv, (list, tuple)) else argv
+        if key in self.fixed and key != self.target:
+            return CP(0, self.fixed[key], "")
+        if self.target is not None and key != self.target:
+            return CP(0, self.answer or "", "")
+        if self.mode == "answer":
+            return CP(0, self.answer, "")
+        if self.mode == "raise":
+            raise RuntimeError("HS-8 runtime: transport down")
+        if self.mode == "rc255":
+            return CP(255, "", "ssh: connect to host n1: Connection refused")
+        if self.mode == "empty":
+            return CP(0, "", "")
+        return CP(0, "<<HS-8: output that is not JSON>>", "")
+
+    def __getattr__(self, name):
+        if name.startswith("__"):
+            raise AttributeError(name)
+        return lambda *a, **k: self.exec(None, None, [name])
+
+
+def topo_for(nt):
+    return {"name": "lab", "nodes": [{"name": "n1", "type": nt}, {"name": "n2", "type": "frr"}],
+            "links": [{"endpoints": ["n1:eth1", "n2:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.2/31"]}]}
+
+
+OVERRIDES = {}
+
+
+def make_ns(rt, nt, cap, real_retry=False):
+    ns = dict(E.__dict__)
+    for name, text in CHILD.items():
+        try:
+            exec(compile(text, "<hs8:%s>" % name, "exec"), ns)
+        except Exception:
+            pass
+    ns.update(rt=rt, lab="lab", topo=topo_for(nt), _ip_j_capability_cache={},
+              node_ip_or_die=lambda n: "10.0.0.2", start_listener=lambda d, p: None,
+              record_test=lambda **kw: cap.update(kw))
+    if not real_retry:
+        ns["retry_until"] = lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn())
+    ns.update(OVERRIDES)
+    return ns
+
+
+VAL = {"node": "n2", "ipv4": "10.0.0.2", "ip": "10.0.0.2", "cidr": "10.9.9.0/24", "mac": "aa:bb:cc:00:00:01",
+       "integer": 100, "as_path_regex": "^65002$", "community": "65000:1", "community_list": "65000:1",
+       "string": "eth1", "exec_assertion": {"contains": "FRRouting"}}
+
+
+def build_t(cid, kind, expect):
+    t = {"name": "hs8", "kind": kind, "expect": expect, "timeout_s": 0}
+    if kind == "invariant":
+        t["type"] = cid
+    for p in C.CHECK_PARAMETERS[cid].get("params", C.CHECK_PARAMETERS[cid].get("parameters", ())):
+        if not p[4]:
+            continue
+        nm, ty = p[0], p[1][0]
+        v = VAL.get(ty, "x")
+        if nm in ("node", "src"):
+            v = "n1"
+        if nm == "command":
+            v = 'vtysh -c "show version"'
+        if nm == "port":
+            v = 179
+        t[nm] = v
+    return t
+
+
+def run_test_path(cid, kind, nt, rt, expect):
+    """(outcome, record): outcome is the verdict, EXIT(n), RAISE(type), HARNESS(...) or NOREC."""
+    cap = {}
+    ns = make_ns(rt, nt, cap)
+    t = build_t(cid, kind, expect)
+    rf = lambda **kw: cap.update(kw)  # noqa: E731
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            if kind == "ping":
+                t["dst"] = "10.0.0.2"
+                ns["run_ping_test"](test_name="hs8", src="n1", dst="10.0.0.2", t=t, record_fn=rf)
+            elif kind == "tcp":
+                ns["run_tcp_test"](test_name="hs8", src="n1", dst="n2", t=t, record_fn=rf)
+            elif kind == "bgp_neighbor":
+                ns["run_bgp_neighbor_test"](test_name="hs8", src="n1", dst=t["dst"], t=t, record_fn=rf)
+            elif kind == "route_prefix":
+                ns["run_route_prefix_test"](test_name="hs8", src="n1", t=t, record_fn=rf)
+            elif kind == "exec":
+                ns["run_exec_test"](test_name="hs8", src="n1", t=t, record_fn=rf)
+            else:
+                ns["run_invariant_test"](test_name="hs8", src="n1", t=t, record_fn=rf)
+    except NameError as e:
+        return "HARNESS(%s)" % e, cap
+    except SystemExit as e:
+        return "EXIT(%s)" % e.code, cap
+    except Exception as e:
+        return "RAISE(%s)" % type(e).__name__, cap
+    return (cap.get("verdict") or "NOREC"), cap
+
+
+WF = {"ping": {"to": "10.0.0.2"}, "tcp": {"to": "n2", "port": 179}, "bgp_session_up": {"dst": "10.0.0.2"},
+      "route_present": {"prefix": "10.9.9.0/24"}, "route_advertised_to": {"peer": "n2", "prefix": "10.9.9.0/24"},
+      "evpn_bgp_session_up": {"peer": "n2"}, "evpn_vni_route_present": {"vni": 100},
+      "evpn_mac_route_present": {"mac": "aa:bb:cc:00:00:01", "vni": 100},
+      "route_prefix": {"src": "n1", "prefix": "10.9.9.0/24"}}
+
+
+def wait_types():
+    """The constant types wait_for_predicate compares `wtype` against, read from its source."""
+    fn = ast.parse(CHILD["wait_for_predicate"])
+    out = set()
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Compare) and isinstance(node.left, ast.Name) and node.left.id == "wtype":
+            for comp in node.comparators:
+                if isinstance(comp, ast.Constant) and isinstance(comp.value, str):
+                    out.add(comp.value)
+                elif isinstance(comp, ast.Tuple):
+                    out.update(e.value for e in comp.elts if isinstance(e, ast.Constant))
+    return out
+
+
+def run_wait(wtype, nt, rt, expect):
+    ns = make_ns(rt, nt, {}, real_retry=True)
+    wf = {"type": wtype, "from": "n1", "expect": expect, "timeout": 1, "interval_s": 0.2, **WF[wtype]}
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            res = ns["wait_for_predicate"](wf)
+    except NameError as e:
+        return "HARNESS(%s)" % e
+    except (ValueError, RuntimeError):
+        return "RAISE"
+    except TypeError:
+        return "TYPEERR"
+    except SystemExit as e:
+        return "EXIT(%s)" % e.code
+    except Exception as e:
+        return "RAISE(%s)" % type(e).__name__
+    return res[5]
+
+
+def implemented_cells():
+    nts = [n["type"] for n in C._node_types()]
+    status = {}
+    for c in C._checks(C._node_types()):
+        for nt, cell in (c.get("status") or {}).items():
+            status[(c["id"], nt)] = cell.get("state") if isinstance(cell, dict) else cell
+    return [(cid, kind, nt) for cid, kind in C._check_universe() for nt in nts
+            if status.get((cid, nt)) == "implemented"]
+
+
+def kind_of(cid):
+    return dict(C._check_universe())[cid]
+
+
+def sweep():
+    """Legs S and W on the code as it stands (with any OVERRIDES). Returns (silent, loud, failed, gaps, records)."""
+    silent, gaps, failed, records = [], [], 0, []
+    loud = collections.Counter()
+    for cid, kind, nt in implemented_cells():
+        fmt = FORMAT.get((cid, nt))
+        if fmt is None:
+            continue
+        for mode in MODES[fmt]:
+            for exp in EXPECTS:
+                out, rec = run_test_path(cid, kind, nt, ModeRT(mode), exp)
+                cell = ("test", cid, nt, mode, exp)
+                if out == "pass":
+                    silent.append(cell)
+                elif out == "fail":
+                    failed += 1
+                    records.append((cell, kind, rec))
+                elif out.startswith("HARNESS") or out == "NOREC":
+                    gaps.append(cell + (out,))
+                else:
+                    loud[out.split("(")[0]] += 1
+    for wtype in sorted(wait_types()):
+        cid = wtype
+        for nt in [n["type"] for n in C._node_types()]:
+            fmt = FORMAT.get((cid, nt))
+            if fmt is None:
+                continue
+            for mode in MODES[fmt]:
+                for exp in EXPECTS:
+                    out = run_wait(wtype, nt, ModeRT(mode), exp)
+                    cell = ("wait", wtype, nt, mode, exp)
+                    if out == "pass":
+                        silent.append(cell)
+                    elif out == "fail":
+                        failed += 1
+                    elif str(out).startswith("HARNESS"):
+                        gaps.append(cell + (out,))
+                    else:
+                        loud[str(out).split("(")[0]] += 1
+    return silent, loud, failed, gaps, records
+
+
+def mutant_main(name):
+    if name == "read_unusable":
+        OVERRIDES["_read_unusable"] = lambda read_ok, evidence: None
+    elif name == "output_is_not_json":
+        NOS_FRR._output_is_not_json = lambda out: False
+        NOS_SONIC._output_is_not_json = lambda out: False
+    elif name == "probe":
+        OVERRIDES["_probe_unusable"] = lambda *a, **k: None
+        OVERRIDES["_probe_exit_unexplained"] = lambda *a, **k: None
+    elif name == "route_prefix_read_flag":
+        text = inspect.getsource(NOS_FRR._collect_route_prefix)
+        if text.count(ROUTE_PREFIX_FLAG) != 1:
+            raise SystemExit("mutant route_prefix_read_flag: anchor %r not found exactly once" % ROUTE_PREFIX_FLAG)
+        exec(compile(text.replace(ROUTE_PREFIX_FLAG, "probe_ok=True),"), "<hs8:mutant>", "exec"), NOS_FRR.__dict__)
+        NOS_FRR._COLLECT_HANDLERS["route_prefix"] = NOS_FRR._collect_route_prefix
+    else:
+        raise SystemExit("unknown mutant %r" % name)
+    silent, loud, failed, gaps, _ = sweep()
+    for s in silent:
+        print("SILENT", *s)
+    print("MUTANT %s silent=%d failed=%d loud=%d gaps=%d" % (name, len(silent), failed, sum(loud.values()), len(gaps)))
+    sys.exit(1 if silent else 0)
+
+
+B_KINDS = ("evpn_bgp_session_up", "evpn_vni_route_present", "evpn_mac_route_present", "evpn_mac_route_absent")
+B_HANDLER_READ = {"evpn_bgp_session_up": SUMMARY_ARGV, "evpn_vni_route_present": ROUTE_ARGV,
+                  "evpn_mac_route_present": ROUTE_ARGV, "evpn_mac_route_absent": ROUTE_ARGV}
+B_ANSWER = {"evpn_bgp_session_up": NEI_NEG, "evpn_vni_route_present": ROUTE_HAS, "evpn_mac_route_present": ROUTE_HAS,
+            "evpn_mac_route_absent": ROUTE_OTHER}
+# Rule B22's reasons (45E-S13-R3; U8) for the running-configuration read, by mode.
+B_RUNCFG_REASON = {"rc255": "`vtysh` exited 255 reading the running configuration",
+                   "empty": "the running configuration read printed nothing", "garbage": U8}
+# 45E-S14-R2, -R3: the neighbour read's reasons, naming the read and the peer.
+B_NEIGHBOR_REASON = {"rc255": "`vtysh` exited 255 reading the EVPN neighbour 10.0.0.1",
+                     "garbage": "the EVPN neighbour read for 10.0.0.1 printed output that is not a JSON object",
+                     "empty": "the EVPN neighbour read for 10.0.0.1 printed nothing"}
+
+
+def _b_marker_list(cid, obs):
+    """The list the engine reads for that kind: evidence.neighbors (session) or data.evidence_entries (routes)."""
+    if cid == "evpn_bgp_session_up":
+        return list((obs.evidence or {}).get("neighbors") or [])
+    return list((obs.data or {}).get("evidence_entries") or [])
+
+
+def run_b(cid, rt, exp, strip_marker=False):
+    """The engine's own evaluation of one SONiC EVPN check, with every observation the provider returns kept. With
+    `strip_marker`, the read-back marker is removed from the observation before the engine reads it."""
+    from cassian_nos_types import Observation
+    seen = []
+    real = E._nos_collect
+
+    def wrapped(rt_, lab_, node_, ntype_, request_, seam_):
+        obs = real(rt_, lab_, node_, ntype_, request_, seam_)
+        if strip_marker and request_.kind == cid:
+            def keep(lst):
+                return [e for e in (lst or []) if not (isinstance(e, dict) and "read_back_marker" in e)]
+            if cid == "evpn_bgp_session_up":
+                obs = Observation(kind=obs.kind, data=obs.data,
+                                  evidence=dict(obs.evidence, neighbors=keep(obs.evidence.get("neighbors"))))
+            else:
+                obs = Observation(kind=obs.kind, data=dict(obs.data, evidence_entries=keep(obs.data.get("evidence_entries"))),
+                                  evidence=obs.evidence)
+        seen.append(obs)
+        return obs
+
+    OVERRIDES["_nos_collect"] = wrapped
+    try:
+        out, rec = run_test_path(cid, "invariant", "sonic-vm", rt, exp)
+    finally:
+        OVERRIDES.pop("_nos_collect", None)
+    return out, rec, seen
+
+
+def _b_calls(rt):
+    return [tuple(c) if isinstance(c, (list, tuple)) else c for c in rt.calls]
+
+
+def leg_b():
+    """Leg B: rule B22's read-back (rows 79, 80, 86, 104), the RED leg (row 104's negative) and SONiC's neighbour read
+    (row 86). See the header."""
+    import json as _json
+    from cassian_nos_types import ObservationRequest
+    bad, n = [], 0
+    for cid in B_KINDS:
+        for exp in EXPECTS:
+            # (a) an answer without the block; (c) no answer: the not-found observation, or a collection failure with
+            # the read's own reason, in the same shape (rows 79, 80, 86, 104)
+            for label, rt, reason in (
+                    ("no block", ModeRT("answer", RUNCFG_NO_BLOCK), U8),
+                    ("exit 255", ModeRT("rc255", target=RUNCFG_ARGV), B_RUNCFG_REASON["rc255"]),
+                    ("nothing printed", ModeRT("empty", target=RUNCFG_ARGV), B_RUNCFG_REASON["empty"]),
+                    ("output with no block", ModeRT("garbage", target=RUNCFG_ARGV), B_RUNCFG_REASON["garbage"])):
+                out, rec, seen = run_b(cid, rt, exp)
+                n += 1
+                calls = _b_calls(rt)
+                obs = seen[0] if seen else None
+                marks = [e for e in (_b_marker_list(cid, obs) if obs else []) if isinstance(e, dict)
+                         and "read_back_marker" in e]
+                why = []
+                if out != "fail":
+                    why.append("outcome %s" % out)
+                if str(rec.get("error") or "") != "%s collection failed on 'n1': %s" % (cid, reason):
+                    why.append("error %r" % rec.get("error"))
+                if "read_unusable" not in (rec.get("evidence") or {}):
+                    why.append("no read_unusable")
+                # Only the running-configuration read is made: for the MAC kinds the engine then asks for the text
+                # leg, whose read-back reads it again and finds the same (row 79: the JSON leg's read-back decides).
+                if not calls or set(calls) != {RUNCFG_ARGV}:
+                    why.append("reads %s" % calls)
+                later = seen[1:]
+                if (len(later) > (1 if cid in ("evpn_mac_route_present", "evpn_mac_route_absent") else 0)
+                        or any(o.kind != "evpn_mac_route_text" or o.data.get("records")
+                               or "read_back_marker" in repr(o) for o in later)):
+                    why.append("later observations %s" % later)
+                if not seen or obs.kind != cid or len(marks) != 1 or len(_b_marker_list(cid, obs)) != 1 \
+                        or set(marks[0]) != {"read_back_marker", "mac", "vni"} \
+                        or marks[0]["mac"] is not None or marks[0]["vni"] is not None \
+                        or not isinstance(marks[0]["read_back_marker"], str) or not marks[0]["read_back_marker"]:
+                    why.append("marker %s" % marks)
+                if "read_back_marker" in _json.dumps(rec, default=str, sort_keys=True):
+                    why.append("the record holds the marker")
+                if why:
+                    bad.append((cid, exp, label, why))
+            # (b) the block present: the handler's read follows (row 79's positive)
+            rt = ModeRT("answer", B_ANSWER[cid], FIXED[(cid, "sonic-vm")])
+            out, rec, _seen = run_b(cid, rt, exp)
+            n += 1
+            calls = _b_calls(rt)
+            if out != exp or not calls or calls[0] != RUNCFG_ARGV or B_HANDLER_READ[cid] not in calls[1:]:
+                bad.append((cid, exp, "block present", out, calls))
+    check("B rule B22 through the engine: the session kind and the three JSON route kinds, without the block or with "
+          "no answer, are a collection failure with the read's reason and one marker, under both expects; with the "
+          "block the handler reads (%d runs; rows 79, 80, 86, 104)" % n, n and not bad, "bad=%s" % bad[:4])
+
+    # row 104's negative (R.4): the marker removed -> the misuse exit. RED if that exit does not occur.
+    red = []
+    for cid in ("evpn_bgp_session_up", "evpn_vni_route_present"):
+        for exp in EXPECTS:
+            out, rec, seen = run_b(cid, ModeRT("answer", RUNCFG_NO_BLOCK), exp, strip_marker=True)
+            if out != "EXIT(2)" or not seen or _b_marker_list(cid, seen[0]):
+                red.append((cid, exp, out))
+    check("B row 104's negative: the marker removed from the not-found observation, for the session kind and "
+          "evpn_vni_route_present, ends the engine's evaluation with the misuse exit, 2 (RED if it does not)",
+          not red, "did not exit 2: %s" % red)
+
+    # The fifth handler, the text leg, at provider level (D-5; S2-4): no record, the read's reason in data.parse_error,
+    # no marker, the text read never issued; with the block, the text read follows.
+    tbad = []
+    for label, rt, reason in (("no block", ModeRT("answer", RUNCFG_NO_BLOCK), U8),
+                              ("exit 255", ModeRT("rc255", target=RUNCFG_ARGV), B_RUNCFG_REASON["rc255"]),
+                              ("nothing printed", ModeRT("empty", target=RUNCFG_ARGV), B_RUNCFG_REASON["empty"])):
+        obs = NOS_SONIC.collect(rt, "lab", "n1", ObservationRequest(kind="evpn_mac_route_text", params={"vni_i": 100}))
+        calls = _b_calls(rt)
+        if (list(obs.data.get("records") or []) != [] or obs.data.get("parse_error") != reason
+                or "read_back_marker" in repr(obs) or calls != [RUNCFG_ARGV]):
+            tbad.append((label, obs, calls))
+    rt = ModeRT("answer", "", {RUNCFG_ARGV: RUNCFG_BLOCK})
+    NOS_SONIC.collect(rt, "lab", "n1", ObservationRequest(kind="evpn_mac_route_text", params={"vni_i": 100}))
+    if _b_calls(rt) != [RUNCFG_ARGV, ROUTE_TEXT_ARGV]:
+        tbad.append(("block present", _b_calls(rt)))
+    check("B the text leg's read-back at provider level: no record, the read's reason in data.parse_error, no marker "
+          "(D-5); with the block the text read follows", not tbad, "bad=%s" % tbad[:3])
+
+    # Row 86, SONiC's neighbour read: with the running configuration and the summary answered, a neighbour read with
+    # no answer is a collection failure whose reason names the read and the peer (45E-S14-R2, -R3).
+    nbad = []
+    for mode, reason in sorted(B_NEIGHBOR_REASON.items()):
+        for exp in EXPECTS:
+            rt = ModeRT(mode, fixed=FIXED[("evpn_bgp_session_up", "sonic-vm")], target=NEIGHBOR_ARGV)
+            out, rec, _seen = run_b("evpn_bgp_session_up", rt, exp)
+            if (out != "fail" or "read_unusable" not in (rec.get("evidence") or {})
+                    or str(rec.get("error") or "") != "evpn_bgp_session_up collection failed on 'n1': %s" % reason
+                    or NEIGHBOR_ARGV not in _b_calls(rt)):
+                nbad.append((mode, exp, out, rec.get("error")))
+    check("B row 86: SONiC's neighbour read with a non-zero exit, output that is not JSON or nothing printed is a "
+          "collection failure naming the read and the peer, under both expects", not nbad, "bad=%s" % nbad[:4])
+
+    # Row 86, FRR's neighbour read (rule B27, REQ-45E-82): on an frr vantage, with the summary answered (the peer
+    # Established, found by its address in the request's peer_ips), a neighbour read with no answer is a collection
+    # failure with the reasons SONiC's gives (45E-S14-R2, -R3); answered with the family negotiated, it is not.
+    fbad = []
+    for mode, reason in sorted(B_NEIGHBOR_REASON.items()):
+        for exp in EXPECTS:
+            rt = ModeRT(mode, fixed={FRR_SUMMARY_ARGV: SUMMARY_EST}, target=FRR_NEIGHBOR_ARGV)
+            out, rec = run_test_path("evpn_bgp_session_up", "invariant", "frr", rt, exp)
+            if (out != "fail" or "read_unusable" not in (rec.get("evidence") or {})
+                    or str(rec.get("error") or "") != "evpn_bgp_session_up collection failed on 'n1': %s" % reason
+                    or FRR_NEIGHBOR_ARGV not in _b_calls(rt)):
+                fbad.append((mode, exp, out, rec.get("error")))
+    fctl = []
+    for exp in EXPECTS:
+        rt = ModeRT("answer", NEI_NEG, fixed={FRR_SUMMARY_ARGV: SUMMARY_EST}, target=FRR_NEIGHBOR_ARGV)
+        out, rec = run_test_path("evpn_bgp_session_up", "invariant", "frr", rt, exp)
+        if (out != exp or "read_unusable" in (rec.get("evidence") or {})
+                or _b_calls(rt) != [FRR_SUMMARY_ARGV, FRR_NEIGHBOR_ARGV]):
+            fctl.append((exp, out, _b_calls(rt)))
+    check("B row 86: FRR's neighbour read with a non-zero exit, output that is not JSON or nothing printed is a "
+          "collection failure with SONiC's reasons, under both expects (rule B27)", not fbad, "bad=%s" % fbad[:4])
+    check("B row 86 control: FRR's neighbour read answered with the family negotiated is an answer: the check "
+          "meets its expect, no read_unusable, the summary then the neighbour read", not fctl, "bad=%s" % fctl[:2])
+
+
+def main():
+    cells = implemented_cells()
+    keys = {(cid, nt) for cid, _k, nt in cells}
+    missing = sorted(keys - set(FORMAT))
+    stale = sorted(set(FORMAT) - keys)
+    bad = sorted(k for k, v in FORMAT.items() if v not in MODES)
+    check("F FORMAT declares exactly the %d implemented cells (catalogue)" % len(keys),
+          not missing and not stale and not bad, "missing=%s stale=%s bad=%s" % (missing, stale, bad))
+    wt = wait_types()
+    check("W wait_for_predicate's types are the types this proof drives", wt == set(WF),
+          "engine=%s proof=%s" % (sorted(wt), sorted(WF)))
+
+    silent, loud, failed, gaps, records = sweep()
+    check("S/W no cell passes on a read that produced no answer (test path and wait_for)", not silent,
+          "silent=%s" % silent[:6])
+    check("S/W the harness drives every cell", not gaps, "gaps=%s" % gaps[:6])
+    print("    counts: fail=%d loud=%s silent=%d gaps=%d" % (failed, dict(loud), len(silent), len(gaps)))
+
+    no_key = [c for c, _k, r in records if "read_unusable" not in (r.get("evidence") or {})]
+    check("U every test-path cell recorded fail carries evidence read_unusable", not no_key and records,
+          "fail records=%d without the key=%s" % (len(records), no_key[:6]))
+
+    diffs, keyed, unjudged, n, judged = [], [], [], 0, collections.Counter()
+    a_stale = sorted(k for k in ANSWERS if FORMAT.get(k) not in ("json", "text"))
+    for cid, kind, nt in cells:
+        fmt = FORMAT.get((cid, nt))
+        if fmt not in ("json", "text"):
+            continue
+        verdicts = set()
+        for answer in answers(cid, nt, fmt):
+            for exp in EXPECTS:
+                live, rec = run_test_path(cid, kind, nt, ModeRT("answer", answer, FIXED.get((cid, nt))), exp)
+                OVERRIDES["_read_unusable"] = lambda read_ok, evidence: None
+                try:
+                    mut, _ = run_test_path(cid, kind, nt, ModeRT("answer", answer, FIXED.get((cid, nt))), exp)
+                finally:
+                    OVERRIDES.pop("_read_unusable", None)
+                n += 1
+                judged[live.split("(")[0]] += 1
+                if live in ("pass", "fail"):
+                    verdicts.add(live)
+                if live != mut:
+                    diffs.append(("test", cid, nt, answer[:20], exp, live, mut))
+                if "read_unusable" in (rec.get("evidence") or {}):
+                    keyed.append(("test", cid, nt, answer[:20], exp))
+        if not verdicts:
+            unjudged.append(("test", cid, nt))
+    for wtype in sorted(wt):
+        for nt in [x["type"] for x in C._node_types()]:
+            fmt = FORMAT.get((wtype, nt))
+            if fmt not in ("json", "text"):
+                continue
+            verdicts = set()
+            for answer in answers(wtype, nt, fmt):
+                for exp in EXPECTS:
+                    live = run_wait(wtype, nt, ModeRT("answer", answer, FIXED.get((wtype, nt))), exp)
+                    OVERRIDES["_read_unusable"] = lambda read_ok, evidence: None
+                    try:
+                        mut = run_wait(wtype, nt, ModeRT("answer", answer, FIXED.get((wtype, nt))), exp)
+                    finally:
+                        OVERRIDES.pop("_read_unusable", None)
+                    n += 1
+                    judged["wait " + str(live).split("(")[0]] += 1
+                    if live in ("pass", "fail"):
+                        verdicts.add(live)
+                    if live != mut:
+                        diffs.append(("wait", wtype, nt, answer[:20], exp, live, mut))
+            if not verdicts:
+                unjudged.append(("wait", wtype, nt))
+    print("    answers: reads=%d outcomes=%s" % (n, dict(sorted(judged.items()))))
+    check("A ANSWERS names only json or text cells", not a_stale, "stale=%s" % a_stale)
+    check("A an answer keeps its outcome with _read_unusable disabled (%d answering reads)" % n,
+          n and not diffs, "differ=%s" % diffs[:6])
+    check("A no answering read carries read_unusable", not keyed, "keyed=%d %s" % (len(keyed), keyed[:6]))
+    check("A every answering cell reaches a verdict on one of its answers (test path and wait_for)",
+          n and not unjudged, "unjudged=%s" % unjudged[:6])
+
+    shape_bad, shape_n, shape_ctl = [], 0, 0
+    for cid, kind, nt in cells:
+        if cid != "interface_state":
+            continue
+        for answer in SHAPES:
+            for exp in EXPECTS:
+                live, rec = run_test_path(cid, kind, nt, ModeRT("answer", answer), exp)
+                OVERRIDES["_read_unusable"] = lambda read_ok, evidence: None
+                try:
+                    mut, _ = run_test_path(cid, kind, nt, ModeRT("answer", answer), exp)
+                finally:
+                    OVERRIDES.pop("_read_unusable", None)
+                shape_n += 1
+                if live != "fail" or "read_unusable" not in (rec.get("evidence") or {}):
+                    shape_bad.append((cid, nt, answer[:20], exp, live))
+                if exp == "fail" and mut == "pass":
+                    shape_ctl += 1
+    check("A2 interface_state JSON outside its reader's format is no answer (S1D2-S18-R5)",
+          shape_n and not shape_bad and shape_ctl == shape_n // 2,
+          "reads=%d bad=%s expect-fail passes with the rule off=%d" % (shape_n, shape_bad[:6], shape_ctl))
+
+    rendered, bad_render = 0, []
+    for cell, kind, rec in records:
+        err = str(rec.get("error") or "")
+        if " collection failed on " not in err:
+            continue
+        t = {"name": rec.get("name"), "kind": rec.get("kind"), "from": rec.get("src"), "to": rec.get("dst"),
+             "expected": rec.get("expected"), "observed": rec.get("observed"), "verdict": rec.get("verdict"),
+             "duration_ms": 0, "error": rec.get("error"), "evidence": rec.get("evidence"), "meta": rec.get("meta"),
+             "observed_state": rec.get("observed_state")}
+        doc = {"lab": "hs8", "result": "fail", "summary": {"total": 1, "passed": 0, "failed": 1},
+               "tests": [t], "scenarios": [], "events": []}
+        lines = T._format_test_summary(doc).splitlines()
+        rendered += 1
+        cf = any(" collection failed on 'n1': " in ln for ln in lines)
+        ok = cf
+        if rec.get("kind") == "invariant":
+            ok = ok and rec.get("observed_state") is None and any(ln.strip() == ABSENCE for ln in lines)
+        if not ok:
+            bad_render.append(cell)
+    check("R each collection-failure record renders its collection failure (and, for an invariant, the absence block)",
+          rendered and not bad_render, "rendered=%d bad=%s" % (rendered, bad_render[:6]))
+
+    leg_b()
+
+    for name in MUTANTS:
+        r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--mutant", name],
+                           capture_output=True, text=True, timeout=1800,
+                           env=dict(os.environ, PYTHONDONTWRITEBYTECODE="1"))
+        named = [ln[len("SILENT "):] for ln in r.stdout.splitlines() if ln.startswith("SILENT ")]
+        tail = (r.stdout.strip().splitlines() or [""])[-1]
+        check("M mutant %s: named cells pass silently and its sweep fails" % name,
+              r.returncode == 1 and named, "rc=%s silent=%d e.g. %s | %s" % (r.returncode, len(named), named[:2], tail))
+
+    fails = [n for n, ok in checks if not ok]
+    print("RESULT: %s (%d checks, %d failed)" % ("PASS" if not fails else "FAIL", len(checks), len(fails)))
+    sys.exit(1 if fails else 0)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 1 and sys.argv[1] == "--cells":
+        for cid, kind, nt in implemented_cells():
+            print("CELL", cid, kind, nt)
+        sys.exit(0)
+    if len(sys.argv) > 2 and sys.argv[1] == "--mutant":
+        mutant_main(sys.argv[2])
+    main()
