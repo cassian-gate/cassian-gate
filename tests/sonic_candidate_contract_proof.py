@@ -27,10 +27,18 @@ Legs landed with WI-2 packet 1 (the contract, the parser, `validate`):
                         `validate`, and every site hands `validate` a resolved declaration
   texts (src carrier)   REQ-45F-49 §6.6 A2, A3 in src/cassian_candidate.py
 
-Legs that land later, each with the packet that makes them true: the engine's
-apply dispatch (REQ-45F-14's other half, REQ-45F-15's records) with WI-2
-packet 2; the docs carriers of the texts leg (§6.6 A1 to A7, REQ-45F-34's
-sentence, -50 to -52) with WI-7.
+Legs landed with WI-7 (docs and operator text; FR-5: the docs carriers join P-2):
+  texts (docs carriers) REQ-45F-49, -51, -52: §6.6 A2, A3, A4, A6, A7 and B15 in
+                        docs/cheatsheet.md, docs/cli-reference-v1.md,
+                        docs/vm-runtime-capabilities.md and contrib/state-profiles/README.md:
+                        each superseded sentence absent and each new one present; A7's words
+                        as ruling 45F-S5-R1 sets them; A6's example dropped (45F-S5-R3)
+  texts (withdrawn)     in the same four files, no per-boot apply limit (45F-S1-R1:
+                        REQ-45F-50's sentence is not written) and no claim about an address
+                        on a port without a link (45F-S1-R5, -R8)
+
+The engine's apply dispatch (REQ-45F-14's other half, REQ-45F-15's records)
+landed with WI-2 packet 2.
 
 Exit 0 when every leg passes; 1 on any failure.
 """
@@ -577,8 +585,102 @@ check("resolved-at-every-reachable-site:two-run-change-run (L358)", code == 98 a
       and UPS == ["sonic-bgp-session-live-baseline", _lab_change],
       "code=%r seen=%r ups=%r err=%r" % (code, SEEN, UPS, err[-400:]))
 
+# ---------------------------------------------------------------- texts: the docs carriers (WI-7)
+# REQ-45F-49, -51, -52 (handover 6.6 A2, A3, A4, A6, A7, B15); FR-5. The rulings that change what is true:
+# 45F-S1-R1 (no per-boot limit), 45F-S1-R5 and -R8 (no claim about a port without a link), 45F-S5-R1 (A7's
+# words), 45F-S5-R3 (A6's negative example dropped). A1 (the help line) is cli_surface_preservation_proof's.
+import re  # noqa: E402
+
+DOCS = {
+    "cheatsheet": REPO / "docs" / "cheatsheet.md",
+    "cli-reference": REPO / "docs" / "cli-reference-v1.md",
+    "vm-runtime-capabilities": REPO / "docs" / "vm-runtime-capabilities.md",
+    "state-profiles": REPO / "contrib" / "state-profiles" / "README.md",
+}
+DOC = {k: (p.read_text(encoding="utf-8") if p.is_file() else "") for k, p in DOCS.items()}
+for _k, _p in DOCS.items():
+    check("texts:docs-carrier-read:%s" % _k, bool(DOC[_k]), str(_p))
+
+DOC_ABSENT = (
+    ("A4", "cheatsheet", "guest `copy_*` is UNSUPPORTED (deferred to §4.5-f)"),
+    ("A4", "cli-reference", "Guest-file `copy_*` is unsupported (deferred to §4.5-f)"),
+    ("A4", "vm-runtime-capabilities", "is UNSUPPORTED on vm-runtime nodes** and is deferred to §4.5-f"),
+    ("A2", "cheatsheet", "guest-file `copy_*`, and candidate-config input against `sonic-vm` / NOS VM nodes"),
+    ("A2", "cheatsheet", "generated FRR and nft-fw candidate files only"),
+    ("A2", "cheatsheet", "vendor NOS / sonic-vm candidate-config input"),
+    ("A3", "cheatsheet", "  <node-name>/\n    <config-files>\n"),
+    ("A6", "cheatsheet", "is **not currently a supported candidate-config surface**"),
+    ("A6", "cheatsheet", "vendor-nos-cand-neg-unsupported"),
+    ("-294", "cheatsheet", "- full replacement\n- no merge\n"),
+)
+for _tag, _k, _old in DOC_ABSENT:
+    check("texts:%s superseded sentence absent from %s: %s" % (_tag, _k, _old.strip().split("\n")[0][:72]),
+          _old not in DOC[_k])
+for _k in DOCS:
+    check("texts:A4 no deferral home in %s" % _k, "deferred to §4.5-f" not in DOC[_k])
+
+_PROFILES = (
+    ("sonic-routing-basic", '`vtysh -c "show ip route json"`, `vtysh -c "show ipv6 route json"`'),
+    ("sonic-bgp-basic", '`vtysh -c "show bgp summary json"`, `vtysh -c "show bgp ipv4 unicast json"`'),
+    ("sonic-interfaces-basic", "`show interfaces status`, `show ip interfaces`"),
+)
+DOC_PRESENT = [
+    ("A4", "cheatsheet", "guest `copy_to_node` works"),
+    ("A4", "cheatsheet", "guest `copy_from_node` is not supported"),
+    ("A4", "cli-reference", "Guest `copy_to_node` works"),
+    ("A4", "cli-reference", "guest `copy_from_node` is not supported"),
+    ("A4", "vm-runtime-capabilities", "**`copy_to_node` to the guest NOS works on vm-runtime nodes**"),
+    ("A4", "vm-runtime-capabilities", "**`copy_from_node` from the guest NOS is not supported**"),
+    ("A2", "cheatsheet", "- supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files\n"),
+    ("A2", "cheatsheet", "- unsupported current surfaces: any other vendor NOS candidate-config input\n"),
+    ("A2", "cheatsheet", "guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type"),
+    ("A3", "cheatsheet", "  sonic/<node>.json\n```"),
+    ("6.7.1", "cli-reference",
+     "Directory contract: `frr/<node>.conf`, `nft/<node>.nft|.ruleset` and/or `sonic/<node>.json`"),
+    ("-294", "cheatsheet", "- FRR and nft-fw candidates: full replacement, no merge\n"),
+    ("B15", "cheatsheet", "A `sonic-vm` candidate is `sonic/<node>.json`"),
+    ("B15", "cheatsheet", "onto the guest's `/etc/sonic/config_db.json`"),
+    ("B15", "cheatsheet", "replaces the running configuration in full (`config reload`)"),
+    ("B15", "cheatsheet", "`DEVICE_METADATA.localhost.bgp_asn` (stock `65100`)"),
+    ("B15", "cheatsheet", "`hostname` (stock `sonic`)"),
+    ("B15", "cheatsheet", "the base's 32 stock BGP neighbours stay"),
+    ("B15", "cheatsheet", "Its readiness waits for the routing daemons to answer, not for its prefixes."),
+    ("B15", "cheatsheet", "keeps every EVPN session peer the topology declares"),
+    ("B15", "cheatsheet", "must equal the ASN the topology declares"),
+    ("B15", "cheatsheet", "does not re-apply a candidate"),
+    ("-51", "cheatsheet", "- The verdict is still `fail`.\n"),
+    ("-51", "cheatsheet", "- The precheck's failure names every declared peer not `Established`.\n"),
+    ("-51", "cheatsheet", "the declared tests are recorded `blocked`"),
+    ("-51", "cheatsheet", "as `topologies/sonic-bgp-session-live.yaml` does"),
+    ("-52", "cheatsheet", "- `config_db.json` in a node's configuration directory, `labs/clab-<lab>/nodes/<node>/`, is a"
+                          " generated output: nothing in the product reads it, and an operator does not author it.\n"),
+    ("-52", "cheatsheet", "- `frr_evpn_fragment.json` in a node's configuration directory (on an EVPN leaf) is a generated"
+                          " output: nothing in the product reads it, and an operator does not author it.\n"),
+    ("-52", "cheatsheet", "- `<node>.composed.json` in the apply directory, `labs/clab-<lab>/artifacts/apply/`, is a"
+                          " generated output: nothing in the product reads it, and an operator does not author it.\n"),
+]
+for _k in ("cheatsheet", "cli-reference", "state-profiles"):
+    DOC_PRESENT.append(("A7", _k, "evidence only; never compared across runs"))
+    DOC_PRESENT.append(("A7", _k, "`--state-capture` with a mode other than `none`, and `--state-profile`"))
+for _name, _cmds in _PROFILES:
+    DOC_PRESENT.append(("A7", "cheatsheet", "- `%s`: %s\n" % (_name, _cmds)))
+    DOC_PRESENT.append(("A7", "cli-reference", "* `%s` — %s" % (_name, _cmds)))
+    DOC_PRESENT.append(("A7", "state-profiles", "## %s\n\nCaptures " % _name))
+for _tag, _k, _new in DOC_PRESENT:
+    check("texts:%s new sentence present in %s: %s" % (_tag, _k, _new.strip().split("\n")[0][:72]),
+          _new in DOC[_k])
+
+_BARE = re.compile(r"never compared(?! across runs)", re.I)
+_PER_BOOT = re.compile(r"\bone (?:candidate )?apply per (?:guest )?boot\b|\bper[- ]boot\b", re.I)
+_NO_LINK = re.compile(r"\bno link\b", re.I)
+for _k in DOCS:
+    check("texts:A7 no bare 'never compared' in %s (45F-S5-R1)" % _k, not _BARE.search(DOC[_k]))
+    check("texts:withdrawn per-boot limit absent from %s (45F-S1-R1)" % _k, not _PER_BOOT.search(DOC[_k]))
+    check("texts:withdrawn port-without-a-link claim absent from %s (45F-S1-R5, -R8)" % _k,
+          not _NO_LINK.search(DOC[_k]))
+
 shutil.rmtree(TMP, ignore_errors=True)
-print("P-2 (packet 1 legs): %d passed, %d failed" % (PASSES, len(FAILS)))
+print("P-2 (packet 1 and WI-7 legs): %d passed, %d failed" % (PASSES, len(FAILS)))
 if FAILS:
     print("FAILED: " + ", ".join(FAILS))
     sys.exit(1)

@@ -247,11 +247,11 @@ OWNER_DISPOSITION = {
     "cassian.py":                   "STAYS — facade re-export surface only; no FRR logic defined",
     "cassian_runtime_container.py": "STAYS — substrate + vty(); frozen (REQ-45b-P7); one _normalize_prefix shim",
     "cassian_ai.py":                "STAYS — advisory/AI prose; NOS-agnostic, no FRR execution path",
-    "cassian_cli.py":               "ZERO-TOUCH — argparse surface (A-S6: vty help-text improvement is a docs residual)",
+    "cassian_cli.py":               "STAYS — argparse surface; its help text names the candidate directory contract (frr/, nft/, sonic/; REQ-45F-49)",
     "cassian_artifacts.py":         "STAYS — artifact mechanics; NOS-agnostic",
     "cassian_import.py":            "STAYS — importer; NOS-agnostic",
     "cassian_runtime_vm.py":        "STAYS — VM runtime backend (§4.5-a); node_runtime_map model-homed (REQ-45b-12)",
-    "cassian_state.py":             "STAYS — state capture; state leg deferred to §4.5-d",
+    "cassian_state.py":             "STAYS — state capture; provider state profiles merged at one site (REQ-45F-36), each provider's state argv rule read from the registry",
     "cassian_two_run.py":           "STAYS — two-run comparison; NOS-agnostic",
 }
 undispositioned, per_owner = [], {}

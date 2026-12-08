@@ -215,6 +215,11 @@ Output flags:
 * `--json`  
   Print `results.json` to stdout in addition to writing the file.
 
+Candidate configuration:
+
+* `--candidate-config <dir>`  
+  Apply candidate operational configs from a directory before running tests (atomic; a failed apply fails the run). Directory contract: `frr/<node>.conf`, `nft/<node>.nft|.ruleset` and/or `sonic/<node>.json`. The rules, the two `sonic_mode` behaviours and their limits are in the operator cheat sheet's Candidate Configuration section.
+
 Scenario flags:
 
 * `--scenario <id>`  
@@ -282,6 +287,11 @@ State capture flags:
     * `linux-sockets-basic` — listening TCP/UDP sockets on Linux hosts (`ss -tulpn`).
     * `nft-ruleset-basic` — nftables ruleset on nft-fw firewall nodes (`nft list ruleset`).
     * `linux-forwarding-basic` — IP forwarding and rp_filter sysctls on nft-fw nodes (`net.ipv4.ip_forward`, `net.ipv4.conf.all.rp_filter`, `net.ipv4.conf.default.rp_filter`).
+    * `sonic-routing-basic` — `vtysh -c "show ip route json"`, `vtysh -c "show ipv6 route json"`: IPv4 and IPv6 routing tables on `sonic-vm` nodes.
+    * `sonic-bgp-basic` — `vtysh -c "show bgp summary json"`, `vtysh -c "show bgp ipv4 unicast json"`: BGP state on `sonic-vm` nodes.
+    * `sonic-interfaces-basic` — `show interfaces status`, `show ip interfaces`: interface state on `sonic-vm` nodes.
+
+  The three `sonic-*` profiles run on the guest of a `sonic-vm` node. Their output is evidence only; never compared across runs. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`.
 
   Full per-profile descriptions live in `contrib/state-profiles/README.md`.
 
@@ -355,7 +365,7 @@ Notes:
 
 Default is bare = NOS.
 
-Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what is still deferred. For `sonic-vm` this is currently `bgp_neighbor` and `route_prefix` tests and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to` and `route_not_advertised_to`; `tcp` tests and every other invariant type are deferred (DC v2.1 §10) and are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest-file `copy_*` is unsupported (deferred to §4.5-f); `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what is still deferred. For `sonic-vm` this is currently `bgp_neighbor` and `route_prefix` tests and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to` and `route_not_advertised_to`; `tcp` tests and every other invariant type are deferred (DC v2.1 §10) and are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
 
 Credentials are a boot-time launcher property (`admin` / `admin`; no schema key). See `docs/vm-runtime-capabilities.md` and `contrib/sonic-image-build/`.
 

@@ -276,7 +276,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--candidate-config",
         dest="candidate_config",
         help="Apply candidate operational configs from a directory before running tests (gate-only, atomic). "
-"Directory contract: frr/<node>.conf and/or nft/<node>.nft|.ruleset",
+"Directory contract: frr/<node>.conf, nft/<node>.nft|.ruleset and/or sonic/<node>.json",
     )
     # Support both forms:
     #   cassian --verbose test ...

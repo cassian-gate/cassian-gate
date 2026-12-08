@@ -692,7 +692,7 @@ nodes:
 - declaring `sonic_config_db` without `sonic_mode: preconfigured` is rejected, exit `2`
 - full field reference: `topology-schema-v1.md` §3.1
 
-File copy on vm nodes: guest `copy_*` is UNSUPPORTED (deferred to §4.5-f); `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+File copy on vm nodes: guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
 
 Example of an unsupported test kind (tcp on a vm node):
 
@@ -745,8 +745,8 @@ Which references are rejected:
 
 Support boundary:
 
-- supported current surfaces for `sonic-vm`: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only `show …` (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case) or `vtysh -c "show …"` command on the guest, and the test kinds and invariant types in the implemented set above. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it.
-- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest-file `copy_*`, and candidate-config input against `sonic-vm` / NOS VM nodes
+- supported current surfaces for `sonic-vm`: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only `show …` (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case) or `vtysh -c "show …"` command on the guest, and the test kinds and invariant types in the implemented set above. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it. **Candidate-config input** is supported too (`sonic/<node>.json`; see Candidate Configuration).
+- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type
 
 Scope boundary:
 
@@ -2700,64 +2700,64 @@ cassian test <topology.yaml> \
   --candidate-config <dir>
 ```
 
-Directory layout:
-
-```text
-<dir>/
-  <node-name>/
-    <config-files>
-```
-
-Currently proven supported examples:
+Directory layout (one file per node, in the subdirectory of the node's type):
 
 ```text
 <dir>/
   frr/<node>.conf
-  nft/<node>.nft
+  nft/<node>.nft          (or nft/<node>.ruleset)
+  sonic/<node>.json
 ```
+
+A file under any other subdirectory is refused before any lab (`Candidate config directory structure invalid`, exit code `2`).
 
 Rules:
 
-- full replacement
-- no merge
 - atomic apply
 - failure aborts gate
 - candidate config is non-authoritative input only
 - verdicts still come only from tests / scenarios / invariants
+- FRR and nft-fw candidates: full replacement, no merge
 
-Important current boundary for vendor NOS VM nodes:
+A candidate that takes down a BGP session the topology declares, in a run of the declared tests (without `--scenario` or `--all-scenarios`): the control-plane precheck runs after the apply and ends the run.
 
-- candidate-config for supported `sonic-vm` / NOS VM nodes is **not currently a supported candidate-config surface**
-- unsupported or undefined NOS VM candidate-config input is rejected explicitly
-- current truthful behavior for unsupported NOS VM candidate-config input is:
-  - misuse / invalid candidate-config surface
-  - exit code `2`
+- The verdict is still `fail`.
+- The precheck's failure names every declared peer not `Established`.
+- What you lose is the per-test judgment: the declared tests are recorded `blocked`.
 
-Example of current unsupported behavior:
+To have the tests judge a change that takes a session down, run a scenario, as `topologies/sonic-bgp-session-live.yaml` does.
 
-```bash
-cassian test topologies/vendor_nos_smoke.yaml \
-  --candidate-config tests/fixtures/vendor-nos-cand-neg-unsupported
-```
+## SONiC (`sonic-vm`) candidates
 
-Expected outcome:
+A `sonic-vm` candidate is `sonic/<node>.json`: a `config_db.json` document, a JSON object keyed by ConfigDB table. The node's `sonic_mode` decides what is loaded; in both modes the loaded document replaces the running configuration in full (`config reload`) and is read back.
 
-```text
-ERROR: Candidate config directory structure invalid: <dir>
-exit code: 2
-```
+- `generated` (the default): the candidate is merged, field by field, onto the guest's `/etc/sonic/config_db.json` (the image's stock file: provisioning never rewrites it), and the composed document is loaded. It replaces the configuration provisioning loaded: every field the candidate does not set takes the stock value, among them `DEVICE_METADATA.localhost.bgp_asn` (stock `65100`) and `hostname` (stock `sonic`), and the base's 32 stock BGP neighbours stay. Restate in the candidate every field you need. A `PORT` table, or `hwsku`, `platform` or `mac` under `DEVICE_METADATA.localhost`, is refused before any lab (exit code `2`).
+- `preconfigured`: the candidate is a complete `config_db.json` and is loaded as written; a file that lacks `PORT` or `DEVICE_METADATA` is refused before any lab (exit code `2`). Its readiness waits for the routing daemons to answer, not for its prefixes.
 
-Meaning: this candidate-config surface is unsupported or malformed for the current command/topology.
+In either mode, a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under `DEVICE_METADATA.localhost` is refused before any lab (exit code `2`).
+
+On a `sonic-vm` EVPN leaf, a generated candidate keeps every EVPN session peer the topology declares in its `BGP_NEIGHBOR` table, and the composed `DEVICE_METADATA.localhost.bgp_asn` must equal the ASN the topology declares (set it in the candidate); otherwise the apply fails before any bytes are sent. The EVPN fragment is generated from the topology on every apply, so the candidate directory holds no fragment file.
+
+Records, all evidence:
+
+- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record.
+- `config_db.json` in a node's configuration directory, `labs/clab-<lab>/nodes/<node>/`, is a generated output: nothing in the product reads it, and an operator does not author it.
+- `frr_evpn_fragment.json` in a node's configuration directory (on an EVPN leaf) is a generated output: nothing in the product reads it, and an operator does not author it.
+- `<node>.composed.json` in the apply directory, `labs/clab-<lab>/artifacts/apply/`, is a generated output: nothing in the product reads it, and an operator does not author it.
+
+## Replay and boundaries (all candidates)
+
+`cassian replay` does not re-apply a candidate: a replay of a run that applied one runs without it.
 
 Support boundary:
 
-- supported current surfaces: generated FRR and nft-fw candidate files only
-- unsupported current surfaces: vendor NOS / sonic-vm candidate-config input
+- supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files
+- unsupported current surfaces: any other vendor NOS candidate-config input
 
 Scope boundary:
 
-- candidate config support is currently proven only for the existing supported candidate-apply surfaces
-- this does not currently establish candidate-config support for `sonic-vm` or other vendor NOS VM node types
+- candidate config support is proven only for the supported surfaces above
+- this does not establish candidate-config support for any other vendor NOS VM node type
 - any future NOS VM candidate-config support requires an explicit contract surface and proof
 
 ---
@@ -3294,6 +3294,14 @@ cassian test topologies/three-frr-two-hosts-fw-routed.yaml \
 ```
 
 Phase 1a expanded the built-in FRR profile set (now: `frr-routing-basic`, `frr-bgp-basic`, `frr-ospf-basic`, `frr-interfaces-basic`, `frr-comprehensive`) and switched FRR probes to JSON form (`vtysh -c "show ... json"`) with Linux iproute2 primitives for the interfaces profile. See [`docs/cli-reference-v1.md`](cli-reference-v1.md) for the full `--state-capture` / `--state-profile` flag reference and per-profile descriptions.
+
+Built-in SONiC profiles, for `sonic-vm` nodes (each command runs on the guest):
+
+- `sonic-routing-basic`: `vtysh -c "show ip route json"`, `vtysh -c "show ipv6 route json"`
+- `sonic-bgp-basic`: `vtysh -c "show bgp summary json"`, `vtysh -c "show bgp ipv4 unicast json"`
+- `sonic-interfaces-basic`: `show interfaces status`, `show ip interfaces`
+
+Their output is evidence only; never compared across runs: the routing and BGP commands carry timers and the image's stock peers. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`. With `--state-capture both`, the pre and post sets of one run are compared into the diff artifact, which is supporting evidence and never part of a verdict.
 
 ### Artifact Path
 
