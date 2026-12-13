@@ -198,7 +198,9 @@ def _two_run_logical_topology_relation(
     return items, substitutions
 
 
-def _two_run_compare(*, baseline_dir: Path, change_dir: Path, base_name: str) -> tuple[dict[str, Any], str]:
+def _two_run_compare(
+    *, baseline_dir: Path, change_dir: Path, base_name: str, logical_relation: bool = False
+) -> tuple[dict[str, Any], str]:
     b_results = _two_run_load_json(baseline_dir / "results.json")
     c_results = _two_run_load_json(change_dir / "results.json")
 
@@ -212,7 +214,17 @@ def _two_run_compare(*, baseline_dir: Path, change_dir: Path, base_name: str) ->
     c_tests, c_scens = _two_run_extract_declared_sets(c_resolved)
 
     comparability_errors: list[str] = []
-    if topo_hash_b != topo_hash_c:
+    if logical_relation:
+        # §4.4b BR-9 (REQ-44B-6): in the second mode the relation, evaluated again on the two
+        # bundles' resolved topologies, takes the place of the topology-identity term. The two
+        # declared-set terms below stay as shipped.
+        b_topo_r = load_yaml(b_resolved) or {}
+        c_topo_r = load_yaml(c_resolved) or {}
+        relation_items, _substitutions = _two_run_logical_topology_relation(
+            b_topo_r if isinstance(b_topo_r, dict) else {}, c_topo_r if isinstance(c_topo_r, dict) else {}
+        )
+        comparability_errors.extend(relation_items)
+    elif topo_hash_b != topo_hash_c:
         comparability_errors.append("topology identity mismatch (normalized resolved topology differs)")
     if b_tests != c_tests:
         comparability_errors.append("declared test set mismatch between baseline and change")
@@ -407,34 +419,162 @@ def _two_run_populate_baseline_diff(results_path: Path, summary: dict[str, Any])
     write_json_canonical(results_path, results)
 
 
+def _two_run_baseline_topology_preflight(
+    args: argparse.Namespace, *, ensure_valid_topology: Any, resolve_topology: Any, candidate_parse: Any
+) -> tuple[str, Path, Path, Path | None]:
+    """§4.4b: the second mode's pre-flight (REQ-44B-10, -11, -13 to -15; BR-2, BR-13, BR-17).
+
+    Fail-fast, in the scope's order: the positional; load and validate the baseline file; load
+    and validate the change file; resolve both; parse the candidate, if given, against the
+    resolved change topology; evaluate the relation. Each refusal prints its text (T-3 to T-7)
+    through `die` and exits 2, and nothing has been deployed: no lab, container or lab folder.
+    The validator's, resolver's and parser's own texts are printed first, unchanged.
+
+    Returns (base name, baseline file, change file, candidate directory or None). The base name
+    is the change file's `name` (BR-18); the baseline file's `name` names nothing.
+    """
+    baseline_given = str(getattr(args, "two_run_baseline_topology"))
+    change_given = str(getattr(args, "two_run_topology"))
+
+    # T-3 (BR-13): a positional is refused in this mode; it is never read as the baseline.
+    positional = getattr(args, "lab", None)
+    if positional is not None:
+        die(
+            f"two-run: a positional argument ('{positional}') is not accepted with --two-run-baseline-topology. "
+            f"The baseline run is built from --two-run-baseline-topology ({baseline_given}) and the change run "
+            f"from --two-run-topology ({change_given}). Remove the positional.",
+            code=2,
+        )
+
+    def _load(given: str, half: str, flag: str) -> tuple[Path, dict[str, Any]]:
+        # T-4 (BR-17): the file cannot be read, is not a mapping, or has no valid `name`.
+        path = _two_run_load_yaml_path(given)
+        data: Any = None
+        reason = ""
+        if not path.is_file():
+            reason = "no such file"
+        else:
+            try:
+                data = yaml.safe_load(path.read_text(encoding="utf-8"))
+            except yaml.YAMLError as e:
+                reason = "not valid YAML (" + " ".join(str(e).split()) + ")"
+            except (OSError, UnicodeDecodeError) as e:
+                reason = "cannot be read (" + " ".join(str(e).split()) + ")"
+        if not reason and not isinstance(data, dict):
+            reason = "not a YAML mapping"
+        if not reason:
+            name = data.get("name")
+            if not isinstance(name, str) or not name.strip():
+                reason = "no valid 'name'"
+        if reason:
+            die(
+                f"two-run: cannot use the {half} topology given with {flag}: {given}: {reason}. "
+                "Give a topology YAML file that 'cassian validate' accepts.",
+                code=2,
+            )
+        return path, data
+
+    def _refused_above(half: str, flag: str, given: str) -> None:
+        # T-5 (BR-17): printed after the validator's or the resolver's own refusal.
+        die(
+            f"two-run: the refusal above concerns the {half} topology given with {flag}: {given}. "
+            "Nothing was deployed.",
+            code=2,
+        )
+
+    halves = (
+        ("baseline", "--two-run-baseline-topology", baseline_given),
+        ("change", "--two-run-topology", change_given),
+    )
+    loaded: list[tuple[Path, dict[str, Any]]] = []
+    for half, flag, given in halves:
+        path, topo = _load(given, half, flag)
+        try:
+            ensure_valid_topology(topo)
+        except SystemExit:
+            _refused_above(half, flag, given)
+        loaded.append((path, topo))
+    resolved: list[dict[str, Any]] = []
+    for (half, flag, given), (path, topo) in zip(halves, loaded):
+        try:
+            resolved.append(resolve_topology(topo, topo_path=path))
+        except SystemExit:
+            _refused_above(half, flag, given)
+
+    # T-6 (REQ-44B-10): the candidate is optional; when given it is parsed against the resolved
+    # change topology, before any lab, and it is the change run's alone.
+    cand_dir: Path | None = None
+    cand_raw = getattr(args, "candidate_config", None)
+    if cand_raw is not None:
+        cand_dir = Path(str(cand_raw)).expanduser()
+        if not cand_dir.is_absolute():
+            cand_dir = Path.cwd() / cand_dir
+        cand_dir = cand_dir.resolve()
+        try:
+            candidate_parse(resolved[1], cand_dir)
+        except SystemExit:
+            die(
+                f"two-run: the refusal above concerns --candidate-config {cand_raw}, parsed against the change "
+                f"topology {change_given}. Nothing was deployed.",
+                code=2,
+            )
+
+    # T-7 (REQ-44B-5, -6; BR-3): the relation's pre-flight call site.
+    items, _substitutions = _two_run_logical_topology_relation(resolved[0], resolved[1])
+    if items:
+        die(
+            "comparison invalid: logical topology mismatch between --two-run-baseline-topology "
+            f"{baseline_given} and --two-run-topology {change_given}: " + "; ".join(items)
+            + "; only " + ", ".join(_TWO_RUN_NOS_IDENTITY_KEYS) + " may differ, and only on a node whose "
+            "(baseline type, change type) pair is proven: "
+            + ", ".join(f"({b}, {c})" for b, c in _TWO_RUN_PROVEN_NOS_PAIRS) + ". Nothing was deployed.",
+            code=2,
+        )
+    return str(loaded[1][1]["name"]).strip(), loaded[0][0], loaded[1][0], cand_dir
+
+
 def _cmd_test_two_run(args: argparse.Namespace) -> None:
     from cassian import cmd_up, cmd_test, cmd_collect, cmd_down, _candidate_parse_dir_or_die, ensure_valid_topology, resolve_topology
-    base_topo_path = _two_run_load_yaml_path(str(getattr(args, "two_run_topology")))
-    topo = load_yaml(base_topo_path) or {}
-    if not isinstance(topo, dict):
-        die(f"two-run: invalid topology: {base_topo_path}")
-    base_name = topo.get("name")
-    if not isinstance(base_name, str) or not base_name.strip():
-        die(f"two-run: topology has no valid 'name': {base_topo_path}")
-    base_name = base_name.strip()
+    # §4.4b (BR-1, BR-2): --two-run-baseline-topology selects the second mode. Its pre-flight
+    # refuses, exit 2, before any lab, container or lab folder exists. Without the flag the
+    # shipped mode runs as before.
+    new_mode = getattr(args, "two_run_baseline_topology", None) is not None
+    if new_mode:
+        base_name, baseline_src_path, base_topo_path, cand_dir = _two_run_baseline_topology_preflight(
+            args,
+            ensure_valid_topology=ensure_valid_topology,
+            resolve_topology=resolve_topology,
+            candidate_parse=_candidate_parse_dir_or_die,
+        )
+    else:
+        # Shipped mode: one topology builds both runs; the candidate is required and is the change.
+        base_topo_path = _two_run_load_yaml_path(str(getattr(args, "two_run_topology")))
+        topo = load_yaml(base_topo_path) or {}
+        if not isinstance(topo, dict):
+            die(f"two-run: invalid topology: {base_topo_path}")
+        base_name = topo.get("name")
+        if not isinstance(base_name, str) or not base_name.strip():
+            die(f"two-run: topology has no valid 'name': {base_topo_path}")
+        base_name = base_name.strip()
 
-    # two-run requires candidate-config for the CHANGE run (even though baseline does not use it)
-    cand_raw = getattr(args, "candidate_config", None)
-    if cand_raw is None:
-        die("two-run: missing required --candidate-config for CHANGE run")
+        # two-run requires candidate-config for the CHANGE run (even though baseline does not use it)
+        cand_raw = getattr(args, "candidate_config", None)
+        if cand_raw is None:
+            die("two-run: missing required --candidate-config for CHANGE run")
 
-    # Normalize candidate dir to an absolute, resolved path to avoid cwd ambiguity
-    cand_dir = Path(str(cand_raw)).expanduser()
-    if not cand_dir.is_absolute():
-        cand_dir = (Path.cwd() / cand_dir)
-    cand_dir = cand_dir.resolve()
+        # Normalize candidate dir to an absolute, resolved path to avoid cwd ambiguity
+        cand_dir = Path(str(cand_raw)).expanduser()
+        if not cand_dir.is_absolute():
+            cand_dir = (Path.cwd() / cand_dir)
+        cand_dir = cand_dir.resolve()
 
-    # Pre-validate candidate dir *before any runs* so we fail fast without deploying labs.
-    # This enforces the "recognized inputs exist" invariant and gives a deterministic error.
-    # REQ-45F-13: the parse receives the validated, resolved topology, so a provider's
-    # validate(file, node_d) sees the node's resolved declaration (REQ-45F-12).
-    ensure_valid_topology(topo)
-    _candidate_parse_dir_or_die(resolve_topology(topo, topo_path=base_topo_path), cand_dir)
+        # Pre-validate candidate dir *before any runs* so we fail fast without deploying labs.
+        # This enforces the "recognized inputs exist" invariant and gives a deterministic error.
+        # REQ-45F-13: the parse receives the validated, resolved topology, so a provider's
+        # validate(file, node_d) sees the node's resolved declaration (REQ-45F-12).
+        ensure_valid_topology(topo)
+        _candidate_parse_dir_or_die(resolve_topology(topo, topo_path=base_topo_path), cand_dir)
+        baseline_src_path = base_topo_path
 
     # Bundle root (stable)
     bundle_root = LABS_DIR / f"clab-{base_name}" / "two_run"
@@ -447,7 +587,7 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
     baseline_topo = tmp_dir / "baseline.topology.yaml"
     change_topo = tmp_dir / "change.topology.yaml"
 
-    _two_run_make_temp_topology(base_topo_path=base_topo_path, new_name=baseline_name, out_path=baseline_topo)
+    _two_run_make_temp_topology(base_topo_path=baseline_src_path, new_name=baseline_name, out_path=baseline_topo)
     _two_run_make_temp_topology(base_topo_path=base_topo_path, new_name=change_name, out_path=change_topo)
 
     def run_one(*, topo_path: Path, lab_name: str, candidate: Path | None, label: str) -> tuple[int, str]:
@@ -553,13 +693,21 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
     _two_run_copy_tree(baseline_dir, bdst)
     _two_run_copy_tree(change_dir, cdst)
 
-    summary, txt = _two_run_compare(baseline_dir=bdst, change_dir=cdst, base_name=base_name)
+    summary, txt = _two_run_compare(baseline_dir=bdst, change_dir=cdst, base_name=base_name, logical_relation=new_mode)
     (ddst / "summary.json").write_text(json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8")
     (ddst / "summary.txt").write_text(txt, encoding="utf-8")
 
     # Comparability broken => hard failure
     comp = summary.get("comparability") or {}
     if isinstance(comp, dict) and not bool(comp.get("ok")):
+        if new_mode:
+            # §4.4b T-8 (BR-9, REQ-44B-14): a refusal at the post-run call site exits 2 and names
+            # the two resolved topologies it read; baseline_diff is not populated.
+            die(
+                "comparison invalid: " + "; ".join(comp.get("errors") or [])
+                + f" (baseline {bdst / 'topology.resolved.yaml'}, change {cdst / 'topology.resolved.yaml'})",
+                code=2,
+            )
         die("comparison invalid: " + "; ".join(comp.get("errors") or []))
 
     # Candidate apply failure => hard failure

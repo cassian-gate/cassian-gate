@@ -3989,13 +3989,31 @@ def cmd_test(args: argparse.Namespace) -> None:
     # -------------------------------------------------------------------------
     # Two-run gate orchestrator (v1.5): baseline vs change (evidence-only)
     # -------------------------------------------------------------------------
-    if bool(getattr(args, "two_run", False)):
+    if bool(getattr(args, "two_run", False)) or getattr(args, "two_run_baseline_topology", None) is not None:
         topo_arg = getattr(args, "two_run_topology", None)
         cand_arg = getattr(args, "candidate_config", None)
+        base_arg = getattr(args, "two_run_baseline_topology", None)
 
+        # §4.4b (BR-1, BR-16): --two-run-baseline-topology selects the second mode of --two-run,
+        # in which the candidate is optional; T-1 and T-2 refuse with exit 2. The shipped mode's
+        # two refusals below keep their text and exit code.
+        if base_arg is not None and not bool(getattr(args, "two_run", False)):
+            die(
+                f"--two-run-baseline-topology ({base_arg}) requires --two-run: it names the baseline topology "
+                "of a two-run. Add --two-run and --two-run-topology <change-topology.yaml>, or remove "
+                "--two-run-baseline-topology.",
+                code=2,
+            )
+        if base_arg is not None and not topo_arg:
+            die(
+                f"--two-run with --two-run-baseline-topology ({base_arg}) requires --two-run-topology "
+                "<change-topology.yaml>: the baseline run is built from the baseline file, and the change "
+                "run needs its own topology file.",
+                code=2,
+            )
         if not topo_arg:
             die("--two-run requires --two-run-topology <topology.yaml>")
-        if not cand_arg:
+        if base_arg is None and not cand_arg:
             die("--two-run requires --candidate-config <dir> (used for the change run)")
 
         _cmd_test_two_run(args)

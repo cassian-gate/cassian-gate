@@ -252,12 +252,20 @@ def build_parser() -> argparse.ArgumentParser:
         "--two-run",
         action="store_true",
         help="Run the authoritative gate twice (baseline then change) and write an evidence-only diff bundle. "
-             "Requires --two-run-topology and --candidate-config.",
+             "Requires --two-run-topology. With one topology, --candidate-config is required and is the change. "
+             "With --two-run-baseline-topology, the baseline run is built from that file and --candidate-config is optional.",
     )
     p_test.add_argument(
         "--two-run-topology",
         dest="two_run_topology",
         help="Topology YAML filename under ./topologies or a full path (used only with --two-run).",
+    )
+    p_test.add_argument(
+        "--two-run-baseline-topology",
+        dest="two_run_baseline_topology",
+        help="Topology YAML for the baseline run of a two-run: a filename under ./topologies or a full path "
+             "(used only with --two-run). The two topologies must describe the same logical network: "
+             "only a node's NOS identity keys may differ, on a proven NOS pair.",
     )
     p_test.add_argument("--name", help="Run only the test with this name (e.g. tests[4] or a named test)")
     p_test.add_argument("--kind", choices=["ping", "tcp"], help="Run only tests of this kind")
