@@ -676,6 +676,29 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
 
         return (0, overall)
 
+    # §4.4b BR-15 (REQ-44B-38, -39), both modes: before the first `up`, each half's existing
+    # results.json is recorded as one of three states: absent, cannot be read, or its bytes.
+    # After each half, a record whose bytes are those recorded before was not written by the
+    # half's own run, and the two-run ends with a hard failure (T-9, exit 1) before any bundle
+    # is written or any baseline_diff populated. A new file, a file whose bytes differ, or a file
+    # that could not be read before and can be read now is the half's own record. Bytes only:
+    # no clock, file time or timestamp field is read, and nothing is written (D-14).
+    def _two_run_record_state(path: Path) -> tuple[str, bytes | None]:
+        if not path.exists():
+            return ("absent", None)
+        try:
+            return ("bytes", path.read_bytes())
+        except OSError:
+            return ("unreadable", None)
+
+    def _two_run_own_record_or_die(label: str, path: Path, before: tuple[str, bytes | None]) -> None:
+        state, data = before
+        if state == "bytes" and path.read_bytes() == data:
+            die(f"{label}: hard failure (results.json not written by this run: {path} is unchanged from before the run)")
+
+    baseline_before = _two_run_record_state(LABS_DIR / f"clab-{baseline_name}" / "results.json")
+    change_before = _two_run_record_state(LABS_DIR / f"clab-{change_name}" / "results.json")
+
     # Run baseline first
     run_one(topo_path=baseline_topo, lab_name=baseline_name, candidate=None, label="baseline")
 
@@ -683,6 +706,7 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
     baseline_dir = LABS_DIR / f"clab-{baseline_name}"
     if not (baseline_dir / "results.json").exists():
         die("baseline: hard failure (missing results.json)")
+    _two_run_own_record_or_die("baseline", baseline_dir / "results.json", baseline_before)
 
     # Run change second (with candidate apply)
     run_one(topo_path=change_topo, lab_name=change_name, candidate=cand_dir, label="change")
@@ -690,6 +714,7 @@ def _cmd_test_two_run(args: argparse.Namespace) -> None:
     change_dir = LABS_DIR / f"clab-{change_name}"
     if not (change_dir / "results.json").exists():
         die("change: hard failure (missing results.json)")
+    _two_run_own_record_or_die("change", change_dir / "results.json", change_before)
 
     # If candidate apply failed, treat as hard failure (per handover)
     cjson = _two_run_load_json(change_dir / "results.json")
