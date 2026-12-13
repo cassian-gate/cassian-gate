@@ -1,0 +1,504 @@
+{
+  "authority": {
+    "supporting_evidence": [],
+    "verdict_source": "tests"
+  },
+  "baseline_diff": {
+    "authority": "supporting_evidence",
+    "comparability": {
+      "errors": [],
+      "nos_substitutions": [
+        {
+          "baseline": "frr",
+          "change": "sonic-vm",
+          "differing_keys": [
+            "_runtime",
+            "image",
+            "runtime",
+            "sonic_mode",
+            "type"
+          ],
+          "node": "r2"
+        }
+      ],
+      "ok": true,
+      "relation": "logical-topology"
+    },
+    "diffs": {
+      "scenarios": [],
+      "tests": [
+        {
+          "changes": {
+            "observed": {
+              "baseline": "pass",
+              "change": "fail"
+            },
+            "verdict": {
+              "baseline": "pass",
+              "change": "fail"
+            }
+          },
+          "name": "r1_learns_r2_network"
+        }
+      ]
+    },
+    "schema_version": "1",
+    "statement": "This diff is evidence-only and never determines verdicts.",
+    "two_run": {
+      "base_lab": "two-run-planted-loopback-sonic",
+      "baseline": {
+        "overall": "pass",
+        "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+      },
+      "change": {
+        "overall": "fail",
+        "topo_hash": "b968400d6164f9e1915ea415c424ee30d8de918629cdfe4124758401272ffbe7"
+      }
+    }
+  },
+  "blast_radius": {
+    "authority": "supporting_evidence",
+    "directly_covered": {
+      "links": 0,
+      "nodes": 0
+    },
+    "enabled": true,
+    "path": "/home/ai-netsim/bridge-wt/44b-s2-wi4/labs/clab-two-run-planted-loopback-sonic-change/artifacts/blast-radius/blast_radius.json",
+    "potentially_affected": {
+      "links": 0,
+      "nodes": 0
+    }
+  },
+  "candidate_apply": {
+    "duration_ms": 32929,
+    "enabled": true,
+    "failed": [],
+    "failed_nodes": [],
+    "input_dir": "/home/ai-netsim/bridge-wt/44b-s2-wi4/tests/fixtures/two-run-4_4b/cand-move-loopback",
+    "plan": [
+      "r2"
+    ],
+    "verdict": "pass"
+  },
+  "command": "test",
+  "events": [],
+  "hard_failure": {
+    "error": "",
+    "occurred": false,
+    "phase": ""
+  },
+  "lab": "two-run-planted-loopback-sonic-change",
+  "lab_obj": {
+    "name": "two-run-planted-loopback-sonic-change"
+  },
+  "overall": {
+    "exit_code": 1,
+    "expected": "pass",
+    "observed": "fail",
+    "phase": "collect",
+    "verdict": "fail"
+  },
+  "release_version": "2.1.0",
+  "result": "fail",
+  "results_schema": "results.v1",
+  "results_schema_version": "1.0.0",
+  "scenarios": [],
+  "schema_version": "1",
+  "state_capture": {
+    "enabled": false,
+    "mode": "none",
+    "plan_path": "",
+    "post": {
+      "error": 0,
+      "ok": 0,
+      "ran": 0,
+      "timeout": 0
+    },
+    "pre": {
+      "error": 0,
+      "ok": 0,
+      "ran": 0,
+      "timeout": 0
+    },
+    "profiles": [],
+    "state_diff": {
+      "added": 0,
+      "authority": "supporting_evidence",
+      "changed": 0,
+      "compared": 0,
+      "enabled": false,
+      "path": "",
+      "removed": 0
+    }
+  },
+  "summary": {
+    "all_scenarios": false,
+    "duration_ms": null,
+    "failed": 1,
+    "filtered_by_kind": "",
+    "filtered_by_name": "",
+    "finished_at": null,
+    "keep_going": false,
+    "not_executed": 0,
+    "passed": 11,
+    "precheck": {
+      "entered": true,
+      "failure": null,
+      "not_entered_reason": null,
+      "outcome": "passed",
+      "participants": [
+        "r1",
+        "r2"
+      ],
+      "session_wait": [
+        {
+          "bound_s": 30,
+          "interval_s": 1,
+          "leg": "frr",
+          "node": "r1",
+          "outcome": "established"
+        },
+        {
+          "bound_s": 30,
+          "interval_s": 1,
+          "leg": "sonic-vm",
+          "node": "r2",
+          "outcome": "established"
+        }
+      ],
+      "settle": {
+        "kind": "fixed-sleep",
+        "seconds": 5
+      }
+    },
+    "precheck_controlplane": true,
+    "precheck_declaration_asymmetries": [],
+    "readiness": {
+      "outcome": "ready"
+    },
+    "resolved_topology_mtime": 1797194436.7959933,
+    "resolved_topology_path": "/home/ai-netsim/bridge-wt/44b-s2-wi4/labs/clab-two-run-planted-loopback-sonic-change/topology.resolved.yaml",
+    "scenario": "",
+    "skipped": 0,
+    "started_at": 1797194486.1810555,
+    "total": 12
+  },
+  "tamper_check": {
+    "algo": "sha256",
+    "digest": "cecdc4eb4d07196e115cc0d0db5936f34d727912b0ced03f04120a40f0d7a43e",
+    "domain": "canonical-filtered",
+    "state": "verified"
+  },
+  "tests": [
+    {
+      "duration_ms": 284,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.58",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60,
+        "type": "bgp_session_up"
+      },
+      "name": "r2_session_to_r1",
+      "observed": "pass",
+      "to": "198.51.100.58",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 271,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "up",
+      "from": "r2",
+      "kind": "bgp_neighbor",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.58",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60
+      },
+      "name": "r2_bgp_neighbor_r1",
+      "observed": "up",
+      "to": "198.51.100.58",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 33,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.59",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60,
+        "type": "bgp_session_up"
+      },
+      "name": "r1_session_to_r2",
+      "observed": "pass",
+      "to": "198.51.100.59",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 263,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 38,
+        "prefix": "192.0.2.95/32",
+        "present": true,
+        "type": "route_present"
+      },
+      "name": "r2_has_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 262,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "route_prefix",
+      "meta": {
+        "prefix": "192.0.2.95/32",
+        "present": true
+      },
+      "name": "r2_route_prefix_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 267,
+      "error": "",
+      "evidence": {
+        "as_path": "65093",
+        "cmd": "vtysh -c 'show ip bgp 192.0.2.95/32 json'",
+        "prefix": "192.0.2.95/32",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_as_path": "65093",
+        "prefix": "192.0.2.95/32",
+        "route_present": true,
+        "type": "bgp_as_path"
+      },
+      "name": "r2_as_path_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 2512,
+      "error": "",
+      "evidence": {
+        "as_path": "",
+        "cmd": "vtysh -c 'show ip bgp 203.0.113.92/32 json'",
+        "prefix": "203.0.113.92/32",
+        "rc": 0
+      },
+      "expected": "fail",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_as_path": "",
+        "prefix": "203.0.113.92/32",
+        "route_present": false,
+        "type": "bgp_as_path"
+      },
+      "name": "r2_as_path_unadvertised",
+      "observed": "fail",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 267,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 38,
+        "prefix": "198.18.1.0/24",
+        "present": false,
+        "type": "route_absent"
+      },
+      "name": "r2_route_absent_unused",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 29,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip bgp neighbor 198.51.100.59 advertised-routes json'",
+        "prefixes": [
+          "192.0.2.95/32",
+          "192.0.2.97/32"
+        ],
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 2,
+        "peer": "r2",
+        "prefix": "192.0.2.95/32",
+        "present": true,
+        "type": "route_advertised_to"
+      },
+      "name": "r1_advertises_network_to_r2",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 261,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 38,
+        "prefix": "198.51.100.58/31",
+        "present": true,
+        "type": "route_present"
+      },
+      "name": "r2_link_route_present",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 73,
+      "error": "",
+      "evidence": {
+        "cmd": "ping",
+        "dst_ip": "198.51.100.59",
+        "src_if": "",
+        "src_ip": ""
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "ping",
+      "meta": {
+        "attempts": 1,
+        "count": 1,
+        "dst_ip": "198.51.100.59",
+        "dst_raw": "198.51.100.59",
+        "last_rc": 0,
+        "per_attempt_timeout_s": 1,
+        "retry_interval_s": 1.0,
+        "retry_timeout_s": 15,
+        "src_if": "",
+        "src_ip": ""
+      },
+      "name": "r1_ping_r2_link",
+      "observed": "pass",
+      "to": "198.51.100.59",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 30,
+      "error": "route_present mismatch (expected pass, observed fail)",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 7,
+        "prefix": "192.0.2.96/32",
+        "present": false,
+        "type": "route_present"
+      },
+      "name": "r1_learns_r2_network",
+      "observed": "fail",
+      "observed_state": {
+        "prefix": "192.0.2.96/32",
+        "routes": [],
+        "source_node": "r1",
+        "type": "route_present"
+      },
+      "to": "",
+      "verdict": "fail"
+    }
+  ],
+  "timing": {
+    "precheck": {
+      "duration_ms": 5746,
+      "session_wait": [
+        {
+          "attempts": 1,
+          "attempts_reported": true,
+          "elapsed_ms": 36,
+          "node": "r1"
+        },
+        {
+          "attempts": null,
+          "attempts_reported": false,
+          "elapsed_ms": 711,
+          "node": "r2"
+        }
+      ],
+      "settle": {
+        "elapsed_ms": 5000
+      }
+    },
+    "readiness": {
+      "elapsed_ms": 261
+    }
+  },
+  "tool": "cassian-gate",
+  "topology": {
+    "name": "two-run-planted-loopback-sonic-change"
+  }
+}
