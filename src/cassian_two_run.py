@@ -82,6 +82,122 @@ def _two_run_extract_declared_sets(resolved_topo_path: Path) -> tuple[list[str],
     scen_sig.sort(key=lambda x: x[0])
     return (test_names, scen_sig)
 
+# §4.4b (REQ-44B-1 to -7; BR-3, BR-4): the logical-topology relation. Two resolved
+# topologies are comparable when they describe the same logical network: every top-level
+# key but `name` and `nodes` equal; the same node names in the same order; and each node
+# either identical or a NOS substitution on a proven pair that differs only at the NOS
+# identity keys. Deny by default. The identity keys and the proven pairs are core
+# constants: the relation reads only the two resolved topologies and dispatches on no NOS
+# provider (REQ-44B-7).
+_TWO_RUN_NOS_IDENTITY_KEYS: tuple[str, ...] = (
+    "type", "runtime", "_runtime", "image", "frr_mode", "sonic_mode", "sonic_config_db",
+)
+_TWO_RUN_PROVEN_NOS_PAIRS: tuple[tuple[str, str], ...] = (("frr", "sonic-vm"),)
+_TWO_RUN_ABSENT = object()
+
+
+def _two_run_value_text(value: Any) -> str:
+    """How an item prints a value: compact JSON with sorted keys, or <absent> (D-16)."""
+    if value is _TWO_RUN_ABSENT:
+        return "<absent>"
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False, default=str)
+
+
+def _two_run_value_diffs(b: Any, c: Any, path: str) -> list[tuple[str, str, Any, Any]]:
+    """Every difference between two values as (path, kind, baseline, change), depth-first,
+    mapping keys sorted and lists by index (BR-3). Two lists of different length give one
+    "length" entry at the list and are not descended; any other difference is "value"."""
+    if isinstance(b, dict) and isinstance(c, dict):
+        out: list[tuple[str, str, Any, Any]] = []
+        for k in sorted(set(b) | set(c), key=str):
+            out.extend(_two_run_value_diffs(b.get(k, _TWO_RUN_ABSENT), c.get(k, _TWO_RUN_ABSENT), f"{path}.{k}"))
+        return out
+    if isinstance(b, list) and isinstance(c, list):
+        if len(b) != len(c):
+            return [(path, "length", b, c)]
+        out = []
+        for i, (bi, ci) in enumerate(zip(b, c)):
+            out.extend(_two_run_value_diffs(bi, ci, f"{path}[{i}]"))
+        return out
+    if _two_run_value_text(b) != _two_run_value_text(c):
+        return [(path, "value", b, c)]
+    return []
+
+
+def _two_run_logical_topology_relation(
+    baseline: dict[str, Any], change: dict[str, Any]
+) -> tuple[list[str], list[dict[str, Any]]]:
+    """§4.4b: the one definition of the relation, used at both call sites (REQ-44B-6).
+
+    Returns (items, substitutions). `items` lists every difference in BR-3's order, each in
+    its handover §6.6 form, naming its place and both values (REQ-44B-5); the two topologies
+    are comparable when it is empty. `substitutions` lists each admitted NOS substitution in
+    node order: the node, both types, and the sorted names of the identity keys that differ,
+    never their values (REQ-44B-17, -20).
+    """
+    items: list[str] = []
+    for key in sorted((set(baseline) | set(change)) - {"name", "nodes"}, key=str):
+        diffs = _two_run_value_diffs(baseline.get(key, _TWO_RUN_ABSENT), change.get(key, _TWO_RUN_ABSENT), "")
+        for path, kind, bv, cv in diffs:
+            if kind == "length":
+                items.append(f"top-level key '{key}'{path}: length differs (baseline {len(bv)}, change {len(cv)})")
+            else:
+                items.append(
+                    f"top-level key '{key}'{path} differs "
+                    f"(baseline {_two_run_value_text(bv)}, change {_two_run_value_text(cv)})"
+                )
+
+    b_nodes = baseline.get("nodes") if isinstance(baseline.get("nodes"), list) else []
+    c_nodes = change.get("nodes") if isinstance(change.get("nodes"), list) else []
+    b_names = [n.get("name") if isinstance(n, dict) else None for n in b_nodes]
+    c_names = [n.get("name") if isinstance(n, dict) else None for n in c_nodes]
+    if _two_run_value_text(b_names) != _two_run_value_text(c_names):
+        items.append(
+            "nodes: the node names differ "
+            f"(baseline {_two_run_value_text(b_names)}, change {_two_run_value_text(c_names)})"
+        )
+        return items, []
+
+    substitutions: list[dict[str, Any]] = []
+    for b_node, c_node in zip(b_nodes, c_nodes):
+        nb = b_node if isinstance(b_node, dict) else {}
+        nc = c_node if isinstance(c_node, dict) else {}
+        name = nb.get("name")
+        b_type, c_type = nb.get("type"), nc.get("type")
+        same_type = _two_run_value_text(nb.get("type", _TWO_RUN_ABSENT)) == _two_run_value_text(
+            nc.get("type", _TWO_RUN_ABSENT)
+        )
+        node_items: list[str] = []
+        differing_identity: list[str] = []
+        for key in sorted(set(nb) | set(nc), key=str):
+            bv, cv = nb.get(key, _TWO_RUN_ABSENT), nc.get(key, _TWO_RUN_ABSENT)
+            diffs = _two_run_value_diffs(bv, cv, "")
+            if not diffs:
+                continue
+            if key in _TWO_RUN_NOS_IDENTITY_KEYS:
+                differing_identity.append(key)
+                if same_type:
+                    node_items.append(
+                        f"node '{name}': identity key '{key}' differs "
+                        f"(baseline {_two_run_value_text(bv)}, change {_two_run_value_text(cv)}) "
+                        f"but its type is '{b_type}' in both"
+                    )
+                elif key == "type" and (b_type, c_type) not in _TWO_RUN_PROVEN_NOS_PAIRS:
+                    node_items.append(f"node '{name}': the NOS pair ({b_type}, {c_type}) is not proven")
+                continue
+            for path, _kind, dbv, dcv in diffs:
+                node_items.append(
+                    f"node '{name}': '{key}'{path} differs "
+                    f"(baseline {_two_run_value_text(dbv)}, change {_two_run_value_text(dcv)})"
+                )
+        items.extend(node_items)
+        if not same_type and not node_items:
+            substitutions.append(
+                {"node": name, "baseline": b_type, "change": c_type, "differing_keys": sorted(differing_identity)}
+            )
+    return items, substitutions
+
+
 def _two_run_compare(*, baseline_dir: Path, change_dir: Path, base_name: str) -> tuple[dict[str, Any], str]:
     b_results = _two_run_load_json(baseline_dir / "results.json")
     c_results = _two_run_load_json(change_dir / "results.json")
