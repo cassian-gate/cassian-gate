@@ -321,6 +321,14 @@ def _two_run_compare(
             "scenarios": scen_diffs,
         },
     }
+    if logical_relation:
+        # §4.4b REQ-44B-17, -18 (BR-5, BR-10): the second mode's two keys, in comparability, taken
+        # from the relation's post-run call above (_substitutions). They reach baseline_diff through
+        # the shipped subset and populate path, which copy comparability whole. nos_substitutions
+        # follows the node list's order and holds key names, never values (REQ-44B-20). The
+        # shipped mode's comparability stays {ok, errors}.
+        summary["comparability"]["relation"] = "logical-topology"
+        summary["comparability"]["nos_substitutions"] = _substitutions
 
     # Deterministic human summary
     lines: list[str] = []
@@ -333,6 +341,14 @@ def _two_run_compare(
         lines.append("comparability_errors:")
         for e in comparability_errors:
             lines.append(f" - {e}")
+    if logical_relation:
+        # §4.4b T-12 (REQ-44B-22; BR-19): the relation and each substitution, in node order.
+        lines.append("relation: logical-topology")
+        lines.append(f"nos_substitutions: {len(_substitutions)}")
+        for s in _substitutions:
+            lines.append(
+                f" - {s['node']}: {s['baseline']} to {s['change']}; differing keys: {', '.join(s['differing_keys'])}"
+            )
 
     lines.append(f"test_diffs: {len(test_diffs)}")
     for d in test_diffs[:25]:
