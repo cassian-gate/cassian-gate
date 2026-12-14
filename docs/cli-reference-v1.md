@@ -295,6 +295,27 @@ State capture flags:
 
   Full per-profile descriptions live in `contrib/state-profiles/README.md`.
 
+#### Two-run (`--two-run`)
+
+A two-run has two modes. With `--two-run` alone, one topology builds both runs and `--candidate-config` is the change. With `--two-run-baseline-topology`, the baseline run is built from that file and the change run from `--two-run-topology`.
+
+* `--two-run`  
+  Run the authoritative gate twice (baseline then change) and write an evidence-only diff bundle. Requires `--two-run-topology`. With one topology, `--candidate-config` is required and is the change. With `--two-run-baseline-topology`, the baseline run is built from that file and `--candidate-config` is optional.
+
+* `--two-run-topology <topology.yaml>`  
+  Topology YAML filename under `./topologies` or a full path (used only with `--two-run`). It builds the change run, and with `--two-run` alone both runs.
+
+* `--two-run-baseline-topology <topology.yaml>`  
+  Topology YAML for the baseline run of a two-run: a filename under `./topologies` or a full path (used only with `--two-run`). The two topologies must describe the same logical network: only a node's NOS identity keys may differ, on a proven NOS pair. Only `type`, `runtime`, `_runtime`, `image`, `frr_mode`, `sonic_mode` and `sonic_config_db` may differ, and only on a node whose (baseline type, change type) pair is proven: (`frr`, `sonic-vm`).
+
+With `--two-run` alone, a positional topology or lab name is ignored: both runs are built from `--two-run-topology`.
+
+With `--two-run-baseline-topology`, a refusal exits with code 2. Before any lab is deployed, `cassian test` refuses when `--two-run` or `--two-run-topology` is missing, when a positional argument is given, when either topology file cannot be read or is refused by the validator or the resolver, when `--candidate-config` is refused for the change topology, or when the two topologies are not the same logical network. After the two runs, a mismatch between them is refused too.
+
+The bundle is written to `labs/clab-<name>/two_run/`, named after the `--two-run-topology` topology, in both modes: `baseline/` and `change/` hold each run's records, and `diff/` the evidence-only diff summary. What the change run's `results.json` records about the comparison is described in [Audit-Grade Evidence](audit-grade-evidence.md).
+
+A test that fails on both networks for different reasons shows no difference, and behaviour no declared test reads is not compared.
+
 ---
 
 ## 4) One-shot Workflow (Non-authoritative)

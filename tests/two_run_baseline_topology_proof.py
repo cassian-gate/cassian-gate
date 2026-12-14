@@ -7,8 +7,9 @@ One script, two modes:
       PO-1 the relation; PO-2 the shipped mode unchanged; PO-3 the shipped relation still gates;
       PO-7 the phrases; PO-8 a refusal deploys nothing; PO-9 each new-mode refusal; PO-10 the
       candidate (lab-free half); PO-11 one writer; PO-16 a half's own record; PO-17's two refusals
-      on the recorded bundles; PO-18 the abbreviation; and the fixture directory's file list and
-      the recorded bundles' digest list (REQ-44B-42).
+      on the recorded bundles; PO-18 the abbreviation; PO-15's docs leg (outside the seven legs;
+      handover §6.7.2, §15.1); and the fixture directory's file list and the recorded bundles'
+      digest list (REQ-44B-42).
   --vm-bundles EQUAL PLANTED_RUN_1 PLANTED_RUN_2
       PO-4 the equal pair; PO-5 the planted difference; PO-6 identity; PO-10 (the equal pair ran
       with no candidate); PO-17 (each bundle is its own run's). Run on the three bundles the VM step
@@ -43,7 +44,14 @@ Coverage limits, stated (PBE-P2-8, -14):
     two functions (time, datetime, monotonic, perf_counter, stat, st_mtime, getmtime, started_at),
     made under another name escapes them.
   - The VM legs read the bundles a two-run wrote; they do not run a lab.
-  - PO-15's docs leg is added with the documents it reads (WI-8).
+  - PO-15's docs leg reads the three documents' wording, not what an operator understands from it: T-13's
+    ruled sentences word for word (a run of whitespace read as one space) inside the CLI reference's two-run
+    group, from its '####' heading to the next heading; the group's flag entries against the `test` parser's
+    two-run flags; the candidate rule, the exit code and the bundle's place as fixed strings; the audit page's
+    keys and statements as fixed strings; the recipe's command through the product's own parser, and its three
+    `overall.verdict` blocks byte for byte. "No new page" is read as: no page under docs/ but the two
+    documents names --two-run-baseline-topology; a page that names neither flag escapes it. T-13 (3) joins
+    T13 when it lands, after F-1 (REQ-44B-44).
 """
 from __future__ import annotations
 
@@ -56,6 +64,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import sys
@@ -82,6 +91,7 @@ SEVEN_LEGS = (
 )
 LAB_FREE_POS = ("PO-1", "PO-2", "PO-3", "PO-7", "PO-8", "PO-9", "PO-10", "PO-11", "PO-16", "PO-17", "PO-18")
 VM_POS = ("PO-4", "PO-5", "PO-6", "PO-10", "PO-17")
+DOCS_POS = ("PO-15",)
 
 FIXTURE_FILES = (
     "equal-frr.yaml", "equal-sonic.yaml", "planted-loopback-frr.yaml", "planted-loopback-sonic.yaml",
@@ -662,6 +672,120 @@ def leg_abbreviation() -> None:
           err.getvalue()[-200:])
 
 
+# ============================================================================ PO-15's docs leg
+# Outside the seven legs of §B.3: the handover puts PO-15's docs leg in this script (§6.7.2, §15.1; Rider 6).
+CLI_REF = ROOT / "docs" / "cli-reference-v1.md"
+AUDIT_DOC = ROOT / "docs" / "audit-grade-evidence.md"
+RECIPE = ROOT / "contrib" / "topologies" / "recipes" / "two-run-what-changed-between-baseline-and-change" / "README.md"
+T13 = (  # T-13's ruled sentences (handover §6.6), word for word; (3) joins after F-1 (REQ-44B-44)
+    ("(1)", "A test that fails on both networks for different reasons shows no difference, and behaviour no "
+            "declared test reads is not compared."),
+    ("(2)", "With `--two-run` alone, a positional topology or lab name is ignored: both runs are built from "
+            "`--two-run-topology`."),
+)
+GROUP_FLAGS = ("--two-run", "--two-run-topology", "--two-run-baseline-topology")
+GROUP_STATES = (  # which mode needs the candidate (T-10), the refusals' exit code (LD-c), the bundle's place (§6.4)
+    "With one topology, `--candidate-config` is required and is the change.",
+    "With `--two-run-baseline-topology`, the baseline run is built from that file and `--candidate-config` is "
+    "optional.",
+    "a refusal exits with code 2",
+    "The bundle is written to `labs/clab-<name>/two_run/`",
+)
+AUDIT_STATES = (  # the two keys, when they appear, what differing_keys holds, the shipped record (§6.7.1)
+    "`relation`", "`logical-topology`", "`nos_substitutions`", "`differing_keys`",
+    "When the baseline run is built from `--two-run-baseline-topology`",
+    "never their values",
+    "With `--two-run` alone neither key is written, and the record is unchanged.",
+    "for example, the topology identity differs",
+)
+RECIPE_TOPOLOGY = "topologies/rw-bgp-tenant30-change.yaml"
+RECIPE_KEPT = (  # the recipe's `overall.verdict` lines at BASE_COMMIT: L22-L24, L63-L65, L75-L78 (R-8)
+    "Per-run `results.json` files carry each run's verdict at\n"
+    "`overall.verdict`; the diff summary in the bundle is advisory\n"
+    "evidence describing what differs between the two runs.\n",
+    "- `two_run/baseline/results.json` — the baseline run's per-run\n"
+    "  results. The verdict lives at `overall.verdict`;\n"
+    "  `authority.verdict_source` reports `\"tests\"`.\n",
+    "Read each `results.json`'s `overall.verdict` first; that is where\n"
+    "the per-run verdict lives. Consult `diff/summary.{json,txt}` after\n"
+    "you have both verdicts in hand, when you want to understand\n"
+    "specifically what changed between the two runs.\n",
+)
+
+
+def _flat(text: str) -> str:
+    return " ".join(text.split())
+
+
+def _group(ref: list[str]) -> tuple[list[int], list[str]]:
+    heads = [i for i, l in enumerate(ref) if l.startswith("#") and "two-run" in l.lower()]
+    if len(heads) != 1:
+        return heads, []
+    e = next((j for j in range(heads[0] + 1, len(ref)) if ref[j].startswith("#")), len(ref))
+    return heads, ref[heads[0]:e]
+
+
+def leg_docs() -> None:
+    import cassian_cli
+    text = CLI_REF.read_text(encoding="utf-8")
+    ref = text.splitlines()
+    heads, grp = _group(ref)
+    sect = next((i for i, l in enumerate(ref) if l.startswith("### `cassian test ")), -1)
+    end = next((j for j in range(sect + 1, len(ref)) if ref[j].startswith(("## ", "### "))), len(ref))
+    cand = next((i for i in range(sect + 1, end) if ref[i] == "Candidate configuration:"), -1)
+    check("PO-15", "the CLI reference has one two-run group: a '####' heading naming the two-run, in `cassian test`'s "
+          "section after 'Candidate configuration:', running to the section's end (§6.7.1)",
+          len(heads) == 1 and ref[heads[0]].startswith("#### ") and 0 <= sect < cand < heads[0] < end
+          and heads[0] + len(grp) == end, (heads, sect, cand, end))
+    flat, page = _flat("\n".join(grp)), _flat(text)
+    for label, s in T13:
+        check("PO-15", f"T-13 {label} is in the two-run group word for word, and once in the page (REQ-44B-24, -31)",
+              s in flat and page.count(s) == 1)
+    p = cassian_cli.build_parser()
+    tp = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices["test"]
+    entries = {m.group(1) for m in (re.match(r"\* `(--[a-z-]+)(?: <[^>]+>)?`", l) for l in grp) if m}
+    parser_flags = {o for a in tp._actions for o in a.option_strings if "two-run" in o}
+    check("PO-15", "the group's flag entries are --two-run, --two-run-topology and --two-run-baseline-topology, the "
+          "`test` parser's two-run flags (REQ-44B-30)",
+          entries == set(GROUP_FLAGS) == parser_flags, (sorted(entries), sorted(parser_flags)))
+    missing = [s for s in GROUP_STATES if s not in flat]
+    check("PO-15", "the group states which mode needs the candidate, that a refusal exits with code 2, and where the "
+          "bundle is written (REQ-44B-30)", not missing, missing)
+    audit = _flat(AUDIT_DOC.read_text(encoding="utf-8"))
+    missing = [s for s in AUDIT_STATES if s not in audit]
+    check("PO-15", "docs/audit-grade-evidence.md documents relation and nos_substitutions, when they appear, that "
+          "differing_keys holds names and never values, and that the shipped record is unchanged; L72's example "
+          "stays (REQ-44B-32)", not missing, missing)
+    rec = RECIPE.read_text(encoding="utf-8")
+    cmds = [b for b in re.findall(r"```bash\n(.*?)```", rec, re.S) if "cassian test" in b]
+    a, err = None, io.StringIO()
+    if len(cmds) == 1:
+        toks = shlex.split(cmds[0].replace("\\\n", " "))
+        with contextlib.redirect_stderr(err):
+            try:
+                a = p.parse_args(toks[1:]) if toks[:2] == ["cassian", "test"] else None
+            except SystemExit:
+                a = None
+    check("PO-15", f"the recipe's command, parsed by the product's own parser, is a two-run of {RECIPE_TOPOLOGY} with "
+          "--candidate-config and no positional (REQ-44B-33)",
+          a is not None and a.cmd == "test" and a.two_run is True and a.lab is None
+          and a.two_run_topology == RECIPE_TOPOLOGY and bool(a.candidate_config)
+          and a.two_run_baseline_topology is None, (len(cmds), err.getvalue()[-200:]))
+    check("PO-15", "the recipe keeps its three `overall.verdict` blocks byte for byte, lists no baseline topology, "
+          "and points to the CLI reference for --two-run-baseline-topology (REQ-44B-33; R-8)",
+          all(rec.count(b) == 1 for b in RECIPE_KEPT) and "rw-bgp-tenant30-baseline.yaml" not in rec
+          and "`--two-run-baseline-topology`" in rec and "cli-reference-v1.md" in rec)
+    named = sorted(q.relative_to(ROOT).as_posix() for q in (ROOT / "docs").rglob("*.md")
+                   if "two-run-baseline-topology" in q.read_text(encoding="utf-8", errors="replace"))
+    check("PO-15", "no page under docs/ but the two documents names --two-run-baseline-topology (no new page)",
+          named == ["docs/audit-grade-evidence.md", "docs/cli-reference-v1.md"], named)
+
+
+def docs_self_check() -> None:
+    check("PO-15", "PO-15's docs leg ran in this mode, outside the seven legs (handover §6.7.2, §15.1)",
+          set(DOCS_POS) <= SEEN)
+
+
 # ============================================================================ the VM legs
 def _bundle(path: str) -> dict | str:
     p = Path(path)
@@ -809,7 +933,9 @@ def main() -> int:
         leg_own_record()
         leg_bundle_refusals()
         leg_abbreviation()
+        leg_docs()
         legs_self_check(LAB_FREE_POS)
+        docs_self_check()
     print(f"{PASSES} passed, {len(FAILS)} failed")
     print("RESULT:", "PASS" if not FAILS else "FAIL")
     return 0 if not FAILS else 1
