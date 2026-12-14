@@ -50,8 +50,8 @@ Coverage limits, stated (PBE-P2-8, -14):
     two-run flags; the candidate rule, the exit code and the bundle's place as fixed strings; the audit page's
     keys and statements as fixed strings; the recipe's command through the product's own parser, and its three
     `overall.verdict` blocks byte for byte. "No new page" is read as: no page under docs/ but the two
-    documents names --two-run-baseline-topology; a page that names neither flag escapes it. T-13 (3) joins
-    T13 when it lands, after F-1 (REQ-44B-44).
+    documents names --two-run-baseline-topology; a page that names neither flag escapes it. T-13 (3) is in
+    T13 from the commit that writes it, after F-1 (REQ-44B-44).
 """
 from __future__ import annotations
 
@@ -677,11 +677,14 @@ def leg_abbreviation() -> None:
 CLI_REF = ROOT / "docs" / "cli-reference-v1.md"
 AUDIT_DOC = ROOT / "docs" / "audit-grade-evidence.md"
 RECIPE = ROOT / "contrib" / "topologies" / "recipes" / "two-run-what-changed-between-baseline-and-change" / "README.md"
-T13 = (  # T-13's ruled sentences (handover §6.6), word for word; (3) joins after F-1 (REQ-44B-44)
+T13 = (  # T-13's ruled sentences (handover §6.6), word for word; (3) since F-1 (REQ-44B-44; C-10)
     ("(1)", "A test that fails on both networks for different reasons shows no difference, and behaviour no "
             "declared test reads is not compared."),
     ("(2)", "With `--two-run` alone, a positional topology or lab name is ignored: both runs are built from "
             "`--two-run-topology`."),
+    ("(3)", "A two-run given a baseline topology shows whether the declared tests and scenarios give the same "
+            "results on the change network as on the baseline network; it says nothing about behaviour no test "
+            "declares."),
 )
 GROUP_FLAGS = ("--two-run", "--two-run-topology", "--two-run-baseline-topology")
 GROUP_STATES = (  # which mode needs the candidate (T-10), the refusals' exit code (LD-c), the bundle's place (§6.4)
@@ -739,7 +742,7 @@ def leg_docs() -> None:
           and heads[0] + len(grp) == end, (heads, sect, cand, end))
     flat, page = _flat("\n".join(grp)), _flat(text)
     for label, s in T13:
-        check("PO-15", f"T-13 {label} is in the two-run group word for word, and once in the page (REQ-44B-24, -31)",
+        check("PO-15", f"T-13 {label} is in the two-run group word for word, and once in the page (REQ-44B-24, -31, -44)",
               s in flat and page.count(s) == 1)
     p = cassian_cli.build_parser()
     tp = next(a for a in p._actions if isinstance(a, argparse._SubParsersAction)).choices["test"]

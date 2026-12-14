@@ -314,6 +314,8 @@ With `--two-run-baseline-topology`, a refusal exits with code 2. Before any lab 
 
 The bundle is written to `labs/clab-<name>/two_run/`, named after the `--two-run-topology` topology, in both modes: `baseline/` and `change/` hold each run's records, and `diff/` the evidence-only diff summary. What the change run's `results.json` records about the comparison is described in [Audit-Grade Evidence](audit-grade-evidence.md).
 
+A two-run given a baseline topology shows whether the declared tests and scenarios give the same results on the change network as on the baseline network; it says nothing about behaviour no test declares.
+
 A test that fails on both networks for different reasons shows no difference, and behaviour no declared test reads is not compared.
 
 ---
