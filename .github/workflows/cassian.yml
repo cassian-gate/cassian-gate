@@ -1291,6 +1291,46 @@ jobs:
           python tests/sonic_candidate_apply_live_proof.py --vm-record "labs/clab-$LAB" --mode preconfigured --candidate "$C/sonic/s1.json"
           python tests/sonic_state_capture_proof.py --vm-run "labs/clab-$LAB"
 
+      # §4.4b WI-6 (handover §14.1 M-8, §18 C-1 and C-2; REQ-44B-28, -40, -43): the two-run with a baseline
+      # topology, in two steps added after §4.5-f's last step (additions only, REQ-45E-14). The first runs the
+      # proof's lab-free legs. The second runs three two-runs with no scenario flag, one SONiC guest up at a
+      # time: the equal pair with no candidate, exit 0; then the planted-loopback pair with its candidate,
+      # twice, exit 1 each on the change verdict; any other code fails the step. It first removes any bundle
+      # an earlier job or run left at the paths the proof reads, and moves the first planted bundle aside
+      # before the second run, so each real-run leg reads a bundle its own two-run wrote (REQ-44B-43). Its
+      # trap brings the four labs down on every exit, so the teardown sweep below is not edited.
+      - name: Two-run with a baseline topology, lab-free — two_run_baseline_topology_proof.py (§4.4b)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/two_run_baseline_topology_proof.py --lab-free
+
+      - name: Two-run with a baseline topology, real runs (VM) — two_run_baseline_topology_proof.py (§4.4b)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down two-run-equal-sonic-baseline || true; ./src/cassian.py down two-run-equal-sonic-change || true; ./src/cassian.py down two-run-planted-loopback-sonic-baseline || true; ./src/cassian.py down two-run-planted-loopback-sonic-change || true' EXIT
+          F=tests/fixtures/two-run-4_4b
+          EQ=labs/clab-two-run-equal-sonic/two_run
+          PL=labs/clab-two-run-planted-loopback-sonic/two_run
+          RUN1=labs/_44b_planted_two_run_1
+          rm -rf "$EQ" "$PL" "$RUN1"
+          rc=0; ./src/cassian.py test --two-run --two-run-baseline-topology "$F/equal-frr.yaml" --two-run-topology "$F/equal-sonic.yaml" || rc=$?
+          test "$rc" -eq 0
+          rc=0; ./src/cassian.py test --two-run --two-run-baseline-topology "$F/planted-loopback-frr.yaml" --two-run-topology "$F/planted-loopback-sonic.yaml" --candidate-config "$F/cand-move-loopback" || rc=$?
+          test "$rc" -eq 1
+          mv "$PL" "$RUN1"
+          rc=0; ./src/cassian.py test --two-run --two-run-baseline-topology "$F/planted-loopback-frr.yaml" --two-run-topology "$F/planted-loopback-sonic.yaml" --candidate-config "$F/cand-move-loopback" || rc=$?
+          test "$rc" -eq 1
+          python tests/two_run_baseline_topology_proof.py --vm-bundles "$EQ" "$RUN1" "$PL"
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:

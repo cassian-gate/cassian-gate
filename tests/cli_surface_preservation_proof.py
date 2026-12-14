@@ -337,9 +337,9 @@ BASELINE = {
     ),
     "test --help": (
         0,
-        "usage: cassian test [-h] [--two-run] [--two-run-topology TWO_RUN_TOPOLOGY] [--name NAME] [--kind {ping,tcp}] [--tag TAG] [--keep-going] [--json] [--candidate-config CANDIDATE_CONFIG] [--verbose]\n"
-        "                    [--scenario SCENARIO] [--all-scenarios] [--capture-config] [--scenario-verbose] [--precheck-controlplane] [--state-capture {none,pre,post,both}] [--state-profile STATE_PROFILE]\n"
-        "                    [--list-scenarios]\n"
+        "usage: cassian test [-h] [--two-run] [--two-run-topology TWO_RUN_TOPOLOGY] [--two-run-baseline-topology TWO_RUN_BASELINE_TOPOLOGY] [--name NAME] [--kind {ping,tcp}] [--tag TAG] [--keep-going]\n"
+        "                    [--json] [--candidate-config CANDIDATE_CONFIG] [--verbose] [--scenario SCENARIO] [--all-scenarios] [--capture-config] [--scenario-verbose] [--precheck-controlplane]\n"
+        "                    [--state-capture {none,pre,post,both}] [--state-profile STATE_PROFILE] [--list-scenarios]\n"
         "                    [lab]\n"
         "\n"
         "positional arguments:\n"
@@ -348,9 +348,13 @@ BASELINE = {
         "\n"
         "options:\n"
         "  -h, --help            show this help message and exit\n"
-        "  --two-run             Run the authoritative gate twice (baseline then change) and write an evidence-only diff bundle. Requires --two-run-topology and --candidate-config.\n"
+        "  --two-run             Run the authoritative gate twice (baseline then change) and write an evidence-only diff bundle. Requires --two-run-topology. With one topology, --candidate-config is required\n"
+        "                        and is the change. With --two-run-baseline-topology, the baseline run is built from that file and --candidate-config is optional.\n"
         "  --two-run-topology TWO_RUN_TOPOLOGY\n"
         "                        Topology YAML filename under ./topologies or a full path (used only with --two-run).\n"
+        "  --two-run-baseline-topology TWO_RUN_BASELINE_TOPOLOGY\n"
+        "                        Topology YAML for the baseline run of a two-run: a filename under ./topologies or a full path (used only with --two-run). The two topologies must describe the same logical\n"
+        "                        network: only a node's NOS identity keys may differ, on a proven NOS pair.\n"
         "  --name NAME           Run only the test with this name (e.g. tests[4] or a named test)\n"
         "  --kind {ping,tcp}     Run only tests of this kind\n"
         "  --tag TAG             Run only tests carrying this tag (repeatable; OR-union). Mutually exclusive with --scenario.\n"
