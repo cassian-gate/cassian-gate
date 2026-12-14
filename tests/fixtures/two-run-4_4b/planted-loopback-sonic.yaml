@@ -1,0 +1,143 @@
+name: two-run-planted-loopback-sonic
+
+# Change file of the pair: r2, the node the change replaces, is a sonic-vm guest.
+# Planted pair, run with the candidate cand-move-loopback, which gives r2 another loopback address.
+# The session stays up, so the declared tests run; r1 no longer learns r2's declared network.
+# Only the last test differs.
+#
+# The two files describe one logical network and differ only at the name and at r2's
+# type lines. r1 is FRR in both and observes r2. One guest at most.
+# Addresses are RFC 5737; the link, the loopbacks and the ASNs are used by no file outside
+# this directory. ASNs avoid 65100, the guest's stock bgp_asn. The image is the contrib-owned
+# local tag; no registry pull.
+
+nodes:
+  - name: r1
+    type: frr
+    asn: 65093
+    router_id: 192.0.2.95
+    networks:
+      - 192.0.2.95/32
+    bgp:
+      neighbors:
+        - peer: r2
+          remote_as: 65094
+
+  - name: r2
+    type: sonic-vm
+    runtime: vm
+    image: local/sonic-vm:202405
+    asn: 65094
+    router_id: 192.0.2.96
+    networks:
+      - 192.0.2.96/32
+    bgp:
+      neighbors:
+        - peer: r1
+          remote_as: 65093
+
+links:
+  - endpoints: ["r1:eth1", "r2:eth1"]
+    ipv4: ["198.51.100.58/31", "198.51.100.59/31"]
+
+tests:
+  - name: r2_session_to_r1
+    kind: invariant
+    type: bgp_session_up
+    node: r2
+    neighbor: 198.51.100.58
+    expect: pass
+    timeout_s: 60
+
+  - name: r2_bgp_neighbor_r1
+    kind: bgp_neighbor
+    src: r2
+    dst: 198.51.100.58
+    expect: pass
+    timeout_s: 60
+    retry_interval_s: 1.0
+
+  - name: r1_session_to_r2
+    kind: invariant
+    type: bgp_session_up
+    node: r1
+    neighbor: 198.51.100.59
+    expect: pass
+    timeout_s: 60
+
+  - name: r2_has_r1_network
+    kind: invariant
+    type: route_present
+    node: r2
+    prefix: 192.0.2.95/32
+    expect: pass
+
+  - name: r2_route_prefix_r1_network
+    kind: route_prefix
+    src: r2
+    prefix: 192.0.2.95/32
+    expect: pass
+
+  - name: r2_as_path_r1_network
+    kind: invariant
+    type: bgp_as_path
+    node: r2
+    prefix: 192.0.2.95/32
+    as_path: "_65093_"
+    expect: pass
+
+  - name: r2_as_path_unadvertised
+    kind: invariant
+    type: bgp_as_path
+    node: r2
+    prefix: 203.0.113.92/32
+    as_path: "_65093_"
+    expect: fail
+
+  - name: r2_route_absent_unused
+    kind: invariant
+    type: route_absent
+    node: r2
+    prefix: 198.18.1.0/24
+    expect: pass
+
+  - name: r1_advertises_network_to_r2
+    kind: invariant
+    type: route_advertised_to
+    node: r1
+    peer: r2
+    prefix: 192.0.2.95/32
+    expect: pass
+
+  - name: r2_link_route_present
+    kind: invariant
+    type: route_present
+    node: r2
+    prefix: 198.51.100.58/31
+    expect: pass
+
+  - name: r1_ping_r2_link
+    kind: ping
+    src: r1
+    to: 198.51.100.59
+    expect: pass
+    count: 1
+
+  - name: r1_learns_r2_network
+    kind: invariant
+    type: route_present
+    node: r1
+    prefix: 192.0.2.96/32
+    expect: pass
+
+scenarios:
+  - id: planted_loopback_session
+    description: "r2's BGP session to r1, read through a bounded wait"
+    steps:
+      - wait_for:
+          type: bgp_session_up
+          from: r2
+          dst: 198.51.100.58
+          expect: pass
+          timeout: 60
+          interval_s: 1

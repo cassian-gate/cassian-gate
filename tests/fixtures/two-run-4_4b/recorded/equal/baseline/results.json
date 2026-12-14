@@ -1,0 +1,525 @@
+{
+  "authority": {
+    "supporting_evidence": [
+      {
+        "authority": "supporting_evidence",
+        "counts": {
+          "directly_covered_links": 0,
+          "directly_covered_nodes": 2,
+          "potentially_affected_links": 1,
+          "potentially_affected_nodes": 0
+        },
+        "path": "/home/ai-netsim/bridge-wt/44b-s2-wi4/labs/clab-two-run-equal-sonic-baseline/artifacts/blast-radius/blast_radius.json",
+        "type": "blast_radius"
+      }
+    ],
+    "verdict_source": "tests"
+  },
+  "blast_radius": {
+    "authority": "supporting_evidence",
+    "directly_covered": {
+      "links": 0,
+      "nodes": 2
+    },
+    "enabled": true,
+    "path": "/home/ai-netsim/bridge-wt/44b-s2-wi4/labs/clab-two-run-equal-sonic-baseline/artifacts/blast-radius/blast_radius.json",
+    "potentially_affected": {
+      "links": 1,
+      "nodes": 0
+    }
+  },
+  "command": "test",
+  "events": [],
+  "hard_failure": {
+    "error": "",
+    "occurred": false,
+    "phase": ""
+  },
+  "lab": "two-run-equal-sonic-baseline",
+  "lab_obj": {
+    "name": "two-run-equal-sonic-baseline"
+  },
+  "overall": {
+    "exit_code": 0,
+    "expected": "pass",
+    "observed": "pass",
+    "phase": "collect",
+    "verdict": "pass"
+  },
+  "release_version": "2.1.0",
+  "result": "pass",
+  "results_schema": "results.v1",
+  "results_schema_version": "1.0.0",
+  "scenarios": [],
+  "schema_version": "1",
+  "state_capture": {
+    "enabled": false,
+    "mode": "none",
+    "plan_path": "",
+    "post": {
+      "error": 0,
+      "ok": 0,
+      "ran": 0,
+      "timeout": 0
+    },
+    "pre": {
+      "error": 0,
+      "ok": 0,
+      "ran": 0,
+      "timeout": 0
+    },
+    "profiles": [],
+    "state_diff": {
+      "added": 0,
+      "authority": "supporting_evidence",
+      "changed": 0,
+      "compared": 0,
+      "enabled": false,
+      "path": "",
+      "removed": 0
+    }
+  },
+  "summary": {
+    "all_scenarios": false,
+    "duration_ms": 8807,
+    "failed": 0,
+    "filtered_by_kind": "",
+    "filtered_by_name": "",
+    "filtered_by_tag": "",
+    "finished_at": 1797194359.6296384,
+    "keep_going": false,
+    "not_executed": 0,
+    "passed": 15,
+    "precheck": {
+      "entered": true,
+      "failure": null,
+      "not_entered_reason": null,
+      "outcome": "passed",
+      "participants": [
+        "r1",
+        "r2"
+      ],
+      "session_wait": [
+        {
+          "bound_s": 30,
+          "interval_s": 1,
+          "leg": "frr",
+          "node": "r1",
+          "outcome": "established"
+        },
+        {
+          "bound_s": 30,
+          "interval_s": 1,
+          "leg": "frr",
+          "node": "r2",
+          "outcome": "established"
+        }
+      ],
+      "settle": {
+        "kind": "fixed-sleep",
+        "seconds": 5
+      }
+    },
+    "precheck_controlplane": true,
+    "precheck_declaration_asymmetries": [],
+    "readiness": {
+      "outcome": "ready"
+    },
+    "resolved_topology_mtime": 1797194349.8369274,
+    "resolved_topology_path": "/home/ai-netsim/bridge-wt/44b-s2-wi4/labs/clab-two-run-equal-sonic-baseline/topology.resolved.yaml",
+    "scenario": "",
+    "started_at": 1797194350.8224745,
+    "total": 15
+  },
+  "tamper_check": {
+    "algo": "sha256",
+    "digest": "23071957c291768417dff057ae03fc8fa00fb15816e607e089d1fb82a90d8907",
+    "domain": "canonical-filtered",
+    "state": "verified"
+  },
+  "tests": [
+    {
+      "duration_ms": 35,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.56",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60,
+        "type": "bgp_session_up"
+      },
+      "name": "r2_session_to_r1",
+      "observed": "pass",
+      "to": "198.51.100.56",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 31,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "up",
+      "from": "r2",
+      "kind": "bgp_neighbor",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.56",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60
+      },
+      "name": "r2_bgp_neighbor_r1",
+      "observed": "up",
+      "to": "198.51.100.56",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 29,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show bgp summary json'",
+        "parse_error": ""
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "attempts": 1,
+        "last_rc": 0,
+        "neighbor": "198.51.100.57",
+        "retry_interval_s": 1.0,
+        "state": "Established",
+        "timeout_s": 60,
+        "type": "bgp_session_up"
+      },
+      "name": "r1_session_to_r2",
+      "observed": "pass",
+      "to": "198.51.100.57",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 33,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 7,
+        "prefix": "192.0.2.93/32",
+        "present": true,
+        "type": "route_present"
+      },
+      "name": "r2_has_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 22,
+      "error": "",
+      "evidence": {
+        "cmd": "ip -4 route show 192.0.2.93/32",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "route_prefix",
+      "meta": {
+        "prefix": "192.0.2.93/32",
+        "present": true
+      },
+      "name": "r2_route_prefix_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 33,
+      "error": "",
+      "evidence": {
+        "as_path": "65091",
+        "cmd": "vtysh -c 'show ip bgp 192.0.2.93/32 json'",
+        "prefix": "192.0.2.93/32",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_as_path": "65091",
+        "prefix": "192.0.2.93/32",
+        "route_present": true,
+        "type": "bgp_as_path"
+      },
+      "name": "r2_as_path_r1_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 2069,
+      "error": "",
+      "evidence": {
+        "as_path": "",
+        "cmd": "vtysh -c 'show ip bgp 203.0.113.91/32 json'",
+        "prefix": "203.0.113.91/32",
+        "rc": 0
+      },
+      "expected": "fail",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_as_path": "",
+        "prefix": "203.0.113.91/32",
+        "route_present": false,
+        "type": "bgp_as_path"
+      },
+      "name": "r2_as_path_unadvertised",
+      "observed": "fail",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 28,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 7,
+        "prefix": "198.18.1.0/24",
+        "present": false,
+        "type": "route_absent"
+      },
+      "name": "r2_route_absent_unused",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 29,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip bgp neighbor 198.51.100.57 advertised-routes json'",
+        "prefixes": [
+          "192.0.2.93/32",
+          "192.0.2.94/32"
+        ],
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 2,
+        "peer": "r2",
+        "prefix": "192.0.2.93/32",
+        "present": true,
+        "type": "route_advertised_to"
+      },
+      "name": "r1_advertises_network_to_r2",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 27,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 7,
+        "prefix": "198.51.100.56/31",
+        "present": true,
+        "type": "route_present"
+      },
+      "name": "r2_link_route_present",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 74,
+      "error": "",
+      "evidence": {
+        "cmd": "ping",
+        "dst_ip": "198.51.100.57",
+        "src_if": "",
+        "src_ip": ""
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "ping",
+      "meta": {
+        "attempts": 1,
+        "count": 1,
+        "dst_ip": "198.51.100.57",
+        "dst_raw": "198.51.100.57",
+        "last_rc": 0,
+        "per_attempt_timeout_s": 1,
+        "retry_interval_s": 1.0,
+        "retry_timeout_s": 15,
+        "src_if": "",
+        "src_ip": ""
+      },
+      "name": "r1_ping_r2_link",
+      "observed": "pass",
+      "to": "198.51.100.57",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 30,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip route json'",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 7,
+        "prefix": "192.0.2.94/32",
+        "present": true,
+        "type": "route_present"
+      },
+      "name": "r1_learns_r2_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 35,
+      "error": "",
+      "evidence": {
+        "as_path": "65092",
+        "cmd": "vtysh -c 'show ip bgp 192.0.2.94/32 json'",
+        "prefix": "192.0.2.94/32",
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "invariant",
+      "meta": {
+        "observed_as_path": "65092",
+        "prefix": "192.0.2.94/32",
+        "route_present": true,
+        "type": "bgp_as_path"
+      },
+      "name": "r1_as_path_r2_network",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 29,
+      "error": "",
+      "evidence": {
+        "cmd": "vtysh -c 'show ip bgp neighbor 198.51.100.56 advertised-routes json'",
+        "prefixes": [
+          "192.0.2.93/32",
+          "192.0.2.94/32"
+        ],
+        "rc": 0
+      },
+      "expected": "pass",
+      "from": "r2",
+      "kind": "invariant",
+      "meta": {
+        "observed_prefix_count": 2,
+        "peer": "r1",
+        "prefix": "192.0.2.94/32",
+        "present": true,
+        "type": "route_advertised_to"
+      },
+      "name": "r2_advertises_network_to_r1",
+      "observed": "pass",
+      "to": "",
+      "verdict": "pass"
+    },
+    {
+      "duration_ms": 66,
+      "error": "",
+      "evidence": {
+        "cmd": "ping",
+        "dst_ip": "192.0.2.94",
+        "src_if": "",
+        "src_ip": ""
+      },
+      "expected": "pass",
+      "from": "r1",
+      "kind": "ping",
+      "meta": {
+        "attempts": 1,
+        "count": 1,
+        "dst_ip": "192.0.2.94",
+        "dst_raw": "192.0.2.94",
+        "last_rc": 0,
+        "per_attempt_timeout_s": 1,
+        "retry_interval_s": 1.0,
+        "retry_timeout_s": 15,
+        "src_if": "",
+        "src_ip": ""
+      },
+      "name": "r1_ping_r2_network",
+      "observed": "pass",
+      "to": "192.0.2.94",
+      "verdict": "pass"
+    }
+  ],
+  "timing": {
+    "duration_ms": 8807,
+    "precheck": {
+      "duration_ms": 6090,
+      "session_wait": [
+        {
+          "attempts": 2,
+          "attempts_reported": true,
+          "elapsed_ms": 1060,
+          "node": "r1"
+        },
+        {
+          "attempts": 1,
+          "attempts_reported": true,
+          "elapsed_ms": 30,
+          "node": "r2"
+        }
+      ],
+      "settle": {
+        "elapsed_ms": 5000
+      }
+    },
+    "readiness": {
+      "elapsed_ms": 58
+    }
+  },
+  "tool": "cassian-gate",
+  "topology": {
+    "name": "two-run-equal-sonic-baseline"
+  }
+}

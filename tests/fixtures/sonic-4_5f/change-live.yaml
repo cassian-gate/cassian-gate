@@ -1,0 +1,64 @@
+name: sonic-change-live
+
+# §4.5-f WI-4, C2 (REQ-45F-41, -42; handover LD-6, D20; scope §5.1-§5.2, rulings
+# 0.8 and 0.9; founder ruling 45F-S2-R1 places C2's CI step in WI-4).
+#
+# RUN THROUGH `cassian test --two-run` ONLY, with `--scenario c2_session` and the
+# candidate tests/fixtures/sonic-4_5f/cand-drop-peer (CI step S6; P-5,
+# tests/sonic_two_run_live_proof.py). The baseline run provisions s1 with r1's
+# neighbour, so the scenario's session check passes. The change run applies the
+# candidate, which is s1's generated overlay without r1's BGP_NEIGHBOR key, so
+# the check runs to its bound and fails, and the two-run exits 1 on the change
+# verdict, as shipped.
+#
+# ONE judged step (LD-6): a wait_for of type bgp_session_up from s1 to r1's
+# address, timeout 30, interval_s 1. Under --scenario neither the declared tests
+# nor the global BGP precheck run (cassian_engine.py: `do_global_cp_precheck`
+# and section 4 of cmd_test), so the scenario's own bounded wait is the only
+# wait. The fixture declares no tests, so none can fail on a healthy lab.
+#
+# One sonic-vm guest and one FRR peer; a two-run brings its labs up one at a
+# time, so two guests are never up together.
+#
+# HALT-2 address discipline (founder ruling 2026-08-15, surface S-9): every
+# address is RFC 5737, outside the stock ranges of sonic-vm:202405, and unused
+# by every other file in the tree when chosen (198.51.100.44, .45; 192.0.2.85,
+# .86). ASNs avoid 65100, the stock DEVICE_METADATA bgp_asn. Image from the
+# contrib-owned local tag (REQ-45C-11, REQ-45C-32); no registry pull.
+
+nodes:
+  - name: r1
+    type: frr
+    asn: 65085
+    router_id: 192.0.2.85
+    bgp:
+      neighbors:
+        - peer: s1
+          remote_as: 65086
+
+  - name: s1
+    type: sonic-vm
+    runtime: vm
+    image: local/sonic-vm:202405
+    asn: 65086
+    router_id: 192.0.2.86
+    bgp:
+      neighbors:
+        - peer: r1
+          remote_as: 65085
+
+links:
+  - endpoints: ["r1:eth1", "s1:eth1"]
+    ipv4: ["198.51.100.44/31", "198.51.100.45/31"]
+
+scenarios:
+  - id: c2_session
+    description: "C2 (REQ-45F-41/-42): s1's BGP session to r1; up in the baseline run, not in the change run, whose candidate leaves r1's neighbour out"
+    steps:
+      - wait_for:
+          type: bgp_session_up
+          from: s1
+          dst: 198.51.100.44
+          expect: pass
+          timeout: 30
+          interval_s: 1
