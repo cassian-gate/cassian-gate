@@ -324,6 +324,17 @@ for _p in ("vm_guest_copy_proof.py",  # P-1, S1, REQ-45F-1 to -7
            "mkdocs build --strict"):  # S8, REQ-45F-48
     check(f"§4.5-f WI-6 entry is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
+# §4.4b WI-6 (handover §6.7.2, §14.1 M-6 and M-8; REQ-44B-28, -43; PO-14, PO-17): the item's one proof, entered
+# with the two steps that run it (REQ-45E-15), each invocation listed whole, and the VM step's `rm -rf` and `mv`
+# lines listed whole, as §4.5-f's block lists its docs build. A gate without either step, or whose VM step no
+# longer clears the bundle paths first or moves the first planted bundle aside (a copy in its place), turns this
+# check red.
+for _p in ("two_run_baseline_topology_proof.py --lab-free",  # the lab-free step, C-1
+           "two_run_baseline_topology_proof.py --vm-bundles",  # the VM step, C-2
+           'rm -rf "$EQ" "$PL" "$RUN1"',  # the VM step: no earlier bundle at a path the proof reads
+           'mv "$PL" "$RUN1"'):  # the VM step: the first planted bundle moved aside before the second run
+    check(f"§4.4b WI-6 entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
 
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
