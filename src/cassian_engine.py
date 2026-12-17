@@ -94,7 +94,7 @@ from cassian_candidate import (
 )
 from cassian_two_run import _cmd_test_two_run
 from cassian_runtime_container import _normalize_prefix, verify_lab_ready, verify_sonic_vm_ready
-from cassian_model import build_node_links, fabric_evpn_session_set
+from cassian_model import build_node_links, fabric_evpn_session_set, node_runtime_map  # §4.5-g T-1: the model-homed {node: runtime} map (PBE-1b-9)
 from cassian_tests import (
     ensure_nc,
     node_first_ipv4,
@@ -887,11 +887,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     # Advisory: VM-runtime (sonic-vm) environment -- additive, lab-free (REQ-45a-12).
     # Appear on every host; all ADVISORY (⚠ if absent), never gate-critical: the
-    # image is pullable, and KVM / a recent containerlab matter only for vm-runtime
-    # labs. No new critical check -> exit semantics unchanged. Fixed order.
-    _sonic_vm_image = "ghcr.io/cassian-gate/sonic-vm:202405"
+    # image, KVM and a recent containerlab matter only for vm-runtime labs. No new
+    # critical check -> exit semantics unchanged. Fixed order.
+    # §4.5-g T-4 (G-LD-8 (a); REQ-45G-30): the image is the SONiC provider's default,
+    # read from the provider registry as the FRR line's is: the reference a sonic-vm
+    # node with no `image:` resolves to, and the one the missing-image refusal
+    # (_assert_vm_images_present) names for it. The product pulls nothing: "present".
+    _sonic_vm_image = nos_default_image("sonic-vm")
     _sonic_vm_present = _run_ok(["docker", "image", "inspect", _sonic_vm_image]) if docker_cli else False
-    checks.append((f"sonic-vm image present-or-pullable ({_sonic_vm_image})", _sonic_vm_present, "advisory"))
+    checks.append((f"sonic-vm image present ({_sonic_vm_image})", _sonic_vm_present, "advisory"))
     checks.append(("KVM available (/dev/kvm)", _run_ok(["test", "-e", "/dev/kvm"]), "advisory"))
     checks.append(("containerlab version reports", _run_ok(["containerlab", "version"]) if clab else False, "advisory"))
 
@@ -2423,13 +2427,27 @@ def cmd_vty(args: argparse.Namespace) -> None:
             _vty_topo = {}
         _vty_ntype = _nos_ntype(_vty_topo, node)
         if _vty_ntype and _vty_ntype != "frr":
+            if node_runtime_map(_vty_topo).get(node) == "vm":
+                # §4.5-g T-1 (REQ-45G-26; BR-5): on a vm-runtime node container exec reaches the
+                # vrnetlab launcher container, not the NOS, so the refusal does not offer it; it
+                # names the door to the NOS, in the form `cassian up` prints (cmd_up's UX-1 hint).
+                # A container node keeps the shipped text.
+                _vty_next = (
+                    f"  {node} is a VM-runtime node: 'cassian exec' reaches its launcher container, "
+                    "not the NOS.\n"
+                    f"  Reach the NOS with: ssh admin@{rt.node_id(lab, node)}"
+                )
+            else:
+                _vty_next = (
+                    f'  Run: cassian exec {lab} {node} "{command}"   '
+                    "(NOS-agnostic, allow-listed)"
+                )
             die(
                 f"ERROR: 'cassian vty' is an FRR vtysh shortcut; node '{node}' "
                 f"is type '{_vty_ntype}', not 'frr'.\n"
                 "Supported: frr nodes only.\n"
                 "Next:\n"
-                f'  Run: cassian exec {lab} {node} "{command}"   '
-                "(NOS-agnostic, allow-listed)",
+                + _vty_next,
                 code=2,
             )
 

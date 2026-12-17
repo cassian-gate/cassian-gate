@@ -37,6 +37,17 @@ Legs landed with WI-7 (docs and operator text; FR-5: the docs carriers join P-2)
                         REQ-45F-50's sentence is not written) and no claim about an address
                         on a port without a link (45F-S1-R5, -R8)
 
+Legs landed with §4.5-g WI-4 (operator text in src/; PO-17):
+  texts (src carrier)   T-3 (BR-6): the support-boundary line names candidate files for generated FRR
+                        nodes, for nft-fw nodes and for sonic-vm nodes in either mode; the line it
+                        replaces is absent from src/cassian_candidate.py. Its cheatsheet carrier and the
+                        cheatsheet leg below change with the cheatsheet's work item (REQ-45G-31)
+  docstrings            REQ-45G-29 (DR-6): the candidate parse's contract names every subdir, extension
+                        and node type the registry admits, and the rule for a wired validate; cmd_test's
+                        docstring says a scenario run replaces the declared steady-state tests. Each old
+                        sentence is absent, red if one returns. A text leg (RS-21): it does not show that
+                        a docstring describes every behaviour of its function
+
 The engine's apply dispatch (REQ-45F-14's other half, REQ-45F-15's records)
 landed with WI-2 packet 2.
 
@@ -450,13 +461,14 @@ NEW_STRUCT = (
     "  <dir>/nft/<node>.nft or <dir>/nft/<node>.ruleset\n"
     "  <dir>/sonic/<node>.json\n"
     "Support boundary:\n"
-    "  - supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files\n"
+    "  - supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, and for sonic-vm nodes in either mode\n"
     "  - unsupported current surfaces: any other vendor NOS candidate-config input\n"
     "See operator cheat sheet for exact structure.\n" % d)
 check("texts:invalid-structure-message (A2, A3)", code == 2 and err == NEW_STRUCT, "code=%r err=%r" % (code, err))
 _cand_src = (SRC / "cassian_candidate.py").read_text(encoding="utf-8")
 for old in ("vendor NOS / sonic-vm candidate-config input", "generated FRR and nft-fw candidate files only",
-            '"    <node-name>/\\n"', '"      <config-files>\\n"'):
+            '"    <node-name>/\\n"', '"      <config-files>\\n"',
+            "supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files"):  # §4.5-g T-3
     check("texts:superseded-absent-from-src/cassian_candidate.py:%s" % old.strip('"\\n '), old not in _cand_src)
 
 # ---------------------------------------------------------------- entry paths (REQ-45F-12, -13)
@@ -678,6 +690,52 @@ for _k in DOCS:
     check("texts:withdrawn per-boot limit absent from %s (45F-S1-R1)" % _k, not _PER_BOOT.search(DOC[_k]))
     check("texts:withdrawn port-without-a-link claim absent from %s (45F-S1-R5, -R8)" % _k,
           not _NO_LINK.search(DOC[_k]))
+
+# ---------------------------------------------------------------- docstrings (§4.5-g WI-4: REQ-45G-29, DR-6)
+# The candidate parse's contract and cmd_test's sentence on scenario runs say what the code does. Each old
+# sentence is absent, red if one returns; each new one is present. The parse's contract is checked against the
+# registry it reads: every subdir and extension the providers' CandidateSpecs admit is named with its node type,
+# and the wired-validate rule names exactly the providers whose validate is wired.
+# STATED COVERAGE LIMIT (RS-21; PBE-P2-8): a text leg. It reads the two docstrings, whitespace-normalised, and
+# checks named sentences; it does not show that a docstring describes every behaviour of its function. What the
+# parse does is the legs above.
+def _docstring(path, fn):
+    for _n in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+        if isinstance(_n, ast.FunctionDef) and _n.name == fn:
+            return " ".join((ast.get_docstring(_n) or "").split())
+    return ""
+
+
+_PARSE_DOC = _docstring(SRC / "cassian_candidate.py", "_candidate_parse_dir_or_die")
+_TEST_DOC = _docstring(SRC / "cassian_engine.py", "cmd_test")
+check("docstrings:precondition: both docstrings are read", bool(_PARSE_DOC) and bool(_TEST_DOC))
+_WIRED_RULE = ("- a provider whose candidate validate is wired (sonic-vm) has each file checked by that validate, "
+               "with the node's declaration, before the file enters the plan")
+_wired = []
+for _sub, _nt in sorted(M.nos_candidate_subdirs().items()):
+    _cspec = M.NOS_PROVIDERS[_nt].candidate
+    _exts = tuple(_cspec.extensions)
+    for _ext in _exts:
+        check("docstrings:parse contract names <dir>/%s/<node>%s" % (_sub, _ext),
+              "<dir>/%s/<node>%s" % (_sub, _ext) in _PARSE_DOC)
+    _rule = '%s/*%s -> node.type == "%s"' % (
+        _sub, _exts[0] if len(_exts) == 1 else ".(%s)" % "|".join(_e[1:] for _e in _exts), _nt)
+    check("docstrings:parse type rule present: %s" % _rule, _rule in _PARSE_DOC)
+    if not T.is_deferred(_cspec.validate):
+        _wired.append(_nt)
+check("docstrings:the wired-validate rule names exactly the registry's wired providers (%s)" % ", ".join(_wired),
+      _wired == ["sonic-vm"] and _WIRED_RULE in _PARSE_DOC, repr(_wired))
+check("docstrings:cmd_test says a scenario run replaces the declared steady-state tests",
+      "When a scenario is requested, cmd_test executes the requested scenario(s) in place of the declared "
+      "steady-state tests: a declared test runs only when a scenario step names it (`run: <test_name>`), and the "
+      "global control-plane precheck runs only with --precheck-controlplane." in _TEST_DOC)
+for _where, _doc_text, _old in (
+        ("parse", _PARSE_DOC, "<dir>/nft/<node>.ruleset Rules:"),
+        ("parse", _PARSE_DOC, 'nft/*.(nft|ruleset) -> node.type == "nft-fw" - duplicates'),
+        ("cmd_test", _TEST_DOC, "cmd_test executes declared steady-state tests first, then executes the requested "
+                                "scenario(s)."),
+        ("cmd_test", _TEST_DOC, "Scenario steps call existing atomic tests via `run: <test_name>`.")):
+    check("docstrings:old sentence absent from %s: %s" % (_where, _old[:60]), _old not in _doc_text)
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("P-2 (packet 1 and WI-7 legs): %d passed, %d failed" % (PASSES, len(FAILS)))

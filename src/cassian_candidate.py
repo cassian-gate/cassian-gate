@@ -39,6 +39,7 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
       <dir>/frr/<node>.conf
       <dir>/nft/<node>.nft
       <dir>/nft/<node>.ruleset
+      <dir>/sonic/<node>.json
 
     Rules:
       - dir must exist
@@ -48,6 +49,10 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
       - node must exist in topology and match node.type:
           frr/*.conf -> node.type == "frr"
           nft/*.(nft|ruleset) -> node.type == "nft-fw"
+          sonic/*.json -> node.type == "sonic-vm"
+      - a provider whose candidate validate is wired (sonic-vm) has each file
+        checked by that validate, with the node's declaration, before the file
+        enters the plan
       - duplicates (same node+type) -> fail fast
       - file must be non-empty (size > 0)
       - plan order is stable: sort by node name
@@ -74,7 +79,7 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
 
     # REQ-45b-8: one source (NOS_PROVIDERS) via the model-homed derivation.
     # `_subdir_types` carries the explicit subdir -> node-type mapping
-    # (frr->frr, nft->nft-fw); vocabularies are mapped, never unified.
+    # (frr->frr, nft->nft-fw, sonic->sonic-vm); vocabularies are mapped, never unified.
     _subdir_types = nos_candidate_subdirs()
     allowed_subdirs = set(_subdir_types)
     plan: list[dict[str, Any]] = []
@@ -98,7 +103,7 @@ def _candidate_parse_dir_or_die(topo: dict[str, Any], cand_dir: Path) -> list[di
             "  <dir>/nft/<node>.nft or <dir>/nft/<node>.ruleset\n"
             "  <dir>/sonic/<node>.json\n"
             "Support boundary:\n"
-            "  - supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files\n"
+            "  - supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, and for sonic-vm nodes in either mode\n"
             "  - unsupported current surfaces: any other vendor NOS candidate-config input\n"
             "See operator cheat sheet for exact structure.",
             code=2,

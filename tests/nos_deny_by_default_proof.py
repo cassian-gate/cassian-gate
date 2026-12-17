@@ -8,7 +8,8 @@ Legs:
   (i)   an unregistered node type at a shipped provider seam fails loud with
         the §6.6 registry-UNSUP shape, exit 2; and a REGISTERED-but-non-capable
         type raises the distinguishable capability deny (B01 / B02)
-  (ii)  `cassian vty` non-FRR UNSUP proven byte-exact against §6.6, PRE-dispatch
+  (ii)  `cassian vty` non-FRR UNSUP proven byte-exact against §6.6, PRE-dispatch;
+        and, on a vm-runtime node, §4.5-g T-1's text (see below)
   (iii) a deliberate leaf-import violation is caught -- delegated to
         nos_leaf_import_proof.py's P-IMP-6, executed here so the leg is
         observable from this proof too
@@ -36,6 +37,15 @@ If docker is absent the leg FAILS with an actionable message; it does not skip.
 RESIDUAL, recorded rather than implied: this asserts pass-through of one
 command against one image. It does not assert vtysh semantics, nor behaviour
 under a lab deployed by containerlab.
+
+§4.5-g T-1 (PO-6; REQ-45G-26). Leg (ii) also runs `cassian vty` on a vm-runtime
+node (s1, sonic-vm, runtime vm): the refusal is byte-exact, exits 2 with its text on
+stderr, offers no `cassian exec` command, and vty() is never reached (it is replaced
+for the leg). Its ssh target is the runtime's node id, the one `cassian up` prints
+(a text leg over both call sites). STATED COVERAGE LIMIT (PBE-P2-8): this pins the
+text; it does not show that the operator's `ssh` reaches the NOS (S-16 stays OPEN:
+the founder, 2026-12-09 16:23; DR-1). PO-6's documentation texts (T-14) are pinned
+with the work items that write them, which land after this one (REQ-45G-31).
 """
 import argparse
 import contextlib
@@ -122,7 +132,8 @@ os.makedirs(labdir, exist_ok=True)
 with open(os.path.join(labdir, "topology.resolved.yaml"), "w", encoding="utf-8") as fh:
     yaml.safe_dump({"name": "nosdenyproof",
                     "nodes": [{"name": "fw1", "type": "nft-fw"},
-                              {"name": "r1", "type": "frr"}]}, fh)
+                              {"name": "r1", "type": "frr"},
+                              {"name": "s1", "type": "sonic-vm", "runtime": "vm"}]}, fh)
 
 EXPECTED_VTY_UNSUP = (
     "ERROR: 'cassian vty' is an FRR vtysh shortcut; node 'fw1' is type 'nft-fw', not 'frr'.\n"
@@ -144,6 +155,59 @@ try:
     gate_at = src_txt.find("'cassian vty' is an FRR vtysh shortcut")
     disp_at = src_txt.find("cp = vty(rt, lab, node, command)")
     check(0 < gate_at < disp_at, "(ii) gate is PRE-dispatch in cmd_vty source order")
+
+    # §4.5-g T-1 (REQ-45G-26; PO-6): on a vm-runtime node `cassian exec` reaches the
+    # launcher container, so the refusal does not offer it; its Next lines name the door
+    # to the NOS, in the form `cassian up` prints. A container node's text is the one
+    # pinned above, unchanged (BR-5). vty() is replaced for the leg, so reaching dispatch
+    # fails it.
+    EXPECTED_VTY_VM = (
+        "ERROR: 'cassian vty' is an FRR vtysh shortcut; node 's1' is type 'sonic-vm', not 'frr'.\n"
+        "Supported: frr nodes only.\n"
+        "Next:\n"
+        "  s1 is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.\n"
+        "  Reach the NOS with: ssh admin@clab-nosdenyproof-s1"
+    )
+    _VM_ARGS = argparse.Namespace(lab="nosdenyproof", node="s1", command="show bgp summary")
+    _vty_disp = E.vty
+
+    def _no_dispatch(*_a, **_k):
+        raise AssertionError("vty() reached on a refused vm-runtime node")
+
+    E.vty = _no_dispatch
+    try:
+        vmgot = None
+        try:
+            E.cmd_vty(_VM_ARGS)
+        except SystemExit as ex:
+            vmgot = str(ex.code)
+        except AssertionError as ex:
+            vmgot = "DISPATCHED: %s" % ex
+        check(vmgot == EXPECTED_VTY_VM,
+              "(ii) T-1: vty on a vm-runtime node -> byte-exact text, PRE-dispatch (got %r)" % (vmgot,))
+        check(vmgot is not None and "Run: cassian exec" not in vmgot,
+              "(ii) T-1: the vm-runtime refusal offers no `cassian exec` command (REQ-45G-26)")
+        CM._QUIET_DIE = False
+        _verr = io.StringIO()
+        _vcode = None
+        try:
+            with contextlib.redirect_stderr(_verr):
+                E.cmd_vty(_VM_ARGS)
+        except SystemExit as ex:
+            _vcode = ex.code
+        except AssertionError as ex:
+            _vcode = "DISPATCHED: %s" % ex
+        finally:
+            CM._QUIET_DIE = True
+        check(_vcode == 2 and _verr.getvalue() == EXPECTED_VTY_VM + "\n",
+              "(ii) T-1: the vm-runtime refusal exits 2, its text on stderr (got %r)" % (_vcode,))
+    finally:
+        E.vty = _vty_disp
+    _ssh_up = 'print(f"  ssh admin@{rt.node_id(lab_name, _vm_node)}")'
+    _ssh_vty = 'f"  Reach the NOS with: ssh admin@{rt.node_id(lab, node)}"'
+    check(src_txt.count(_ssh_up) == 1 and src_txt.count(_ssh_vty) == 1
+          and E.get_runtime().node_id("nosdenyproof", "s1") == "clab-nosdenyproof-s1",
+          "(ii) T-1: the refusal's ssh target is the runtime's node id, as `cassian up` prints it (text leg)")
 
     # EXTENDED positive leg (REQ-UNDEF-21) -- see module docstring.
     # The gate must not fire for an FRR node, AND the command must pass the
