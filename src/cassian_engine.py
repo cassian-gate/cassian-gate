@@ -3974,9 +3974,10 @@ def cmd_test(args: argparse.Namespace) -> None:
     - Opt-in scenarios:
         * cassian test --scenario <id>
         * cassian test --all-scenarios
-    When a scenario is requested, cmd_test executes declared steady-state tests first,
-    then executes the requested scenario(s).
-      Scenario steps call existing atomic tests via `run: <test_name>`.
+    When a scenario is requested, cmd_test executes the requested scenario(s) in place of
+    the declared steady-state tests: a declared test runs only when a scenario step names it
+    (`run: <test_name>`), and the global control-plane precheck runs only with
+    --precheck-controlplane.
 
     Hard guardrail:
       If scenarios are requested, validate ALL scenario run refs up-front and FAIL FAST
@@ -10970,7 +10971,7 @@ def cmd_test(args: argparse.Namespace) -> None:
     results.setdefault("timing", {})["readiness"] = {"elapsed_ms": int(round((time.time() - _rd_t0) * 1000))}
 
     # =============================================================================
-    # 2.5) Candidate Config Apply (v1.5) - gate-only, atomic, evidenced
+    # 2.5) Candidate Config Apply (v1.5) - gate-only, every planned node attempted, evidenced
     # =============================================================================
     # IMPORTANT: this must run AFTER readiness and BEFORE any tests/scenarios.
     # Reuse normalized cand_dir + cand_plan from earlier fail-fast parse if present.
@@ -11011,6 +11012,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             # Always emit a per-node artifact for every attempted node.
             rec: dict[str, Any]
+            _refusal_reason = None  # REQ-45G-23: set only for a provider refusal, recorded below
             try:
                 # REQ-45F-14 / BR-16: the registry first. A provider whose candidate `apply` leg is
                 # wired is applied through it; deferred legs (FRR, nft-fw) keep the literal branches
@@ -11041,23 +11043,48 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "post_checks": [],
                     }
             except SystemExit as e:
-                rec = {
-                    "node": node,
-                    "node_type": str(ntype),
-                    "method": "exception",
-                    "input": {
-                        "source_path": str(src),
-                        "sha256": _sha256_file(src) if src.exists() else "",
-                    },
-                    "attempt": {
-                        "started_at_epoch_ms": int(time.time() * 1000),
-                        "duration_ms": 0,
-                    },
-                    "result": {"applied_ok": False, "exit_code": 1},
-                    "stdout": "",
-                    "stderr": _safe_stdio(str(e)),
-                    "post_checks": [],
-                }
+                # REQ-45G-23 (T-8; G-LD-7 (a)): a provider that refuses before its reload carries on the
+                # exception the five lines it wrote, its exit code and its candidate leg's own method; core
+                # records them, and the run's reason is their summary line. Any other SystemExit (the FRR
+                # and nft-fw branches, core's own send) keeps the shipped record.
+                _refusal = getattr(e, "cassian_refusal", None)
+                if isinstance(_refusal, dict) and isinstance(_refusal.get("text"), str) and _refusal.get("method"):
+                    _refusal_reason = (_refusal["text"].splitlines() or [""])[0]
+                    rec = {
+                        "node": node,
+                        "node_type": str(ntype),
+                        "method": str(_refusal["method"]),
+                        "input": {
+                            "source_path": str(src),
+                            "sha256": _sha256_file(src) if src.exists() else "",
+                        },
+                        "attempt": {
+                            "started_at_epoch_ms": int(time.time() * 1000),
+                            "duration_ms": 0,
+                        },
+                        "result": {"applied_ok": False, "exit_code": int(_refusal.get("exit_code", 2))},
+                        "stdout": "",
+                        "stderr": _safe_stdio(_refusal["text"]),
+                        "post_checks": [],
+                    }
+                else:
+                    rec = {
+                        "node": node,
+                        "node_type": str(ntype),
+                        "method": "exception",
+                        "input": {
+                            "source_path": str(src),
+                            "sha256": _sha256_file(src) if src.exists() else "",
+                        },
+                        "attempt": {
+                            "started_at_epoch_ms": int(time.time() * 1000),
+                            "duration_ms": 0,
+                        },
+                        "result": {"applied_ok": False, "exit_code": 1},
+                        "stdout": "",
+                        "stderr": _safe_stdio(str(e)),
+                        "post_checks": [],
+                    }
 
             _write_candidate_apply_artifact(lab, node, rec)
 
@@ -11065,7 +11092,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 failed.append(node)
 
                 # UX: capture a short “reason” for summary (prefer top-level stderr)
-                reason = (rec.get("stderr") or "").strip()
+                reason = _refusal_reason if _refusal_reason is not None else (rec.get("stderr") or "").strip()
                 if not reason:
                     # fall back to vtysh stderr if present
                     v = rec.get("vtysh_apply") or {}

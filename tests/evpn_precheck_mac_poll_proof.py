@@ -1044,7 +1044,7 @@ check("P-RECORD the try body closes the record as passed, as its last statement"
 # against stubs and a fake clock, as the precheck body is above. BEFORE is the d396d5a text,
 # frozen and pinned; it writes no record, and so is the negative control.
 R_START = "    # 2) Node readiness gate (no control-plane assumptions yet)\n"
-R_END = "    # 2.5) Candidate Config Apply (v1.5) - gate-only, atomic, evidenced\n"
+R_END = "    # 2.5) Candidate Config Apply (v1.5) - gate-only, every planned node attempted, evidenced\n"
 READY_BEFORE = (
     "# =============================================================================\n"
     "try:\n"
