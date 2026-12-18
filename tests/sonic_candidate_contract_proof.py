@@ -48,6 +48,14 @@ Legs landed with §4.5-g WI-4 (operator text in src/; PO-17):
                         sentence is absent, red if one returns. A text leg (RS-21): it does not show that
                         a docstring describes every behaviour of its function
 
+Legs landed with §4.5-g WI-7 (the cheatsheet; PO-17):
+  texts (WI-7)          REQ-45G-8: no candidate description carries "atomic" (T-2); -9: both mode
+                        keys in the CLI reference's mode-key table (G-LD-12); -25: the cheatsheet
+                        states the failed lists' rule, with no cap (T-9); -28: the cheatsheet's T-3
+                        line re-pinned and its old line absent; -31: a `frr_mode` entry. T-1 and
+                        T-14 in the cheatsheet are PO-6's (tests/nos_deny_by_default_proof.py).
+                        Text legs, with their limits stated in place
+
 The engine's apply dispatch (REQ-45F-14's other half, REQ-45F-15's records)
 landed with WI-2 packet 2.
 
@@ -624,6 +632,9 @@ DOC_ABSENT = (
     ("A6", "cheatsheet", "is **not currently a supported candidate-config surface**"),
     ("A6", "cheatsheet", "vendor-nos-cand-neg-unsupported"),
     ("-294", "cheatsheet", "- full replacement\n- no merge\n"),
+    ("T-3", "cheatsheet", "supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files"),  # §4.5-g
+    ("T-2", "cheatsheet", "- atomic apply\n"),  # §4.5-g
+    ("T-2", "cli-reference", "(atomic; a failed apply fails the run)"),  # §4.5-g
 )
 for _tag, _k, _old in DOC_ABSENT:
     check("texts:%s superseded sentence absent from %s: %s" % (_tag, _k, _old.strip().split("\n")[0][:72]),
@@ -643,7 +654,8 @@ DOC_PRESENT = [
     ("A4", "cli-reference", "guest `copy_from_node` is not supported"),
     ("A4", "vm-runtime-capabilities", "**`copy_to_node` to the guest NOS works on vm-runtime nodes**"),
     ("A4", "vm-runtime-capabilities", "**`copy_from_node` from the guest NOS is not supported**"),
-    ("A2", "cheatsheet", "- supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files\n"),
+    ("A2", "cheatsheet", "- supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, "
+                         "and for sonic-vm nodes in either mode\n"),  # §4.5-g T-3 (REQ-45G-28)
     ("A2", "cheatsheet", "- unsupported current surfaces: any other vendor NOS candidate-config input\n"),
     ("A2", "cheatsheet", "guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type"),
     ("A3", "cheatsheet", "  sonic/<node>.json\n```"),
@@ -690,6 +702,30 @@ for _k in DOCS:
     check("texts:withdrawn per-boot limit absent from %s (45F-S1-R1)" % _k, not _PER_BOOT.search(DOC[_k]))
     check("texts:withdrawn port-without-a-link claim absent from %s (45F-S1-R5, -R8)" % _k,
           not _NO_LINK.search(DOC[_k]))
+
+# ---------------------------------------------------------------- texts: §4.5-g WI-7 (PO-17)
+# REQ-45G-8: no candidate description carries "atomic" (T-2); -9: both mode keys in the CLI reference's mode-key
+# table (G-LD-12, ruled); -25: the cheatsheet states the failed lists' rule, with no cap (T-9); -28: T-3's cheatsheet
+# line is re-pinned in DOC_PRESENT and its old line is in DOC_ABSENT; -31: the cheatsheet carries a `frr_mode` entry.
+# T-1 and T-14 in the cheatsheet are PO-6's (tests/nos_deny_by_default_proof.py, leg (v)).
+# STATED COVERAGE LIMIT (PBE-P2-8): text legs. Each checks a named sentence or table row, and none sees a paraphrase
+# or a second sentence that says otherwise. The cheatsheet's "atomic" search reads the whole file; the CLI
+# reference's is the old clause's absence and the new sentence's presence.
+G7_PRESENT = (
+    ("T-2", "cheatsheet", "- every planned node is attempted, and one failed apply fails the run\n"),
+    ("T-2", "cli-reference", "Every planned node is attempted, and one failed apply fails the run."),
+    ("T-9", "cheatsheet", "The `failed_tests:` and `failed_scenarios:` lists name every failed test and every failed "
+                          "scenario: neither list is capped, and neither ends in an over-cap line."),
+    ("-91", "cheatsheet", "Routing config on `frr` nodes \u2014 two modes, `frr_mode`:\n"),
+    ("-91", "cheatsheet", "- `generated` (default): Cassian Gate generates a minimal FRR configuration\n"),
+    ("-91", "cheatsheet", "- `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or "
+                          "overwrite it\n"),
+    ("G-LD-12", "cli-reference", "| `frr_mode` | `frr` | `generated`, `preconfigured` | `generated` |"),
+    ("G-LD-12", "cli-reference", "| `sonic_mode` | `sonic-vm` | `generated`, `preconfigured` | `generated` |"),
+)
+for _tag, _k, _new in G7_PRESENT:
+    check("texts:§4.5-g %s present in %s: %s" % (_tag, _k, _new.strip().split("\n")[0][:72]), _new in DOC[_k])
+check("texts:§4.5-g T-2 no 'atomic' in the cheatsheet (REQ-45G-8)", not re.search(r"\batomic\b", DOC["cheatsheet"]))
 
 # ---------------------------------------------------------------- docstrings (§4.5-g WI-4: REQ-45G-29, DR-6)
 # The candidate parse's contract and cmd_test's sentence on scenario runs say what the code does. Each old

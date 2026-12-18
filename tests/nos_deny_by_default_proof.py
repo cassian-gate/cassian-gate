@@ -16,9 +16,9 @@ Legs:
   (iv)  an unregistered new module reds the roster guards (LD-9 leg); asserted
         on the guards' own predicate against a synthetic on-disk set, so the
         mechanism is proven without mutating the tree
-  (v)   the CLI reference and the limitations page say what each command reaches
-        on a vm-runtime node, in the product's words: §4.5-g T-1 and T-14 (WI-5,
-        WI-6; PO-6; REQ-45G-7; S-16)
+  (v)   the CLI reference, the limitations page and the cheatsheet say what each
+        command reaches on a vm-runtime node, in the product's words: §4.5-g T-1 and
+        T-14 (WI-5, WI-6, WI-7; PO-6; REQ-45G-7, -31; S-16)
 
 EXTENDED POSITIVE LEG (REQ-UNDEF-21). Leg (ii)'s positive half formerly
 asserted only that the gate DOES NOT FIRE for an FRR node, because the
@@ -49,7 +49,7 @@ for the leg). Its ssh target is the runtime's node id, the one `cassian up` prin
 text; it does not show that the operator's `ssh` reaches the NOS (S-16 stays OPEN:
 the founder, 2026-12-09 16:23; DR-1). PO-6's documentation texts (T-14) are pinned
 with the work items that write them (REQ-45G-31): leg (v) pins the CLI reference's
-(§4.5-g WI-5) and the limitations page's (WI-6); the cheatsheet's lands with WI-7.
+(§4.5-g WI-5), the limitations page's (WI-6) and the cheatsheet's (WI-7).
 """
 import argparse
 import contextlib
@@ -306,7 +306,7 @@ check(len(MODULE_ROSTER) == 19, f"(iv) roster denominator is 19 (got {len(MODULE
 # headings and checks named sentences; it does not see a paraphrase, or a sentence in a
 # section that says otherwise. It does not show that the operator's `ssh` reaches the
 # NOS (S-16 stays OPEN; DR-1). The limitations page's T-14 texts are pinned below
-# (WI-6); the cheatsheet's with WI-7.
+# (WI-6), and the cheatsheet's after them (WI-7).
 _NL = chr(10)
 T14_SENT = ("On a vm-runtime node `cassian exec` runs the command in the node's launcher "
             "container, not in the NOS.")
@@ -389,6 +389,39 @@ check(not _bad_vp, "(v) T-1, T-14, S-16: the limitations page says what each com
       "vm-runtime node, in the product's words" + (" -- " + "; ".join(_bad_vp) if _bad_vp else ""))
 check(bool(_leg_v_page(_PAGE.replace(T14_SENT, "On a vm-runtime node `cassian exec` reaches the NOS.", 1))),
       "(v) NON-VACUITY: the page leg is red when the section loses T-14's sentence")
+
+# ------------------------------------------------------ leg (v), cheatsheet ---
+# §4.5-g WI-7 (PO-6; REQ-45G-31; T-1, T-14): the cheatsheet carries the refusal's two
+# Next lines with `<node>` and `<node id>` (its vty passage), and T-14's sentence and its
+# instruction (its vm-node boundary), once each; the superseded texts are absent.
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the whole cheatsheet; it does not
+# see a paraphrase, and it does not show that the operator's `ssh` reaches the NOS
+# (S-16 stays OPEN; DR-1).
+T14_CHEAT_OLD = ("redirects you to" + _NL + "`cassian exec` (NOS-agnostic, allow-listed).",
+                 "# FRR-only; non-FRR redirects to cassian exec")
+
+
+def _leg_v_cheat(text):
+    bad = []
+    if text.count(T14_SENT) != 1:
+        bad.append("T-14's sentence is not there exactly once")
+    if text.count(T14_OPER) != 1:
+        bad.append("T-14's operator instruction is not there exactly once")
+    nxt = (EXPECTED_VTY_VM.split("Next:" + _NL, 1)[1]
+           .replace("clab-nosdenyproof-s1", "<node id>").replace("  s1 is ", "  <node> is "))
+    if text.count(nxt) != 1:
+        bad.append("the refusal's two Next lines are not there exactly once")
+    if T14_OLD in text or any(_o in text for _o in T14_CHEAT_OLD):
+        bad.append("a superseded line is present")
+    return bad
+
+
+_CHEAT = open(os.path.join(ROOT, "docs", "cheatsheet.md"), encoding="utf-8").read()
+_bad_vc = _leg_v_cheat(_CHEAT)
+check(not _bad_vc, "(v) T-1, T-14: the cheatsheet says what each command reaches on a vm-runtime "
+      "node, in the product's words" + (" -- " + "; ".join(_bad_vc) if _bad_vc else ""))
+check(bool(_leg_v_cheat(_CHEAT.replace(T14_SENT, "On a vm-runtime node `cassian exec` reaches the NOS.", 1))),
+      "(v) NON-VACUITY: the cheatsheet leg is red when it loses T-14's sentence")
 
 print("=" * 60)
 if fails:

@@ -96,8 +96,15 @@ cassian vty <lab> <node> "<command>"
 cassian collect <lab>
 ```
 
-`cassian vty` is FRR-only. On a non-FRR node it exits `2` and redirects you to
-`cassian exec` (NOS-agnostic, allow-listed).
+`cassian vty` is FRR-only. On a non-FRR node it exits `2` before running anything.
+On a container node it redirects you to `cassian exec` (NOS-agnostic, allow-listed).
+On a vm-runtime node it does not offer `cassian exec`, which reaches the node's
+launcher container, not the NOS; its `Next:` lines read:
+
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
+```
 
 ### DevOps Integration
 
@@ -413,7 +420,7 @@ cassian test <topology.yaml>
 ```bash
 cassian status <lab>
 cassian exec <lab> <node>
-cassian vty <lab> <node>          # FRR-only; non-FRR redirects to cassian exec
+cassian vty <lab> <node>          # FRR-only; another node type exits 2 and prints its next step
 cassian collect <lab>
 cassian down <lab>
 ```
@@ -665,6 +672,19 @@ Supported node types:
 | nft-fw   | nftables firewall |
 | sonic-vm | SONiC VM runtime  |
 
+Routing config on `frr` nodes — two modes, `frr_mode`:
+
+```yaml
+nodes:
+  - name: r1
+    type: frr
+    frr_mode: preconfigured        # or: generated (the default)
+```
+
+- `generated` (default): Cassian Gate generates a minimal FRR configuration
+- `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or overwrite it
+- full field reference: `topology-schema-v1.md` §3.1
+
 Important current boundary for vendor NOS VM nodes:
 
 - **ping tests are supported** on `sonic-vm` / NOS VM nodes: a ping with `src:` the guest runs against the guest NOS and produces an authoritative verdict
@@ -673,7 +693,7 @@ Important current boundary for vendor NOS VM nodes:
   - misuse / unsupported test surface
   - exit code `2`
 
-Substrate vs NOS (exec target): bare `exec` / `sh` / `copy_*` reach the **guest NOS**; `substrate_exec` / `substrate_sh` / `substrate_copy_from` reach the **vrnetlab substrate** (the wrapper). Default is bare = NOS.
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS. *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
 Routing config on `sonic-vm` nodes — two modes, `sonic_mode`:
 
@@ -2360,7 +2380,9 @@ Example failed-invariant record shape in `results.json`:
 
 Summary rendering in `results.summary.txt`:
 
-Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
+The `failed_tests:` and `failed_scenarios:` lists name every failed test and every failed scenario: neither list is capped, and neither ends in an over-cap line.
+
+Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values in an `observed:` block are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
 
 Example summary block:
 
@@ -2713,7 +2735,7 @@ A file under any other subdirectory is refused before any lab (`Candidate config
 
 Rules:
 
-- atomic apply
+- every planned node is attempted, and one failed apply fails the run
 - failure aborts gate
 - candidate config is non-authoritative input only
 - verdicts still come only from tests / scenarios / invariants
@@ -2751,7 +2773,7 @@ Records, all evidence:
 
 Support boundary:
 
-- supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files
+- supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, and for sonic-vm nodes in either mode
 - unsupported current surfaces: any other vendor NOS candidate-config input
 
 Scope boundary:
