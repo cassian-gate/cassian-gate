@@ -1331,6 +1331,45 @@ jobs:
           test "$rc" -eq 1
           python tests/two_run_baseline_topology_proof.py --vm-bundles "$EQ" "$RUN1" "$PL"
 
+      # §4.5-g WI-8 (handover §14.1 CI, §15.1 PO-10 to PO-13; REQ-45G-1 to -5, -50; G-LD-3; LD-5): the SONiC proof
+      # pair, in two steps added after §4.4b's (additions only, REQ-45G-39). The first runs script 3's lab-free legs.
+      # The second validates the pair by path, runs the passing half with the three SONiC profiles captured, reads
+      # the guest's bgp start limit (PO-13), brings that lab down, replays the run and verifies it, then runs the
+      # failing half, which exits 1 on its declared test (any other code fails the step), and reads both runs.
+      # One SONiC guest up at a time; the trap brings the three labs down on every exit, so the sweep below is not
+      # edited.
+      - name: SONiC contrib proof pair, lab-free — contrib_sonic_proof.py (§4.5-g WI-8, PO-10 to PO-12)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/contrib_sonic_proof.py --lab-free
+
+      - name: SONiC contrib proof pair (VM) — contrib_sonic_proof.py, cassian replay --gate --verify-results (§4.5-g WI-8, PO-10 to PO-13)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-proof-passing || true; ./src/cassian.py down sonic-proof-failing || true; if [ -n "${RL:-}" ]; then ./src/cassian.py down "$RL" || true; fi' EXIT
+          P=contrib/topologies/sonic-proof
+          PR=labs/clab-sonic-proof-passing
+          ./src/cassian.py validate-contrib "$P"
+          ./src/cassian.py up "$P/passing/topology.yaml" --reconfigure
+          ./src/cassian.py test sonic-proof-passing --state-capture post --state-profile sonic-routing-basic --state-profile sonic-bgp-basic --state-profile sonic-interfaces-basic
+          python tests/contrib_sonic_proof.py --vm-live sonic-proof-passing
+          ./src/cassian.py down sonic-proof-passing
+          RL="sonic-proof-passing-replay-$(sha256sum "$PR/topology.resolved.yaml" | cut -c1-8)"
+          ./src/cassian.py replay "$PR" --gate --verify-results
+          ./src/cassian.py up "$P/failing/topology.yaml" --reconfigure
+          rc=0; ./src/cassian.py test sonic-proof-failing || rc=$?
+          test "$rc" -eq 1
+          python tests/contrib_sonic_proof.py --vm-runs "$PR" labs/clab-sonic-proof-failing
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:

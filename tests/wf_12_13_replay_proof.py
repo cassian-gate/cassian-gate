@@ -336,6 +336,17 @@ for _p in ("two_run_baseline_topology_proof.py --lab-free",  # the lab-free step
     check(f"§4.4b WI-6 entry is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
 
+# §4.5-g WI-8 (handover §6.7.2, §14.1 CI; REQ-45G-1 to -5, -50; PO-10 to PO-13): script 3, entered with the two
+# steps that run it (REQ-45E-15), each invocation listed whole, and the VM step's gate replay of the passing
+# half (REQ-45G-5). A gate without either step, or whose VM step no longer runs one of the three legs or the
+# replay, turns this check red.
+for _p in ("contrib_sonic_proof.py --lab-free",  # the lab-free step
+           "contrib_sonic_proof.py --vm-live",  # the VM step: PO-13 on the passing half's live guest
+           "contrib_sonic_proof.py --vm-runs",  # the VM step: PO-10 to PO-12 on both halves' runs
+           'replay "$PR" --gate --verify-results'):  # the VM step: the passing half's replay
+    check(f"§4.5-g WI-8 entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
 # gate's `python`, and the gate's setup-python steps are the two it had before §4.5-f. Coverage limit (PBE-P2-8):

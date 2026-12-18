@@ -543,6 +543,7 @@ Rules:
 
 ```text
 datacenter-bgp-safety
+sonic-bgp-base
 ```
 
 Typical behavior for supported pack usage:
