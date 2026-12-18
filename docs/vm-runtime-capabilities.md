@@ -1,7 +1,8 @@
-# VM Runtime Capabilities (Non-Authoritative)
+# VM Runtime Capabilities
 
-This document is supporting guidance only.
-Authoritative behavior remains defined by the Cassian Gate Design Contract, deterministic execution, and the generated authoritative artifacts such as `results.json`.
+This page is documentation. It is not an authoritative input in the sense of Design Contract v2.1 §1: the product does not read it, and it decides no verdict.
+
+<!-- The NOS support declaration is written here, at the top of the page, when it is made (§4.5-g WI-11). -->
 
 ## Requirements (VM runtime)
 
@@ -12,36 +13,40 @@ Supported host requirements:
 Unsupported:
 - WSL2 for VM-runtime execution
 
-If VM runtime prerequisites are not met, Cassian Gate should be expected to reject or fail the VM-runtime path rather than silently approximating it. `cassian doctor` reports the VM-runtime prerequisites (sonic-vm image present-or-pullable, `/dev/kvm`, containerlab version) as advisory checks.
+If VM runtime prerequisites are not met, Cassian Gate should be expected to reject or fail the VM-runtime path rather than silently approximating it. `cassian doctor` reports the VM-runtime prerequisites (sonic-vm image present (`local/sonic-vm:202405`), `/dev/kvm`, containerlab version) as advisory checks.
 
-## Substrate vs NOS: what each exec verb reaches
+## Which command reaches which layer
 
-A `sonic-vm` node has two layers: the **substrate** (the vrnetlab wrapper container that hosts QEMU) and the **NOS** (the SONiC guest running inside QEMU). Two verb families address them, and the split is explicit:
+`sonic-vm` nodes run a SONiC guest inside a vrnetlab wrapper, the node's launcher container.
 
-- **Bare verbs reach the NOS (the guest).** `exec`, `sh`, and `copy_*` are directed at the guest NOS. On a `sonic-vm` node these reach the guest over the VM transport (SSH), not the wrapper.
-- **`substrate_*` verbs reach the substrate (the wrapper).** `substrate_exec`, `substrate_sh`, and `substrate_copy_from` are directed at the vrnetlab wrapper container itself.
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS.
 
-The default is **bare = NOS**. Choosing the wrong verb family targets the wrong entity, so the distinction is deliberate and is enforced in CI (a bare exec/sh carrying a substrate-only operation is caught by the target-preservation guard).
+*Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
-## Supported test surfaces on vm-runtime nodes
+`cassian vty` is FRR-only. On a vm-runtime node it exits `2` before running anything and does not offer `cassian exec`; its `Next:` lines read:
 
-vm-runtime nodes currently support **lifecycle** (`up` / `status` / `down`), **node readiness**, and **ping tests** (executed against the guest). A ping whose `src` is a `sonic-vm` node runs against the guest NOS and produces an authoritative verdict.
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
+```
 
-Other test kinds are **deferred** (DC v2.1 §10, "Model vs runtime backend"). The following are explicitly **not supported** against a vm-runtime node and are rejected at validation time (exit code `2`):
+## What a `sonic-vm` node runs, and what it refuses
 
-| Test kind on a vm node | Status |
-| ---------------------- | ------ |
-| `ping` (`src:` the guest) | **supported** — runs against the guest NOS |
-| `tcp` | not supported (deferred) |
-| `bgp_neighbor` | not supported (deferred) |
-| invariant kinds (e.g. `invariant`, `ospf_neighbor_up`) | not supported (deferred) |
-| `route_prefix` | not supported (deferred) |
+These lists are the SONiC provider's declarations: validation reads the same declarations, and `cassian checks` prints them.
 
-The rejection is explicit and names the valid surface: give the referencing node a `container`-runtime, or use one of the supported surfaces above.
+- **Test kinds it runs:** `ping` with the node as `src` (the ping runs on the guest NOS), `exec` (a read-only command on the guest: `show …` or `vtysh -c "show …"`), `bgp_neighbor` and `route_prefix`.
+- **Invariant types it runs:** `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent`.
+- **Refused:** `tcp` tests, and the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up` (DC v2.1 §10). A topology that uses one of them with a `sonic-vm` node is rejected at validation time with exit code `2`.
+
+## Candidate apply on `sonic-vm` nodes
+
+A candidate apply (`cassian test --candidate-config`) attempts every planned node, and one failed apply fails the run: it is not atomic.
+
+In either `sonic_mode`, a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under `DEVICE_METADATA.localhost` is refused before any lab (exit code `2`). *Operator instruction, not checked by Cassian:* the `config_db.json` file a preconfigured node's `sonic_config_db` names must not set either key.
 
 ## File copy on vm-runtime nodes
 
-Copying is stated honestly rather than approximated:
+Cassian places configuration on a guest by provisioning at `cassian up` and by a candidate apply (`cassian test --candidate-config`). The CLI has no command that copies a file to or from a node. The VM runtime's own file copy:
 
 - **`copy_to_node` to the guest NOS works on vm-runtime nodes**: the bytes go to the guest on the remote shell's stdin, through the wrapper, and are checked against the guest's `sha256sum`; a transfer that fails or does not match exits `2`.
 - **`copy_from_node` from the guest NOS is not supported**: reading a guest file back to the host is not built, because no product path needs it.
@@ -64,13 +69,9 @@ The VM transport authenticates to the guest with username `admin` and password `
 
 These are a **boot-time property of the launcher, not a build-time image constant.** The vrnetlab `launch.py` overwrites the guest password over the serial console at every boot; the guest logs `BAD PASSWORD: shorter than 8 characters` and accepts it anyway. There is **no topology or schema key** for credentials — they are not operator-configurable through YAML. To use an image whose launcher sets different credentials, build it via `contrib/sonic-image-build/` (launcher defaults), or supply an image whose launcher credentials match these constants. See `contrib/sonic-image-build/` for the build path and the credential provenance in full.
 
-## CI ceiling (single SONiC node)
+## OSPF
 
-On the reference runner, a SONiC guest needs roughly 4 GiB against ~9.5 GiB available, which imposes a **single-SONiC-node ceiling** in CI: the assertion topology deploys exactly one `sonic-vm` node. Multi-node SONiC topologies do not fit the current CI host and are out of scope for the gate.
-
-## OSPF (honest limitation)
-
-OSPF neighbour invariants (e.g. `ospf_neighbor_up`) are **not currently supported on vm-runtime nodes.** Like the other invariant kinds, they are exec-into gated and deferred; a topology asserting an OSPF invariant with a `sonic-vm` `src` is rejected at validation time. This limitation is stated here rather than presented as a silent gap.
+OSPF on SONiC is not supported in this release. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time (exit code `2`); point `src` at an `frr` node, or remove the invariant.
 
 ## SONiC EVPN: what is proven, and its limits (2026-12-03)
 
@@ -80,6 +81,10 @@ SONiC EVPN is proven with one SONiC leaf and FRR peers. A fabric in which two SO
 - A restart of `bgp` removes the EVPN lines until the next `up`. A `cassian test` run started after that fails at the readiness check, which names the FRR route reflector, not the SONiC leaf; run `cassian up` again. A loss during a run is reported by the next EVPN read on the SONiC node.
 - After a guest reboot nothing is in force until `up` runs again.
 - A host attached to a SONiC EVPN leaf is refused.
+
+## Two-run with a baseline topology
+
+What a two-run shows when its baseline topology runs a node as `frr` and its change topology runs it as `sonic-vm`, and what it does not show, is stated in the [CLI reference](cli-reference-v1.md), under "Two-run (`--two-run`)".
 
 ## Canonical VM topologies
 

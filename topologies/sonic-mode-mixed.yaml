@@ -12,8 +12,8 @@ name: sonic-mode-mixed
 # runs `gen` and asserts on the emitted artifact.
 #
 # WHY THAT MATTERS HERE: two sonic-vm guests do not fit the CI host.
-# docs/vm-runtime-capabilities.md records a single-SONiC-node ceiling —
-# "the assertion topology DEPLOYS exactly one sonic-vm node" — grounded in
+# CI has a single-SONiC-node ceiling —
+# the assertion topology deploys exactly one sonic-vm node — grounded in
 # memory, ~4 GiB per guest against ~9.5 GiB available. LD-45C-R29 R2: a
 # topology that is resolved and never deployed consumes no guest memory, so
 # the ceiling is not engaged. This fixture must therefore NEVER be added to

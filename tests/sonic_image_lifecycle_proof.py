@@ -302,7 +302,7 @@ def _leg_req11(topo_path, lab):
 # resolved here. (ii) The runs are driven by stubs: they show what doctor prints and how it exits for
 # a given answer of the image store, not what a real store answers. (iii) The documentation that
 # quotes the line (REQ-45G-10): legs (6j) and (6k) read the CLI reference's lines that name the
-# image (§4.5-g WI-5), a text leg; the limitations page's line is read with WI-6 (REQ-45G-31).
+# image (§4.5-g WI-5), and legs (6l) and (6m) the limitations page's (WI-6): text legs.
 import argparse as _ap6  # noqa: E402
 import contextlib as _cl6  # noqa: E402
 import subprocess as _sp6  # noqa: E402
@@ -393,7 +393,7 @@ check("(6i) NON-VACUITY: the line detector does not accept the superseded line",
 
 # --- Legs 6j, 6k (REQ-45G-10; §4.5-g WI-5, PO-7): the CLI reference quotes the reference doctor checks ---
 # STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the CLI reference's lines that name the SONiC image ("sonic-vm
-# image"); it does not see a paraphrase that does not name it. The limitations page's line is read with WI-6.
+# image"); it does not see a paraphrase that does not name it. The limitations page's line is read by 6l and 6m.
 def _cliref_ok6(text):
     _ls = [_l for _l in text.split(chr(10)) if "sonic-vm image" in _l]
     return (_ls == ["* sonic-vm image present (`%s`)" % _REF6] and "pullable" not in text
@@ -407,6 +407,24 @@ check("(6j) the CLI reference's doctor line quotes the reference doctor checks, 
 check("(6k) NON-VACUITY: the CLI reference check is red on the superseded line",
       not _cliref_ok6(_cliref6.replace("* sonic-vm image present (`%s`)" % _REF6,
                                        "* sonic-vm image present-or-pullable (`ghcr.io/cassian-gate/sonic-vm:202405`)"))[0],
+      "control")
+
+
+# --- Legs 6l, 6m (REQ-45G-10; §4.5-g WI-6, PO-7): the limitations page quotes the reference doctor checks ---
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the page's lines that name the SONiC image ("sonic-vm image"); it
+# does not see a paraphrase that does not name it.
+def _page_ok6(text):
+    _ls = [_l for _l in text.split(chr(10)) if "sonic-vm image" in _l]
+    return (len(_ls) == 1 and ("sonic-vm image present (`%s`)" % _REF6) in _ls[0] and "pullable" not in text
+            and "ghcr.io/cassian-gate/sonic-vm" not in text), _ls
+
+
+_page6 = io.open(os.path.join(_ROOT, "docs", "vm-runtime-capabilities.md"), encoding="utf-8").read()
+_ok6l, _ls6l = _page_ok6(_page6)
+check("(6l) the limitations page's doctor line quotes the reference doctor checks, once, with no 'pullable' and "
+      "no registry reference (REQ-45G-10)", _ok6l, repr(_ls6l))
+check("(6m) NON-VACUITY: the limitations page check is red on the superseded line",
+      not _page_ok6(_page6.replace("sonic-vm image present (`%s`)" % _REF6, "sonic-vm image present-or-pullable"))[0],
       "control")
 
 
