@@ -16,6 +16,8 @@ Legs:
   (iv)  an unregistered new module reds the roster guards (LD-9 leg); asserted
         on the guards' own predicate against a synthetic on-disk set, so the
         mechanism is proven without mutating the tree
+  (v)   the CLI reference says what each command reaches on a vm-runtime node,
+        in the product's words: §4.5-g T-1 and T-14 (WI-5; PO-6; REQ-45G-7)
 
 EXTENDED POSITIVE LEG (REQ-UNDEF-21). Leg (ii)'s positive half formerly
 asserted only that the gate DOES NOT FIRE for an FRR node, because the
@@ -45,7 +47,8 @@ for the leg). Its ssh target is the runtime's node id, the one `cassian up` prin
 (a text leg over both call sites). STATED COVERAGE LIMIT (PBE-P2-8): this pins the
 text; it does not show that the operator's `ssh` reaches the NOS (S-16 stays OPEN:
 the founder, 2026-12-09 16:23; DR-1). PO-6's documentation texts (T-14) are pinned
-with the work items that write them, which land after this one (REQ-45G-31).
+with the work items that write them (REQ-45G-31): leg (v) pins the CLI reference's
+(§4.5-g WI-5); the limitations page's and the cheatsheet's land with WI-6 and WI-7.
 """
 import argparse
 import contextlib
@@ -291,6 +294,64 @@ synthetic = on_disk | {"src/cassian_nos_UNREGISTERED_PROBE.py"}
 check(bool(synthetic - MODULE_ROSTER),
       "(iv) NON-VACUITY: an unregistered new module reds the roster predicate (LD-9)")
 check(len(MODULE_ROSTER) == 19, f"(iv) roster denominator is 19 (got {len(MODULE_ROSTER)})")
+
+# ---------------------------------------------------------------- leg (v) ---
+# §4.5-g WI-5 (PO-6; REQ-45G-7; T-1, T-14): the CLI reference's `cassian exec` and
+# `cassian vty` entries, and its section 7, say which layer each command reaches on a
+# vm-runtime node, in the product's words. The `vty` entry carries the two Next lines
+# the refusal prints (EXPECTED_VTY_VM, pinned and checked against the product in leg
+# (ii)), with leg (ii)'s node and node id written as `<node>` and `<node id>`.
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg. It reads the three sections by their
+# headings and checks named sentences; it does not see a paraphrase, or a sentence in a
+# section that says otherwise. It does not show that the operator's `ssh` reaches the
+# NOS (S-16 stays OPEN; DR-1). The limitations page's and the cheatsheet's T-14 texts
+# are pinned with WI-6 and WI-7.
+_NL = chr(10)
+T14_SENT = ("On a vm-runtime node `cassian exec` runs the command in the node's launcher "
+            "container, not in the NOS.")
+T14_OPER = ("*Operator instruction, not checked by Cassian:* to reach the NOS, use the "
+            "`ssh admin@<node id>` line that `cassian up` prints.")
+T14_OLD = "bare `exec` / `sh` / `copy_*` reach the **guest NOS**"
+
+
+def _cli_ref_section(text, head, stops):
+    """From the one line that starts with `head` to the next line that starts with one of
+    `stops`; None unless exactly one line starts with `head`."""
+    lines = text.split(_NL)
+    at = [i for i, ln in enumerate(lines) if ln.startswith(head)]
+    if len(at) != 1:
+        return None
+    end = next((j for j in range(at[0] + 1, len(lines)) if lines[j].startswith(stops)), len(lines))
+    return _NL.join(lines[at[0]:end])
+
+
+def _leg_v(text):
+    exe = _cli_ref_section(text, "### `cassian exec ", ("## ", "### "))
+    vty = _cli_ref_section(text, "### `cassian vty ", ("## ", "### "))
+    s7 = _cli_ref_section(text, "## 7) ", ("## ",))
+    if exe is None or vty is None or s7 is None:
+        return ["a section heading is not found exactly once"]
+    bad = []
+    for name, sect in (("the exec entry", exe), ("section 7", s7)):
+        if T14_SENT not in sect:
+            bad.append(name + " lacks T-14's sentence")
+        if T14_OPER not in sect:
+            bad.append(name + " lacks T-14's operator instruction")
+    nxt = (EXPECTED_VTY_VM.split("Next:" + _NL, 1)[1]
+           .replace("clab-nosdenyproof-s1", "<node id>").replace("  s1 is ", "  <node> is "))
+    if nxt not in vty:
+        bad.append("the vty entry lacks the refusal's two Next lines")
+    if T14_OLD in text:
+        bad.append("the superseded 'guest NOS' line is present")
+    return bad
+
+
+_CLIREF = open(os.path.join(ROOT, "docs", "cli-reference-v1.md"), encoding="utf-8").read()
+_bad_v = _leg_v(_CLIREF)
+check(not _bad_v, "(v) T-1, T-14: the CLI reference's exec and vty entries and its section 7 say what each "
+      "command reaches on a vm-runtime node, in the product's words" + (" -- " + "; ".join(_bad_v) if _bad_v else ""))
+check(bool(_leg_v(_CLIREF.replace("* " + T14_SENT, "* On a vm-runtime node `cassian exec` reaches the NOS.", 1))),
+      "(v) NON-VACUITY: the leg is red when the exec entry loses T-14's sentence")
 
 print("=" * 60)
 if fails:

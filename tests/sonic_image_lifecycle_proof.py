@@ -301,7 +301,8 @@ def _leg_req11(topo_path, lab):
 # default is read from cassian_model's source, the hard_defaults entry: a text leg; no topology is
 # resolved here. (ii) The runs are driven by stubs: they show what doctor prints and how it exits for
 # a given answer of the image store, not what a real store answers. (iii) The documentation that
-# quotes the line (REQ-45G-10) is read by the work items that edit it, after this one (REQ-45G-31).
+# quotes the line (REQ-45G-10): legs (6j) and (6k) read the CLI reference's lines that name the
+# image (§4.5-g WI-5), a text leg; the limitations page's line is read with WI-6 (REQ-45G-31).
 import argparse as _ap6  # noqa: E402
 import contextlib as _cl6  # noqa: E402
 import subprocess as _sp6  # noqa: E402
@@ -388,6 +389,25 @@ check("(6h) text leg: a sonic-vm node with no image resolves to the provider's d
 check("(6i) NON-VACUITY: the line detector does not accept the superseded line",
       _sonic_lines6(" \u26a0 sonic-vm image present-or-pullable (ghcr.io/cassian-gate/sonic-vm:202405)\n")
       != [" \u26a0 " + _LINE6], "control")
+
+
+# --- Legs 6j, 6k (REQ-45G-10; §4.5-g WI-5, PO-7): the CLI reference quotes the reference doctor checks ---
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the CLI reference's lines that name the SONiC image ("sonic-vm
+# image"); it does not see a paraphrase that does not name it. The limitations page's line is read with WI-6.
+def _cliref_ok6(text):
+    _ls = [_l for _l in text.split(chr(10)) if "sonic-vm image" in _l]
+    return (_ls == ["* sonic-vm image present (`%s`)" % _REF6] and "pullable" not in text
+            and "ghcr.io/cassian-gate/sonic-vm" not in text), _ls
+
+
+_cliref6 = io.open(os.path.join(_ROOT, "docs", "cli-reference-v1.md"), encoding="utf-8").read()
+_ok6j, _ls6j = _cliref_ok6(_cliref6)
+check("(6j) the CLI reference's doctor line quotes the reference doctor checks, once, with no 'pullable' and no "
+      "registry reference (REQ-45G-10)", _ok6j, repr(_ls6j))
+check("(6k) NON-VACUITY: the CLI reference check is red on the superseded line",
+      not _cliref_ok6(_cliref6.replace("* sonic-vm image present (`%s`)" % _REF6,
+                                       "* sonic-vm image present-or-pullable (`ghcr.io/cassian-gate/sonic-vm:202405`)"))[0],
+      "control")
 
 
 # --- Report -----------------------------------------------------------------
