@@ -2243,6 +2243,31 @@ builtin_invariant_packs = {
             }
         ],
     },
+    # §4.5-g WI-8 (REQ-45G-3; R-6; BR-20): the SONiC base pack, on the nodes of
+    # contrib/topologies/sonic-proof/ (lab probe record 01 §3.4, E-3).
+    "sonic-bgp-base": {
+        "pack_id": "sonic-bgp-base",
+        "invariants": [
+            {
+                "name": "s1_advertises_loopback_to_r1",
+                "kind": "invariant",
+                "type": "route_advertised_to",
+                "node": "s1",
+                "peer": "r1",
+                "prefix": "192.0.2.95/32",
+                "expect": "pass",
+            },
+            {
+                "name": "s1_not_advertising_unused",
+                "kind": "invariant",
+                "type": "route_not_advertised_to",
+                "node": "s1",
+                "peer": "r1",
+                "prefix": "203.0.113.95/32",
+                "expect": "pass",
+            },
+        ],
+    },
 }
 
 supported_pack_invariant_types = {

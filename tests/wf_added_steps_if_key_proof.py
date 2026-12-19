@@ -38,11 +38,12 @@ Legs:
            teardown sweep with ``always()``; read so at §4.5-d session 27 and
            recorded in the second session-27 rulings note, §3.1).
   W-LABEL  every step whose name contains one of the section labels "§4.5-d",
-           "§4.5-e", "§4.5-f" or "§4.4b" carries ``if: success() || failure()`` exactly.
+           "§4.5-e", "§4.5-f", "§4.4b" or "§4.5-g" carries ``if: success() || failure()`` exactly.
            It reaches the §4.5-d steps outside the §9 table (the -32 rc=5 proof,
            the EVPN precheck poll and the route-reflector next-hop-self proof)
            and, since §4.5-f WI-6 (REQ-45F-45; BL-P2-4.5c-253), the §4.5-e and
-           §4.5-f steps, and, since §4.4b WI-6 (REQ-44B-28), the §4.4b steps. The labels are an enumerated list: a step whose name
+           §4.5-f steps, since §4.4b WI-6 (REQ-44B-28), the §4.4b steps, and, since §4.5-g WI-8 (REQ-45G-39), the
+           §4.5-g steps. The labels are an enumerated list: a step whose name
            carries none of them is outside this leg (PBE-P2-14), and each label
            is shown red on counter-examples of its own under W-NV.
   W-NV     non-vacuity: on in-memory copies of the parsed steps, each leg is
@@ -140,8 +141,8 @@ def w_vm(steps):
 
 
 # W-LABEL's sections. §4.5-e and §4.5-f since §4.5-f WI-6 (REQ-45F-45; BL-P2-4.5c-253); §4.4b since §4.4b WI-6
-# (REQ-44B-28). An enumerated list: a step whose name carries none of these is outside the leg (PBE-P2-14).
-LABELS = ("§4.5-d", "§4.5-e", "§4.5-f", "§4.4b")
+# (REQ-44B-28); §4.5-g since §4.5-g WI-8 (REQ-45G-39). An enumerated list: a step whose name carries none of these is outside the leg (PBE-P2-14).
+LABELS = ("§4.5-d", "§4.5-e", "§4.5-f", "§4.4b", "§4.5-g")
 
 
 def w_label(steps):

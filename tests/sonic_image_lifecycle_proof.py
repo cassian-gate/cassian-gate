@@ -5,6 +5,8 @@ tests/sonic_image_lifecycle_proof.py — §4.5-c WI-4 (B-8) image lifecycle proo
 Req-IDs: REQ-45C-11 (CI resolves via the contrib-owned path; no registry pull)
          REQ-45C-31 (missing image -> §13-grade error, exit 2, elements a/b/c)
          REQ-45C-32 (zero ghcr.io pins under topologies/)
+         REQ-45G-30 (doctor checks the SONiC image the product resolves; the line
+                     stays advisory) -- §4.5-g WI-4, PO-7, Leg 6
 
 Coverage limit (PBE-P2-8), stated rather than implied:
   This proof CANNOT verify that a locally-present `local/sonic-vm:<v>` tag was
@@ -282,6 +284,148 @@ def _leg_req11(topo_path, lab):
     check("(11f) NON-VACUITY: the registry-host detector fires on a synthetic "
           "ghcr.io reference",
           _has_registry_host("ghcr.io/cassian-gate/sonic-vm:202405"), "control")
+
+
+# --- Leg 6 (REQ-45G-30; §4.5-g WI-4, PO-7): doctor checks the image the product resolves ---
+# T-4 (G-LD-8 (a), ruled): doctor's SONiC line names the SONiC provider's default image, read from
+# the provider registry as the FRR line's is. That is the reference a sonic-vm node with no `image:`
+# resolves to (cassian_model's hard_defaults) and the one the missing-image refusal (Leg 3's gate)
+# names for such a node. The line says "present": the product pulls nothing. It stays advisory:
+# doctor's exit is decided by its critical checks alone.
+#
+# METHOD (PBE-1b-8, as tests/h54_doctor_ip_j_probe_proof.py): cmd_doctor and the refusal resolve
+# `shutil` and `subprocess` through cassian_engine's namespace, so both are swapped for each run and
+# the image store answers as the leg says. No docker, no image store, no lab.
+#
+# STATED COVERAGE LIMITS (PBE-P2-8): (i) that a node with no `image:` resolves to the provider's
+# default is read from cassian_model's source, the hard_defaults entry: a text leg; no topology is
+# resolved here. (ii) The runs are driven by stubs: they show what doctor prints and how it exits for
+# a given answer of the image store, not what a real store answers. (iii) The documentation that
+# quotes the line (REQ-45G-10): legs (6j) and (6k) read the CLI reference's lines that name the
+# image (§4.5-g WI-5), and legs (6l) and (6m) the limitations page's (WI-6): text legs.
+import argparse as _ap6  # noqa: E402
+import contextlib as _cl6  # noqa: E402
+import subprocess as _sp6  # noqa: E402
+import types as _ty6  # noqa: E402
+import cassian_model as _M6  # noqa: E402
+import cassian_nos_sonic as _NS6  # noqa: E402
+
+_REF6 = _M6.nos_default_image("sonic-vm")
+_LINE6 = "sonic-vm image present (%s)" % _REF6
+
+
+def _stub6(image_present, criticals_ok=True):
+    """shutil and subprocess stand-ins: docker, containerlab and ip present; `docker info` answers
+    `criticals_ok`; `docker image inspect` answers `image_present` for the SONiC reference and present
+    for every other. Returns (shutil, subprocess, the references inspected)."""
+    inspected = []
+
+    def _which(name):
+        return ("/usr/bin/" + name) if name in ("docker", "containerlab", "ip") else None
+
+    def _run(cmd, **_kw):
+        if cmd[:3] == ["docker", "image", "inspect"]:
+            inspected.append(cmd[3])
+            return _ty6.SimpleNamespace(returncode=0 if (cmd[3] != _REF6 or image_present) else 1, stdout=b"")
+        if cmd == ["docker", "info"]:
+            return _ty6.SimpleNamespace(returncode=0 if criticals_ok else 1, stdout=b"")
+        if cmd[:2] == ["ip", "-j"]:
+            return _ty6.SimpleNamespace(returncode=0, stdout=b"[]")
+        return _ty6.SimpleNamespace(returncode=0, stdout=b"")
+
+    return (_ty6.SimpleNamespace(which=_which),
+            _ty6.SimpleNamespace(run=_run, PIPE=_sp6.PIPE, DEVNULL=_sp6.DEVNULL), inspected)
+
+
+def _with6(stubs, fn):
+    """Run fn() with cassian_engine's shutil and subprocess swapped; return (stdout, stderr, exit code)."""
+    _orig = (E.shutil, E.subprocess)
+    E.shutil, E.subprocess = stubs[0], stubs[1]
+    _o, _e, _c = io.StringIO(), io.StringIO(), None
+    try:
+        with _cl6.redirect_stdout(_o), _cl6.redirect_stderr(_e):
+            try:
+                fn()
+            except SystemExit as _x:
+                _c = _x.code
+    finally:
+        E.shutil, E.subprocess = _orig
+    return _o.getvalue(), _e.getvalue(), _c
+
+
+def _sonic_lines6(out):
+    return [_l for _l in out.split("\n") if "sonic-vm image" in _l]
+
+
+check("(6a) the reference is the SONiC provider's declared default image, with no registry host",
+      isinstance(_REF6, str) and bool(_REF6) and _REF6 == _NS6.SONIC_DEFAULT_IMAGE
+      and not _REF6.startswith("ghcr.io/"), repr(_REF6))
+_ORDER6 = ((True, True), (False, True), (True, False), (False, False))
+_runs6 = {}
+for _k6 in _ORDER6:
+    _st6 = _stub6(*_k6)
+    _o6, _e6, _c6 = _with6(_st6, lambda: E.cmd_doctor(_ap6.Namespace()))
+    _runs6[_k6] = (_o6, _c6, list(_st6[2]))
+check("(6b) image present: doctor's SONiC line is the check mark and 'sonic-vm image present (<reference>)', once",
+      _sonic_lines6(_runs6[(True, True)][0]) == [" \u2714 " + _LINE6], repr(_sonic_lines6(_runs6[(True, True)][0])))
+check("(6c) image absent: the line is advisory (the warning mark, not the critical cross), once, and doctor exits 0",
+      _sonic_lines6(_runs6[(False, True)][0]) == [" \u26a0 " + _LINE6] and _runs6[(False, True)][1] == 0,
+      "lines=%r exit=%r" % (_sonic_lines6(_runs6[(False, True)][0]), _runs6[(False, True)][1]))
+check("(6d) every run inspected the provider's reference for the SONiC line, and no registry reference",
+      all(_REF6 in _r[2] and not any(_i.startswith("ghcr.io/cassian-gate/sonic-vm") for _i in _r[2])
+          for _r in _runs6.values()), repr({_k: _v[2] for _k, _v in _runs6.items()}))
+check("(6e) 'pullable' appears in no doctor output", not any("pullable" in _r[0] for _r in _runs6.values()))
+check("(6f) doctor's exit is its critical checks' alone: 0 and 0 with the criticals up, 1 and 1 with the daemon down",
+      [_runs6[_k][1] for _k in _ORDER6] == [0, 0, 1, 1], repr([_runs6[_k][1] for _k in _ORDER6]))
+_o6, _e6, _c6 = _with6(_stub6(False), lambda: E._assert_vm_images_present([{"name": "s1", "image": _REF6}]))
+check("(6g) the missing-image refusal, for a node at that reference, names the same reference, exit 2",
+      _c6 == 2 and ("reason: image reference did not resolve: %s\n" % _REF6) in _e6, "exit=%r" % (_c6,))
+_m6_src = io.open(os.path.join(_ROOT, "src", "cassian_model.py"), encoding="utf-8").read()
+_e6_src = io.open(os.path.join(_ROOT, "src", "cassian_engine.py"), encoding="utf-8").read()
+check("(6h) text leg: a sonic-vm node with no image resolves to the provider's default (hard_defaults), the "
+      "function doctor reads",
+      _m6_src.count('"sonic-vm": nos_default_image("sonic-vm"),') == 1
+      and _e6_src.count('_sonic_vm_image = nos_default_image("sonic-vm")') == 1)
+check("(6i) NON-VACUITY: the line detector does not accept the superseded line",
+      _sonic_lines6(" \u26a0 sonic-vm image present-or-pullable (ghcr.io/cassian-gate/sonic-vm:202405)\n")
+      != [" \u26a0 " + _LINE6], "control")
+
+
+# --- Legs 6j, 6k (REQ-45G-10; §4.5-g WI-5, PO-7): the CLI reference quotes the reference doctor checks ---
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the CLI reference's lines that name the SONiC image ("sonic-vm
+# image"); it does not see a paraphrase that does not name it. The limitations page's line is read by 6l and 6m.
+def _cliref_ok6(text):
+    _ls = [_l for _l in text.split(chr(10)) if "sonic-vm image" in _l]
+    return (_ls == ["* sonic-vm image present (`%s`)" % _REF6] and "pullable" not in text
+            and "ghcr.io/cassian-gate/sonic-vm" not in text), _ls
+
+
+_cliref6 = io.open(os.path.join(_ROOT, "docs", "cli-reference-v1.md"), encoding="utf-8").read()
+_ok6j, _ls6j = _cliref_ok6(_cliref6)
+check("(6j) the CLI reference's doctor line quotes the reference doctor checks, once, with no 'pullable' and no "
+      "registry reference (REQ-45G-10)", _ok6j, repr(_ls6j))
+check("(6k) NON-VACUITY: the CLI reference check is red on the superseded line",
+      not _cliref_ok6(_cliref6.replace("* sonic-vm image present (`%s`)" % _REF6,
+                                       "* sonic-vm image present-or-pullable (`ghcr.io/cassian-gate/sonic-vm:202405`)"))[0],
+      "control")
+
+
+# --- Legs 6l, 6m (REQ-45G-10; §4.5-g WI-6, PO-7): the limitations page quotes the reference doctor checks ---
+# STATED COVERAGE LIMIT (PBE-P2-8): a text leg over the page's lines that name the SONiC image ("sonic-vm image"); it
+# does not see a paraphrase that does not name it.
+def _page_ok6(text):
+    _ls = [_l for _l in text.split(chr(10)) if "sonic-vm image" in _l]
+    return (len(_ls) == 1 and ("sonic-vm image present (`%s`)" % _REF6) in _ls[0] and "pullable" not in text
+            and "ghcr.io/cassian-gate/sonic-vm" not in text), _ls
+
+
+_page6 = io.open(os.path.join(_ROOT, "docs", "vm-runtime-capabilities.md"), encoding="utf-8").read()
+_ok6l, _ls6l = _page_ok6(_page6)
+check("(6l) the limitations page's doctor line quotes the reference doctor checks, once, with no 'pullable' and "
+      "no registry reference (REQ-45G-10)", _ok6l, repr(_ls6l))
+check("(6m) NON-VACUITY: the limitations page check is red on the superseded line",
+      not _page_ok6(_page6.replace("sonic-vm image present (`%s`)" % _REF6, "sonic-vm image present-or-pullable"))[0],
+      "control")
 
 
 # --- Report -----------------------------------------------------------------

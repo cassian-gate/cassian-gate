@@ -143,15 +143,23 @@ _ETH_IFACE_RE = re.compile(r"^eth(\d+)$")
 
 def _fail(summary: str, node: str, reason: str, detail: str, required: str) -> None:
     """§13-grade loud failure, exit 2. Mirrors `deferred_leg`'s idiom so the
-    provider needs no core import to fail deterministically."""
-    sys.stderr.write(
+    provider needs no core import to fail deterministically.
+
+    REQ-45G-23 (G-LD-7 (a)): the exception carries the five lines as written, the
+    exit code and the candidate leg's own method (`candidate_apply`'s), so the
+    engine's candidate block records a refusal before the reload as its failure.
+    What is written to stderr is unchanged."""
+    text = (
         f"ERROR: {summary}\n"
         f"node: {node}\n"
         f"reason: {reason}\n"
         f"detail: {detail}\n"
         f"required: {required}\n"
     )
-    raise SystemExit(2)
+    sys.stderr.write(text)
+    exc = SystemExit(2)
+    exc.cassian_refusal = {"method": "sonic_config_reload", "exit_code": 2, "text": text}
+    raise exc
 
 
 def derive_port_order(port_table: dict, node: str) -> tuple[str, ...]:

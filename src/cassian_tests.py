@@ -3471,12 +3471,12 @@ def _format_test_summary(results: dict) -> str:
 
     if failed_tests:
         lines.append("failed_tests:")
-        cap = 10
+        # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed test is named; no cap and no over-cap line.
         for (
             name, kind, src, dst, err,
             observed_state, observed_state_truncated,
             inv_meta, inv_expected,
-        ) in failed_tests[:cap]:
+        ) in failed_tests:
             line = f" - {name} ({kind}) {src}->{dst}"
             if err:
                 line += f" : {err}"
@@ -3529,8 +3529,6 @@ def _format_test_summary(results: dict) -> str:
                     lines.append(
                         "      detail: (structured failure detail unavailable: assertion satisfied, declared expectation was fail)"
                     )
-        if len(failed_tests) > cap:
-            lines.append(f" - (+{len(failed_tests) - cap} more)")
     else:
         lines.append("failed_tests: (none)")
 
@@ -3566,11 +3564,9 @@ def _format_test_summary(results: dict) -> str:
         failed_scenarios.sort()
         if failed_scenarios:
             lines.append("failed_scenarios:")
-            cap = 10
-            for sid in failed_scenarios[:cap]:
+            # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed scenario is named; no cap and no over-cap line.
+            for sid in failed_scenarios:
                 lines.append(f" - {sid}")
-            if len(failed_scenarios) > cap:
-                lines.append(f" - (+{len(failed_scenarios) - cap} more)")
         else:
             lines.append("failed_scenarios: (none)")
 

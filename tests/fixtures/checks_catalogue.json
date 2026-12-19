@@ -2191,6 +2191,33 @@
       },
       "id": "datacenter-bgp-safety",
       "versioned": false
+    },
+    {
+      "content": {
+        "invariants": [
+          {
+            "expect": "pass",
+            "kind": "invariant",
+            "name": "s1_advertises_loopback_to_r1",
+            "node": "s1",
+            "peer": "r1",
+            "prefix": "192.0.2.95/32",
+            "type": "route_advertised_to"
+          },
+          {
+            "expect": "pass",
+            "kind": "invariant",
+            "name": "s1_not_advertising_unused",
+            "node": "s1",
+            "peer": "r1",
+            "prefix": "203.0.113.95/32",
+            "type": "route_not_advertised_to"
+          }
+        ],
+        "pack_id": "sonic-bgp-base"
+      },
+      "id": "sonic-bgp-base",
+      "versioned": false
     }
   ],
   "provenance": {

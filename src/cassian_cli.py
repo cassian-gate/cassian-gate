@@ -283,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     p_test.add_argument(
         "--candidate-config",
         dest="candidate_config",
-        help="Apply candidate operational configs from a directory before running tests (gate-only, atomic). "
+        help="Apply candidate operational configs from a directory before running tests (gate-only; every planned node is attempted, and one failed apply fails the run). "
 "Directory contract: frr/<node>.conf, nft/<node>.nft|.ruleset and/or sonic/<node>.json",
     )
     # Support both forms:

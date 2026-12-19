@@ -32,6 +32,67 @@ detail and required clause as ruled; no product text states a per-boot apply lim
 (the VM legs); 33 no-reset;
 22 no-port-without-link-claim (45F-S1-R5, -R8 (a)).
 
+§4.5-g WI-1 (REQ-45G-19 to -22; BL-P2-4.5c-305; BL-P2-4.5c-306 and -307 in part): 19 non-ASCII
+(PO-2: a generated-mode candidate holding a code point above 127, the fixture
+tests/fixtures/sonic-4_5g/p3-nonascii/sonic/s1.json, reaches the canonical serializer, and its
+precondition); 23 readback-clause-2 on a table the sent file does not have, and readback-failed-read
+(PO-3; BR-9; their precondition); 25, 26, 28 entry-evpn (PO-1: a `cassian test <lab> --scenario <id>
+--candidate-config <dir>` run through the engine's own `cmd_test` on a generated EVPN participant:
+core hands the session peers on, the shipped generation renders the fragment, the apply pushes it
+and reads it back, and B10 refuses before any write a candidate that leaves the peer out; and its
+precondition).
+
+§4.5-g WI-2 (REQ-45G-8, -23; S-19; BL-P2-4.5c-288; G-LD-7 (a)), through `cmd_test`: 23 refusal-record
+and refusal-reason (PO-4 (a): a refusal before the reload, B10's, is recorded with the provider's own
+method, exit code 2 and the five lines the operator was shown, and `candidate_apply.failed[].reason`
+is their summary line; the pinned text holds the candidate file's path the harness wrote, D07; and its
+precondition); 23 other-records (PO-4 (b): FRR's own refusal record, and the record of a SystemExit
+from the FRR and nft-fw branches, are the shipped ones in every field but time); 8 every-node (PO-4
+(c): with two planned nodes and the first refused, the second has its record and applies; and its
+precondition).
+
+Coverage limit (REQ-45G-21; PBE-P2-8 as PBE-P2-14 reads it). The lab-free legs run the shipped
+compose, send, apply and gate code against a scripted guest and a virtual clock. They show what that
+code does with the answers the script gives; they do not show what a SONiC guest answers, how long
+it takes, or that a reload brings it back. The entry-point legs also script the guest's facts and,
+for the EVPN participant, the fragment's three guest legs and the session step's EVPN read; that run
+is a scenario run, so the global control-plane precheck is not entered and is not covered here. The
+VM legs read one recorded run per mode; they do not check the session step's peer order, the
+composed record's content, or a failed `evpn_fragment` entry (BL-P2-4.5c-306's remainder, not taken
+here). The legs below read the source instead of running it, and see only what they look for; a
+paraphrase, a split literal, text assembled at run time or a call through another name escapes each:
+  - 19 no-reader: string constants naming composed.json in src/*.py, docstrings left out; misses a
+    name assembled at run time and a reader outside src/.
+  - 22 keyword-default: the one `_await_routing_daemon` call in `provision`'s syntax tree; misses a
+    call through another name.
+  - 22 no-port-without-link-claim: three phrases, lowercased, in src/*.py; misses any other wording
+    of the claim. B8's third-case detail is pinned as a constant: it shows the text, not where it
+    is printed.
+  - 26 no-fragment-file-read: "open(" in `candidate_apply`'s source; misses a read through another
+    call (`Path.read_text`, a helper). The push legs (26, entry-evpn) show the fragment pushed is
+    generation's.
+  - 29/14 the deferred-leg skip: one substring in the engine's candidate block; misses the same
+    test written another way.
+  - 30 placement: the block's comment prefix and the order of two substrings in the engine's
+    source; misses a dispatch reached another way. The recorded entry-point run (30) shows the order
+    by behaviour.
+  - 31 reconcile-unedited: a digest of `_reconcile_bgp`'s source; sees any edit of that function
+    and nothing outside it.
+  - 31 the apply never calls `_reconcile_bgp`: a name in `candidate_apply`'s syntax tree; misses a
+    call through another name or a helper.
+  - 31 no-per-boot-limit: three phrases, lowercased, in src/*.py, and the end of B8's required
+    clause; misses any other wording of a per-boot apply limit.
+  - 33 no-reset: "reset-failed" in src/*.py; misses a reset of the unit's start counter written
+    another way, or made from outside src/.
+PO-4's legs run the shipped engine and provider; their limits:
+  - (a) pins one refusal text, B10's. B7 and B18 reach the record by the same `_fail` path; B7's is
+    read in (c) by its method and summary line only, and B18's is not run here.
+  - (b) replaces the FRR and nft-fw branches' apply with one that raises: it shows the record of a
+    SystemExit from those branches, not that they raise one. FRR's own refusal is its `frr_mode`
+    refusal; nft-fw's own failure records are not run here.
+  - (c) refuses the first node by failing its persisted-base read (B7); it shows the loop goes on
+    after a refusal, not after every kind of failure.
+
 Exit 0 when every leg passes; 1 on any failure; 2 without `--lab-free` or `--vm-record`.
 """
 from __future__ import annotations
@@ -430,6 +491,49 @@ for mode, cand in (("generated", CAND_GEN), ("preconfigured", CAND_PRE)):
               rec["post_checks"])
     check("19/20 the send comes before the provider's apply", applied and g.calls[-1][0] == "write", g.calls)
 
+# ================================================================ 19: the canonical serializer, non-ASCII (§4.5-g)
+# REQ-45G-19 (PO-2; BL-P2-4.5c-305 (2)): `write_json_canonical` writes a code point above 127 as its UTF-8 bytes;
+# a hand-rolled `json.dumps(indent=2, sort_keys=True)`, or any dump with ensure_ascii=True, writes an escape. On
+# ASCII content the two are byte-identical, so the leg above cannot tell them apart. The fixture is a generated-mode
+# candidate: only in that mode does a candidate's content reach the serializer at the engine's send.
+NONASCII = REPO / "tests" / "fixtures" / "sonic-4_5g" / "p3-nonascii" / "sonic" / "s1.json"
+_na_txt = NONASCII.read_bytes().decode("utf-8") if NONASCII.is_file() else ""
+_na_hi = sorted({c for c in _na_txt if ord(c) > 127})
+_na_err = io.StringIO()
+with contextlib.redirect_stderr(_na_err):
+    try:
+        S.candidate_validate(NONASCII, node_d("generated"))
+        _na_valid = True
+    except SystemExit:
+        _na_valid = False
+check("19 non-ASCII precondition (PO-2): the fixture holds a code point above 127, and a generated node's parser "
+      "accepts it", bool(_na_hi) and _na_valid, (_na_hi, _na_err.getvalue()[-300:]))
+g = Guest("generated")
+_na_applied = []
+
+
+def _na_apply(rt, lab, node, nd, topo, file):
+    _na_applied.append(node)
+    return {"node": node, "post_checks": []}
+
+
+_na_lab = TMP / "lab-nonascii"
+with patched(E, "_candidate_artifacts_dir", lambda lab: _na_lab / "artifacts" / "apply"), patched(S, "time", Clock()):
+    try:
+        E._candidate_apply_via_provider(g, "p3", {"name": "p3", "nodes": [node_d("generated")], "links": []}, "s1",
+                                        NONASCII, dataclasses.replace(S.SONIC_PROVIDER.candidate, apply=_na_apply))
+    except SystemExit as exc:
+        _na_applied.append(("exit", exc.code))
+_na_sent = g.files.get(GUEST) or b""
+_na_composed = _na_lab / "artifacts" / "apply" / "s1.composed.json"
+_na_canon = TMP / "canon-nonascii.json"
+A.write_json_canonical(_na_canon, S._merge_field_level(BASE, json.loads(_na_txt or "{}")))
+check("19 non-ASCII (PO-2): the bytes sent are the composed file's, as write_json_canonical writes them; each code "
+      "point above 127 is sent as its UTF-8 bytes, none as an escape",
+      _na_applied == ["s1"] and _na_composed.is_file() and _na_sent == _na_composed.read_bytes() == _na_canon.read_bytes()
+      and bool(_na_hi) and all(c.encode("utf-8") in _na_sent for c in _na_hi) and b"\\u" not in _na_sent,
+      (_na_applied, _na_sent[:300]))
+
 
 def _composed_names(path):
     """[(enclosing function, line)] of every string in code (docstrings left out) naming .composed.json."""
@@ -590,6 +694,29 @@ check("23 readback-clause-2: a provisioned key the candidate leaves out, still r
       rec["result"]["applied_ok"] is False and "BGP_NEIGHBOR|198.51.100.180" in err, err)
 check("23 read-back reads the file on the guest, never the host's composed record",
       S._SENT_CANDIDATE_ARGV in g.argvs())
+# §4.5-g (REQ-45G-22, PO-3; BL-P2-4.5c-306): a provisioned table the sent file does not have at all. The guest's base
+# and the candidate both leave BGP_NEIGHBOR out, so only clause 2 can see the provisioned neighbour still running;
+# the leg above keeps the table in the sent file. And a running-database read that fails is a failed read-back,
+# never an empty table (BR-9).
+_BASE_NB = {k: v for k, v in BASE.items() if k != "BGP_NEIGHBOR"}
+_CAND_NB = {k: v for k, v in CAND_GEN.items() if k != "BGP_NEIGHBOR"}
+g = Guest(base=_BASE_NB)
+rec, code, err, order = run_apply(g, cand_file(_CAND_NB), node_d())
+check("23 PO-3 precondition: the sent file has no BGP_NEIGHBOR table, the provisioned overlay has one, and with "
+      "none of it running the apply passes", "BGP_NEIGHBOR" not in json.loads(g.files.get(GUEST, b"{}"))
+      and "BGP_NEIGHBOR" in OVERLAY and rec["result"]["applied_ok"] is True, err)
+g = Guest(base=_BASE_NB, running_extra={"BGP_NEIGHBOR": {"198.51.100.180": {"asn": "65073", "name": "r2"}}})
+rec, code, err, order = run_apply(g, cand_file(_CAND_NB), node_d())
+check("23 readback-clause-2, a table the sent file does not have (PO-3): a provisioned key still running fails "
+      "naming it", rec["result"]["applied_ok"] is False and "BGP_NEIGHBOR|198.51.100.180: provisioned, left out of "
+      "the sent file, still in the running database" in err, err)
+g = Guest(base=_BASE_NB)
+g.overrides[("sonic-cfggen", "-d", "--var-json", "BGP_NEIGHBOR")] = cp(1, "")
+rec, code, err, order = run_apply(g, cand_file(_CAND_NB), node_d())
+check("23 readback-failed-read (PO-3; BR-9): a running-database read that fails is a failed apply naming the read, "
+      "not an empty table", rec["result"]["applied_ok"] is False
+      and (post(rec, "read_back") or {}).get("value") == "`sonic-cfggen -d --var-json BGP_NEIGHBOR` exited 1"
+      and "`sonic-cfggen -d --var-json BGP_NEIGHBOR` exited 1" in err, err)
 
 # ================================================================ 25: the session step
 g = Guest()
@@ -737,9 +864,10 @@ ENTRY_NS = dict(capture_config=False, list_scenarios=False, name=None, kind=None
 
 
 class EntryGuest(Guest):
-    def __init__(self, events, **kw):
+    def __init__(self, events, fail_base=(), **kw):
         super().__init__(**kw)
         self.events = events
+        self.fail_base = set(fail_base)  # §4.5-g PO-4 (c): these nodes' persisted-base read fails (B7)
 
     def is_running(self, lab, node):
         return True
@@ -750,6 +878,8 @@ class EntryGuest(Guest):
 
     def exec(self, lab, node, cmd, check=False, capture_output=True, **kw):
         self.events.append(("exec", tuple(cmd)))
+        if node in self.fail_base and tuple(cmd) == S._PERSISTED_CONFIG_ARGV:
+            return cp(1, "")
         return super().exec(lab, node, cmd, check=check, capture_output=capture_output, **kw)
 
     def __getattr__(self, name):  # any other runtime verb the run reaches is recorded and answers nothing
@@ -762,41 +892,64 @@ class EntryGuest(Guest):
         return verb
 
 
-def entry_run(cand_doc, overrides=None):
-    """One `cassian test <lab> --candidate-config <dir>` run; (exit code, events, results, stderr)."""
+ENTRY_WORK: list = []  # §4.5-g PO-4: each entry run's work folder, in order
+
+
+def entry_run(cand_doc, overrides=None, topo=None, real_gen=False, patches=(), ns_extra=None, files=None,
+              fail_base=()):
+    """One `cassian test <lab> --candidate-config <dir>` run; (exit code, events, results, stderr).
+
+    §4.5-g (PO-1): `topo` replaces ENTRY_TOPO; `real_gen` keeps the shipped `gen_node_config` (the guest's facts
+    stay scripted); `patches` are (object, name, value) set for the run; `ns_extra` replaces arguments of the
+    run. The events record the EVPN session peers each of the provider's compose and apply was handed.
+    §4.5-g (PO-4): `files` maps a path under the candidate folder to its text, in place of s1's file;
+    `fail_base` names the nodes whose persisted-base read fails. The run's work folder goes to ENTRY_WORK."""
     events: list = []
     work = Path(tempfile.mkdtemp(prefix="entry-", dir=TMP))
-    resolved = M.resolve_topology(json.loads(json.dumps(ENTRY_TOPO)), topo_path=work / "p3-entry.yaml")
+    resolved = M.resolve_topology(json.loads(json.dumps(topo or ENTRY_TOPO)), topo_path=work / "p3-entry.yaml")
     topo_file = work / "topology.resolved.yaml"
     topo_file.write_text(yaml.safe_dump(resolved), encoding="utf-8")
     cand_dir = work / "cand"
-    (cand_dir / "sonic").mkdir(parents=True)
-    (cand_dir / "sonic" / "s1.json").write_text(json.dumps(cand_doc, indent=2, sort_keys=True) + "\n", encoding="utf-8")
-    guest = EntryGuest(events)
+    for _rel, _txt in (files or {"sonic/s1.json": json.dumps(cand_doc, indent=2, sort_keys=True) + "\n"}).items():
+        (cand_dir / _rel).parent.mkdir(parents=True, exist_ok=True)
+        (cand_dir / _rel).write_text(_txt, encoding="utf-8")
+    ENTRY_WORK.append(work)
+    guest = EntryGuest(events, fail_base=fail_base)
     guest.overrides.update(overrides or {})
     spec = S.SONIC_PROVIDER.candidate
 
+    def compose_marked(*a, **k):
+        events.append(("compose-peers", (a[3] if len(a) > 3 else {}).get(S._EVPN_SESSION_PEERS_KEY)))
+        return spec.compose(*a, **k)
+
     def apply_marked(*a, **k):
+        events.append(("apply-peers", (a[3] if len(a) > 3 else {}).get(S._EVPN_SESSION_PEERS_KEY)))
         events.append(("apply-start",))
         try:
             return spec.apply(*a, **k)
         finally:
             events.append(("apply-end",))
     reg = dict(E.NOS_PROVIDERS)
-    reg["sonic-vm"] = dataclasses.replace(S.SONIC_PROVIDER, candidate=dataclasses.replace(spec, apply=apply_marked))
+    reg["sonic-vm"] = dataclasses.replace(S.SONIC_PROVIDER, candidate=dataclasses.replace(spec, apply=apply_marked,
+                                                                                       compose=compose_marked))
     probe, gen = gen_fake([], {"INTERFACE": {}, "LOOPBACK_INTERFACE": {"Loopback0|192.0.2.72/32": {}}}, None, guest)
+    if real_gen:
+        gen = S.gen_node_config
     saved = {m: m.LABS_DIR for m in (CM, A, RCT)}
     saved_e = E.LABS_DIR
     E._bind_workspace_labs_dir(work)
     err = io.StringIO()
     code = None
-    ns = argparse.Namespace(lab="p3-entry", candidate_config=str(cand_dir), **ENTRY_NS)
+    ns = argparse.Namespace(lab="p3-entry", candidate_config=str(cand_dir), **dict(ENTRY_NS, **(ns_extra or {})))
     try:
         with patched(E, "topo_path_for_lab", lambda lab: topo_file), patched(E, "get_runtime", lambda *a, **k: guest), \
                 patched(E, "verify_lab_ready", lambda rt, topo, lab: events.append(("readiness",))), \
                 patched(E, "NOS_PROVIDERS", reg), patched(S, "probe_facts", probe), \
                 patched(S, "gen_node_config", gen), patched(S, "time", Clock()), \
-                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()):
+                contextlib.redirect_stderr(err), contextlib.redirect_stdout(io.StringIO()), \
+                contextlib.ExitStack() as stack:
+            for obj, name, value in patches:
+                stack.enter_context(patched(obj, name, value))
             try:
                 E.cmd_test(ns)
             except SystemExit as exc:
@@ -847,6 +1000,189 @@ check("29 tests-not-run: no runtime call after the apply; no declared test execu
       and (res.get("summary") or {}).get("tests_executed") == 0
       and [(t.get("name"), t.get("verdict")) for t in res.get("tests") or []] == [("candidate_apply:verdict", "fail")],
       (_post, [(t.get("name"), t.get("verdict")) for t in res.get("tests") or []]))
+
+# ================================================================ 25, 26, 28: a generated EVPN participant, from the entry point (§4.5-g)
+# REQ-45G-20 (PO-1; BL-P2-4.5c-305 (1)): through `cmd_test`, core hands the node's EVPN session peers to the
+# provider's compose and apply (`_candidate_apply_via_provider`, as `_provision_nos_providers` hands them to
+# `provision`); the shipped `gen_node_config` renders the fragment from them; the apply waits for the peer, pushes
+# the fragment and reads it back; and B10 refuses, before any write, a candidate that leaves the peer out. Without
+# the hand-off the participant's apply would skip all three and pass. The topology is the LD-1 shape (an FRR route
+# reflector, the sonic-vm leaf, an FRR leaf with the one host EVPN requires). The run is a one-step scenario run,
+# so the global control-plane precheck is not entered (`cmd_test`'s rule for scenarios): its waits are not
+# scripted. Scripted: the guest, its facts, the fragment's three guest legs, which record what they are given, and
+# the session step's EVPN read.
+ENTRY_EVPN_TOPO = {
+    "name": "p3-entry",
+    "fabric": {"evpn": {"enabled": True, "mode": "vlan-aware", "asn": 65000}},
+    "nodes": [{"name": "r1", "type": "frr", "role": "spine", "evpn_rr": True, "router_id": "192.0.2.71"},
+              {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405",
+               "router_id": "192.0.2.72",
+               "role": "leaf"},
+              {"name": "r2", "type": "frr", "role": "leaf", "router_id": "192.0.2.73"},
+              {"name": "h2", "type": "host", "attach": "r2", "vlan": 10, "ip": "10.10.10.12/24", "gw": "10.10.10.1",
+               "mac": "00:11:22:33:44:66"}],
+    "links": [{"endpoints": ["r1:eth1", "s1:eth1"], "ipv4": ["198.51.100.28/31", "198.51.100.29/31"]},
+              {"endpoints": ["r1:eth2", "r2:eth1"], "ipv4": ["198.51.100.30/31", "198.51.100.31/31"]},
+              {"endpoints": ["h2:eth1", "r2:eth2"]}],
+    "vlans": {10: {"vni": 10100}},
+    "tests": [{"name": "p3_evpn_route_present", "kind": "invariant", "type": "route_present", "node": "s1",
+               "prefix": "192.0.2.72/32", "expect": "pass"}],
+    "scenarios": [{"id": "p3_entry_evpn", "description": "P-3 PO-1: one route read after the candidate apply",
+                   "steps": [{"run": "p3_evpn_route_present"}]}],
+}
+EVPN_ENTRY_PEERS = [("r1", "198.51.100.28")]
+ENTRY_EVPN_CAND = {"BGP_NEIGHBOR": {"198.51.100.28": {"asn": "65000", "local_addr": "198.51.100.29", "name": "r1"}},
+                   "DEVICE_METADATA": {"localhost": {"bgp_asn": "65000", "hostname": "s1"}},
+                   "LOOPBACK_INTERFACE": {"Loopback0": {}, "Loopback0|192.0.2.72/32": {}}}
+
+
+def entry_evpn(cand_doc):
+    """One scenario run of ENTRY_EVPN_TOPO with `cand_doc` as s1's candidate; also the fragment legs' record."""
+    seq: list = []
+    patches = (
+        (S, "_await_session_peer_neighbors", lambda rt, lab, node, head, ips: seq.append(("wait", head, list(ips)))),
+        (S, "_push_evpn_fragment", lambda rt, lab, node, lines: seq.append(("push", list(lines)))),
+        (S, "_read_back_evpn_fragment", lambda rt, lab, node, lines: seq.append(("readback", list(lines)))),
+        (S, "_evpn_session_reads", lambda rt, lab, node, ips: ({ip: "Established" for ip in ips},
+                                                               {ip: S._EVPN_NEGOTIATED for ip in ips})),
+    )
+    code, ev, res, err = entry_run(cand_doc, topo=ENTRY_EVPN_TOPO, real_gen=True, patches=patches,
+                                   ns_extra={"scenario": "p3_entry_evpn"})
+    return code, ev, res, err, seq
+
+
+_eres = M.resolve_topology(json.loads(json.dumps(ENTRY_EVPN_TOPO)), topo_path=TMP / "p3-entry-evpn.yaml")
+_es1 = [n for n in _eres.get("nodes") or [] if n.get("name") == "s1"]
+check("25 entry-evpn precondition (PO-1): s1 resolves as a generated sonic-vm node and an EVPN participant whose one "
+      "session peer is r1", (M.fabric_evpn_session_set(_eres) or {}).get("s1") == [("r1", "198.51.100.28", False)]
+      and [(n.get("type"), str(n.get("sonic_mode") or "generated")) for n in _es1] == [("sonic-vm", "generated")],
+      (M.fabric_evpn_session_set(_eres), [(n.get("type"), n.get("sonic_mode")) for n in _es1]))
+code, ev, res, err, seq = entry_evpn(ENTRY_EVPN_CAND)
+_ca = res.get("candidate_apply") or {}
+_handed = [(e[0], [tuple(p) for p in e[1]] if isinstance(e[1], list) else e[1]) for e in ev
+           if e[0] in ("compose-peers", "apply-peers")]
+check("25/28 entry-evpn (PO-1): core hands r1's session peer to the provider's compose, then to its apply",
+      _handed == [("compose-peers", EVPN_ENTRY_PEERS), ("apply-peers", EVPN_ENTRY_PEERS)], _handed)
+_frag = seq[1][1] if len(seq) > 1 and seq[1][0] == "push" else []
+_steps = [(s.get("ref"), s.get("verdict")) for sc in res.get("scenarios") or [] for s in sc.get("steps") or []]
+check("26 entry-evpn (PO-1): the shipped generation renders the fragment; the apply waits for the peer, pushes the "
+      "fragment and reads it back; the gate passes, the precheck is not entered, and the scenario's route read passes",
+      [s[0] for s in seq] == ["wait", "push", "readback"] and seq[0][2] == ["198.51.100.28"]
+      and _frag[:1] == ["router bgp 65000"] and any("198.51.100.28" in ln and "activate" in ln for ln in _frag)
+      and seq[2][1] == _frag and _ca.get("verdict") == "pass" and code is None and res.get("result") == "pass"
+      and (res.get("summary") or {}).get("precheck_controlplane") is False
+      and _steps == [("p3_evpn_route_present", "pass")], (code, seq, _ca, res.get("result"), _steps, err[-600:]))
+code, ev, res, err, seq = entry_evpn({k: v for k, v in ENTRY_EVPN_CAND.items() if k != "BGP_NEIGHBOR"})
+_ca = res.get("candidate_apply") or {}
+check("28 entry-evpn (PO-1): a candidate that leaves the session peer out is refused by B10 before any write; the run "
+      "fails, exit 1, naming the node",
+      code == 1 and _ca.get("verdict") == "fail" and _ca.get("failed_nodes") == ["s1"]
+      and "SONiC candidate leaves out an EVPN session peer the topology declares" in err
+      and "BGP_NEIGHBOR has no key for 198.51.100.28" in err and ("write", GUEST) not in ev
+      and "apply-start" not in [e[0] for e in ev] and not seq,
+      (code, _ca, [e for e in ev if e[0] != "exec"][:12], err[-600:]))
+
+# ================================================================ 23, 8: a refusal before the reload, and every planned node (§4.5-g PO-4)
+# REQ-45G-23 (T-8; G-LD-7 (a); BL-P2-4.5c-288): a SONiC candidate the provider refuses before its reload is recorded
+# as its failure. The apply record carries the provider's own method, its exit code and the five lines the operator
+# was shown; `results.json`'s `candidate_apply.failed[].reason` is their summary line, the first. FRR's and nft-fw's
+# records are unchanged (BR-2). REQ-45G-8, S-19 (BR-4, text only): every planned node is attempted, and one failed
+# apply fails the run. The pinned text is B10's; it holds the candidate file's path, the one the harness wrote (D07).
+PO4_B10 = ("ERROR: SONiC candidate leaves out an EVPN session peer the topology declares\n"
+           "node: s1\n"
+           "reason: {path}: BGP_NEIGHBOR has no key for 198.51.100.28\n"
+           "detail: the EVPN fragment is generated from the topology and activates this neighbour; without the "
+           "neighbour in the candidate it cannot be pushed\n"
+           "required: keep every EVPN session peer the topology declares in the candidate's BGP_NEIGHBOR table\n")
+PO4_KEYS = ["attempt", "input", "method", "node", "node_type", "post_checks", "result", "stderr", "stdout"]
+
+
+def entry_record(node):
+    """The apply record the last entry run wrote for `node`, or {}."""
+    found = sorted(ENTRY_WORK[-1].glob("labs/**/artifacts/apply/%s.apply.json" % node)) if ENTRY_WORK else []
+    return json.loads(found[-1].read_text(encoding="utf-8")) if found else {}
+
+
+def but_time(rec):
+    out = json.loads(json.dumps(rec))
+    for k in ("started_at_epoch_ms", "duration_ms"):
+        (out.get("attempt") or {}).pop(k, None)
+    return out
+
+
+code, ev, res, err, seq = entry_evpn({k: v for k, v in ENTRY_EVPN_CAND.items() if k != "BGP_NEIGHBOR"})
+_rec = entry_record("s1")
+_path = str((ENTRY_WORK[-1] / "cand" / "sonic" / "s1.json").resolve())
+_want = PO4_B10.format(path=_path)
+_ca = res.get("candidate_apply") or {}
+check("23 refusal-record precondition (PO-4 (a)): the refusal is B10's, before any write, and the record names "
+      "the candidate file the harness wrote",
+      "apply-start" not in [e[0] for e in ev] and ("write", GUEST) not in ev
+      and (_rec.get("input") or {}).get("source_path") == _path, (_rec.get("input"), _path))
+check("23 refusal-record (PO-4 (a)): the apply record carries the provider's own method, exit code 2 and the five "
+      "lines the operator was shown, in the shipped keys",
+      _rec.get("method") == "sonic_config_reload" and _rec.get("result") == {"applied_ok": False, "exit_code": 2}
+      and _rec.get("stderr") == _want and _want in err and sorted(_rec) == PO4_KEYS, (_rec, err[-600:]))
+check("23 refusal-reason (PO-4 (a)): results.json's reason is the summary line, not \"2\"; the run fails, exit 1",
+      _ca.get("failed") == [{"node": "s1", "reason": _want.splitlines()[0]}] and code == 1, (_ca.get("failed"), code))
+
+PO4_FRR_TOPO = {"name": "p3-entry", "nodes": [{"name": "r1", "type": "frr", "router_id": "192.0.2.81"}], "links": []}
+PO4_NFT_TOPO = {"name": "p3-entry", "nodes": [{"name": "f1", "type": "nft-fw"}], "links": []}
+PO4_EXIT = "candidate apply stopped\nsecond line of the stop"
+
+
+def po4_raise(*a, **k):
+    raise SystemExit(PO4_EXIT)
+
+
+def po4_exception_record(node, ntype, src):
+    return {"node": node, "node_type": ntype, "method": "exception",
+            "input": {"source_path": src, "sha256": hashlib.sha256(Path(src).read_bytes()).hexdigest()},
+            "attempt": {}, "result": {"applied_ok": False, "exit_code": 1}, "stdout": "", "stderr": PO4_EXIT,
+            "post_checks": []}
+
+
+for _topo, _node, _ntype, _rel, _fn in ((PO4_FRR_TOPO, "r1", "frr", "frr/r1.conf", "_candidate_apply_frr_generated_only"),
+                                        (PO4_NFT_TOPO, "f1", "nft-fw", "nft/f1.nft", "_candidate_apply_nft")):
+    code, ev, res, err = entry_run(None, topo=_topo, files={_rel: "# P-3 PO-4 (b)\n"}, patches=((E, _fn, po4_raise),))
+    _rec = entry_record(_node)
+    _src = str((ENTRY_WORK[-1] / "cand" / _rel).resolve())
+    _ca = res.get("candidate_apply") or {}
+    check("23 other-records (PO-4 (b)): a SystemExit from the %s branch keeps the shipped record and reason" % _ntype,
+          but_time(_rec) == po4_exception_record(_node, _ntype, _src)
+          and _ca.get("failed") == [{"node": _node, "reason": PO4_EXIT}] and code == 1, (_rec, _ca.get("failed"), code))
+
+_frr_pre = {"name": "p3-entry", "nodes": [{"name": "r1", "type": "frr", "router_id": "192.0.2.81",
+                                           "frr_mode": "preconfigured"}], "links": []}
+code, ev, res, err = entry_run(None, topo=_frr_pre, files={"frr/r1.conf": "# P-3 PO-4 (b)\n"})
+_rec = entry_record("r1")
+_src = str((ENTRY_WORK[-1] / "cand" / "frr" / "r1.conf").resolve())
+_frr_text = ("candidate apply: frr_mode='preconfigured' is unsupported; v1.5 supports candidate apply only for "
+             "frr_mode: generated")
+check("23 other-records (PO-4 (b)): FRR's own refusal before its reload keeps its record and reason",
+      but_time(_rec) == {"node": "r1", "node_type": "frr", "method": "frr_inplace_reload",
+                         "input": {"source_path": _src,
+                                   "sha256": hashlib.sha256(Path(_src).read_bytes()).hexdigest()},
+                         "attempt": {}, "result": {"applied_ok": False, "exit_code": 2}, "stdout": "",
+                         "stderr": _frr_text, "post_checks": []}
+      and (res.get("candidate_apply") or {}).get("failed") == [{"node": "r1", "reason": _frr_text}],
+      (_rec, (res.get("candidate_apply") or {}).get("failed")))
+
+PO4_TWO_TOPO = {"name": "p3-entry", "links": [], "nodes": [
+    {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405", "router_id": "192.0.2.72"},
+    {"name": "s2", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405", "router_id": "192.0.2.74"}]}
+_two = json.dumps(ENTRY_CAND, indent=2, sort_keys=True) + "\n"
+code, ev, res, err = entry_run(None, topo=PO4_TWO_TOPO, files={"sonic/s1.json": _two, "sonic/s2.json": _two},
+                               fail_base=("s1",))
+_ca = res.get("candidate_apply") or {}
+_r1, _r2 = entry_record("s1"), entry_record("s2")
+check("8 every-node precondition (PO-4 (c)): two planned nodes, s1 first, and s1 refused before its reload (B7)",
+      _ca.get("plan") == ["s1", "s2"] and _r1.get("method") == "sonic_config_reload"
+      and (_r1.get("stderr") or "").startswith("ERROR: " + S._B7_SUMMARY + "\n"), (_ca.get("plan"), _r1))
+check("8 every-node (PO-4 (c)): after s1's refusal s2 is attempted, has its record and applies; s1 alone fails the run",
+      (_r2.get("result") or {}).get("applied_ok") is True and _ca.get("failed_nodes") == ["s1"]
+      and _ca.get("failed") == [{"node": "s1", "reason": "ERROR: " + S._B7_SUMMARY}] and code == 1,
+      (_r2.get("result"), _ca.get("failed_nodes"), _ca.get("failed"), code))
 
 shutil.rmtree(TMP, ignore_errors=True)
 print("P-3 --lab-free: %d passed, %d failed" % (PASSES, len(FAILS)))
