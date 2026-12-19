@@ -38,12 +38,17 @@ These lists are the SONiC provider's declarations: validation reads the same dec
 - **Invariant types it runs:** `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent`.
 - **Refused:** `tcp` tests, and the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up` (DC v2.1 §10). A topology that uses one of them with a `sonic-vm` node is rejected at validation time with exit code `2`.
 - **Through a `sonic-vm` node:** a `ping` test and a `tcp` test whose `src` and `dst` are hosts on either side of the node run and give verdicts; the refusal above is for a `tcp` test whose `src` or `dst` is the `sonic-vm` node. A must-not of each kind fails for its declared reason: a closed port, and an address no node holds. The proof pair `contrib/topologies/sonic-proof/` shows it, and the gate runs it (`tests/contrib_sonic_proof.py`).
+- **Accepted, and not rendered:** a `sonic-vm` node's `networks` and `bgp.route_maps` keys pass validation, and Cassian Gate renders neither: the configuration it generates for the node is the same with or without them.
 
 ## Candidate apply on `sonic-vm` nodes
 
 A candidate apply (`cassian test --candidate-config`) attempts every planned node, and one failed apply fails the run: it is not atomic.
 
 In either `sonic_mode`, a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under `DEVICE_METADATA.localhost` is refused before any lab (exit code `2`). *Operator instruction, not checked by Cassian:* the `config_db.json` file a preconfigured node's `sonic_config_db` names must not set either key.
+
+## Replay of a preconfigured node
+
+On a node with `sonic_mode: preconfigured`, the resolved topology holds the absolute path of the `config_db.json` file that `sonic_config_db` names, and provisioning reads the file at that path. A replay of the run reads it there again.
 
 ## The SONiC `bgp` unit's start limit
 

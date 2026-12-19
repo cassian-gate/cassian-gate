@@ -347,6 +347,14 @@ for _p in ("contrib_sonic_proof.py --lab-free",  # the lab-free step
     check(f"§4.5-g WI-8 entry is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
 
+# §4.5-g WI-10 (handover §6.7.2, §14.1 CI; REQ-45G-24, -37, -39; PO-5, PO-8): PO-5's proof, which WI-3 landed, and
+# script 2, entered with the two lab-free steps that run them (REQ-45E-15). Each is read as its invocation, since
+# the step's name also carries the file name. A gate that no longer runs either turns this check red.
+for _p in ("summary_failed_list_proof.py",  # PO-5, REQ-45G-24
+           "nos_support_surface_proof.py"):  # script 2: PO-8; PO-9's legs as they land
+    check(f"§4.5-g WI-10 entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
+    LISTED.append(_p)
+
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
 # gate's `python`, and the gate's setup-python steps are the two it had before §4.5-f. Coverage limit (PBE-P2-8):

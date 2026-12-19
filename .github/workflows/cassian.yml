@@ -1370,6 +1370,28 @@ jobs:
           test "$rc" -eq 1
           python tests/contrib_sonic_proof.py --vm-runs "$PR" labs/clab-sonic-proof-failing
 
+      # §4.5-g WI-10 (handover §14.1 CI, §15.1 PO-5, PO-8 and PO-9; REQ-45G-24, -37 to -39): two lab-free steps
+      # added after WI-8's (additions only, REQ-45G-39). The first runs PO-5's proof of the summary's two failed
+      # lists, which WI-3 landed; the second runs script 2, the NOS support surface (PO-8, and PO-9's legs as
+      # they land).
+      - name: Summary failed lists, lab-free — summary_failed_list_proof.py (§4.5-g WI-10, PO-5)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/summary_failed_list_proof.py
+
+      - name: NOS support surface, lab-free — nos_support_surface_proof.py (§4.5-g WI-10, PO-8, PO-9)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/nos_support_surface_proof.py
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:
