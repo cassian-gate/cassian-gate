@@ -17,8 +17,12 @@ name: sonic-control-unprovisioned
 # real fixture's provisioning is then attributable to Cassian and not to the
 # image's canned config — surface S-9, "without it a green is unattributable".
 #
-# WHY IT DECLARES NOTHING: the sonic node carries no `router_id` and the link
-# carries no `ipv4`, so Cassian applies no address to this guest.
+# WHY IT DECLARES NOTHING: the sonic node carries no `router_id`. The link
+# carries no `ipv4`, so the resolve auto-addresses it (`10.0.0.0/31` on `s1`,
+# `10.0.0.1/31` on `r1`), and provisioning applies `10.0.0.0/31` to
+# `Ethernet0`. That is also the image's stock `Ethernet0` address, held in
+# the image's own saved config, so the guest's addresses after `up` equal its
+# stock ones.
 #
 # SHAPE MEASURED, NOT ASSUMED: a single node with no `links` is REJECTED by
 # `ensure_valid_topology` — "Missing required key: 'links'", exit 2. The

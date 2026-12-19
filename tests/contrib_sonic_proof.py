@@ -1,10 +1,11 @@
 #!/usr/bin/env python3
-"""Script 3 -- the SONiC contrib proof set (phase2 §4.5-g, handover v9-rev3 §15.1, PO-10 to PO-13).
+"""Script 3 -- the SONiC contrib proof set (phase2 §4.5-g, handover v9-rev3 §15.1, PO-10 to PO-14).
 
 Owns (handover §6.7.2): the contrib proof set for SONiC -- the pair
 contrib/topologies/sonic-proof/ (REQ-45G-1, -2, -5), the built-in pack
 sonic-bgp-base (REQ-45G-3), the SONiC state profiles' documentation and the
-pair's capture recipe (REQ-45G-4), and the `bgp` unit's start limit (REQ-45G-50).
+pair's capture recipe (REQ-45G-4), the `bgp` unit's start limit (REQ-45G-50) and, from
+§4.5-g WI-9 (SA-8), PO-14: the fixtures REQ-45G-33 and -34 correct.
 
 `--lab-free` (every pull request): PO-10's file legs (the contrib validator by
 path, both halves valid, one declared fault, the through tests and must-nots
@@ -12,8 +13,16 @@ declared, the `to_ip` form and the refusal of the `dst` form), PO-11 (the pack i
 built in, its types lie in the pack type set and are declared implemented by the
 sonic-vm provider, it expands ahead of the declared tests to the tests
 contrib/packs/README.md lists, no `route_not_advertised_to` names a prefix a node
-of the pair advertises, the catalogue lists it) and PO-12's names (each documented
-SONiC profile is built in and in the pair's recipe).
+of the pair advertises, the catalogue lists it), PO-12's names (each documented
+SONiC profile is built in and in the pair's recipe) and PO-14 (REQ-45G-33, -34;
+45G-S7-R1, -R2): topologies/vm-three-nodes-two-hosts-fw-outcomes.yaml validates; the
+addresses it declares on fw1, h1 and h2 and fw1's route next-hops agree with its
+links, and no address it declares lies in the sonic-vm image's stock ranges; its
+four h1-to-h2 must-nots are declared; each scenario probes fw1 to s1 across the link
+its fault breaks, passing before the fault, failing while it holds and passing after
+it is cleared; the control fixture's header carries T-12's statement and the resolve
+gives its link the addresses T-12 names; interface_state_up.yaml's comment names the
+FRR provider's default image.
 
 `--vm-live <lab>` (the §4.5-g VM step, on the passing half's live lab): PO-13,
 the guest's `bgp` unit start limit, read through the VM runtime (LD-5).
@@ -27,7 +36,11 @@ The VM legs read one run of each half; that a must-not fails for its declared
 reason is read from the controlled difference (the same path observed pass in the
 same run) and the observed value, not from packet evidence. PO-13 reads the unit's
 configuration (StartLimitBurst, StartLimitIntervalUSec, DropInPaths, FragmentPath):
-it runs no reload and reads no start count (DR-2).
+it runs no reload and reads no start count (DR-2). PO-14's legs read the three fixtures as
+committed and the control fixture's resolve; they run no lab. That each must-not fails for
+its declared reason (it passes with its fault removed), and that the control guest's
+addresses after `up` are its stock ones, stand on §4.5-g's lab trial (handover §18
+criterion 10), not on a leg.
 
 Exit 0 when every leg passes; 1 on any failure; 2 on usage.
 """
@@ -189,6 +202,116 @@ def lab_free():
           "contrib/topologies/sonic-proof/README.md" in doc)
 
 
+# PO-14 (WI-9; REQ-45G-33, -34; rulings 45G-S7-R1 and -R2): the repaired fixtures.
+FW_OUTCOMES = REPO / "topologies" / "vm-three-nodes-two-hosts-fw-outcomes.yaml"
+CONTROL = REPO / "topologies" / "sonic-control-unprovisioned.yaml"
+IFACE_UP = REPO / "topologies" / "interface_state_up.yaml"
+# The sonic-vm image's stock ranges, as tests/sonic_lifecycle_proof.py names them.
+STOCK = ("10.0.0.0/26", "10.1.0.0/24")
+H1_H2_MUST_NOTS = ("h1_to_h2_ping", "h1_to_h2_ip_literal_ping", "h1_to_h2_to_ip_alias_ping", "h1_to_h2_tcp_443")
+SEGMENT_PROBE = "fw1_to_s1_eth1_ping"
+SEGMENT = (("fw1", "eth2"), ("s1", "eth1"))  # the link both scenarios break
+T12 = ("The link carries no `ipv4`, so the resolve auto-addresses it (`10.0.0.0/31` on `s1`, `10.0.0.1/31` on "
+       "`r1`), and provisioning applies `10.0.0.0/31` to `Ethernet0`. That is also the image's stock `Ethernet0` "
+       "address, held in the image's own saved config, so the guest's addresses after `up` equal its stock ones.")
+
+
+def comment_text(p):
+    lines = [ln.strip().lstrip("#").strip() for ln in Path(p).read_text(encoding="utf-8").splitlines()
+             if ln.strip().startswith("#")]
+    return " ".join(" ".join(lines).split())
+
+
+def segment_fault(f, up):
+    """True if fault f takes the SEGMENT link, or one end of it, down (up=False) or up (up=True)."""
+    if not isinstance(f, dict) or len(f) != 1:
+        return False
+    (k, v), = f.items()
+    v = v or {}
+    if k == ("link_up" if up else "link_down"):
+        return {(v.get("a"), v.get("a_if")), (v.get("b"), v.get("b_if"))} == set(SEGMENT)
+    if k == ("interface_up" if up else "interface_down"):
+        return (v.get("node"), v.get("if")) in SEGMENT
+    return False
+
+
+def fixtures_po14():
+    import ipaddress
+    r = cli("validate", str(FW_OUTCOMES))
+    check("PO-14 (REQ-45G-33) cassian validate topologies/vm-three-nodes-two-hosts-fw-outcomes.yaml exits 0",
+          r.returncode == 0, (r.returncode, (r.stdout + r.stderr)[-300:]))
+    t = load(FW_OUTCOMES) or {}
+    nodes = {n.get("name"): n for n in t.get("nodes") or []}
+    held, peer = {}, {}
+    for ln in t.get("links") or []:
+        eps, ips = list(ln.get("endpoints") or []), list(ln.get("ipv4") or [])
+        for k, ep in enumerate(eps):
+            if k < len(ips):
+                held[tuple(ep.split(":", 1))] = ips[k]
+        if len(eps) == 2 and len(ips) == 2:
+            for k in (0, 1):
+                peer[tuple(eps[k].split(":", 1))] = ips[1 - k].split("/")[0]
+    fw = nodes.get("fw1") or {}
+    bad = [("fw1", i, a, held.get(("fw1", i))) for i, a in sorted((fw.get("interfaces") or {}).items())
+           if held.get(("fw1", i)) != a]
+    for h in ("h1", "h2"):
+        hn = nodes.get(h) or {}
+        if held.get((h, "eth1")) != hn.get("ip"):
+            bad.append((h, "ip", hn.get("ip"), held.get((h, "eth1"))))
+        if (hn.get("gw") or "") != peer.get((h, "eth1")):
+            bad.append((h, "gw", hn.get("gw"), peer.get((h, "eth1"))))
+    hops = [str(rt).split(" via ")[-1].strip() for rt in fw.get("routes") or []]
+    fw_peers = {a for (n, _i), a in peer.items() if n == "fw1"}
+    bad += [("fw1", "route next-hop", x) for x in hops if x not in fw_peers]
+    check("PO-14 (REQ-45G-33) every address the fixture declares on fw1, h1 and h2, and every fw1 route next-hop, "
+          "agrees with its links", bool(held) and bool(hops) and not bad, bad)
+    addrs = sorted({a.split("/")[0] for a in held.values()}
+                   | {a.split("/")[0] for a in (fw.get("interfaces") or {}).values()} | set(hops)
+                   | {str((nodes.get(h) or {}).get(k) or "").split("/")[0] for h in ("h1", "h2") for k in ("ip", "gw")})
+    stock = [ipaddress.ip_network(s) for s in STOCK]
+    in_stock = [a for a in addrs if a and any(ipaddress.ip_address(a) in s for s in stock)]
+    check("PO-14 (REQ-45G-33; 45G-S7-R2) no address the fixture declares lies in the sonic-vm image's stock ranges "
+          "10.0.0.0/26 and 10.1.0.0/24", bool(addrs) and not in_stock, in_stock)
+    tests = {x.get("name"): x for x in t.get("tests") or []}
+    mn = {n: (tests.get(n) or {}).get("src") == "h1" and (tests.get(n) or {}).get("expect") == "fail"
+          for n in H1_H2_MUST_NOTS}
+    check("PO-14 (REQ-45G-33; 45G-S7-R2) the four h1-to-h2 must-nots are declared, from h1, expect fail",
+          all(mn.values()), mn)
+    target = (held.get(SEGMENT[1]) or "").split("/")[0]
+    pos = tests.get(SEGMENT_PROBE) or {}
+    check("PO-14 (REQ-45G-33; BR-11) %s pings from fw1 to s1's address on the fw1:eth2-s1:eth1 link, expect pass"
+          % SEGMENT_PROBE, bool(target) and pos.get("kind") == "ping" and pos.get("src") == "fw1"
+          and pos.get("to_ip") == target and pos.get("expect") == "pass", (target, pos))
+    scen = t.get("scenarios") or []
+    check("PO-14 (REQ-45G-33) the fixture keeps its two scenarios", len(scen) == 2, [s.get("id") for s in scen])
+    for s in scen:
+        st = s.get("steps") or []
+        w = [x.get("wait_for") or {} for x in st if "wait_for" in x]
+        f = [x.get("fault") for x in st if "fault" in x]
+        shape = ([list(x.keys())[0] for x in st] == ["run", "fault", "wait_for", "fault", "wait_for", "run"]
+                 and st[0].get("run") == SEGMENT_PROBE and st[-1].get("run") == SEGMENT_PROBE
+                 and segment_fault(f[0], False) and segment_fault(f[1], True)
+                 and all(x.get("type") == "ping" and x.get("from") == "fw1" and str(x.get("to")) == target for x in w)
+                 and [x.get("expect") for x in w] == ["fail", "pass"])
+        check("PO-14 (REQ-45G-33; BR-11) scenario %s: fw1 to s1 across the link its fault breaks passes before the "
+              "fault, is a must-not while it holds, and passes after it is cleared" % s.get("id"), shape, st)
+    ctl = comment_text(CONTROL)
+    check("PO-14 (REQ-45G-34; T-12) the control fixture's header carries T-12's measured statement and no longer "
+          "says Cassian applies no address", T12 in ctl and "applies no address" not in ctl, ctl[-400:])
+    try:
+        rt = M.resolve_topology(load(CONTROL), CONTROL)
+        got = [(list(ln.get("endpoints") or []), list(ln.get("ipv4") or [])) for ln in rt.get("links") or []]
+    except SystemExit as e:
+        got = ["SystemExit %s" % e.code]
+    check("PO-14 (REQ-45G-34; T-12) the resolve gives the control's link 10.0.0.0/31 on s1 and 10.0.0.1/31 on r1",
+          got == [(["s1:eth1", "r1:eth1"], ["10.0.0.0/31", "10.0.0.1/31"])], got)
+    img = (M.nos_default_image("frr") or "").split("@")[0]
+    isu = comment_text(IFACE_UP)
+    check("PO-14 (REQ-45G-34; BL-P2-4.5c-232 place (2)) interface_state_up.yaml's comment names the FRR provider's "
+          "default image (%s) and not frrouting/frr:latest" % img,
+          bool(img) and img in isu and "frrouting/frr:latest" not in isu, isu[:400])
+
+
 def vm_live():
     i = ARGS.index("--vm-live") + 1
     lab = ARGS[i] if i < len(ARGS) else ""
@@ -260,6 +383,7 @@ def vm_runs():
 try:
     if MODE == "--lab-free":
         lab_free()
+        fixtures_po14()
     elif MODE == "--vm-live":
         vm_live()
     else:
