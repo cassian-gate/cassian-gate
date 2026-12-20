@@ -3840,7 +3840,9 @@ class _PrecheckRecord:
 # connect exits 255. The exit status alone cannot tell them apart, so the probe's own
 # preconditions are checked first, and an exit status outside the tool's range, or a node that
 # stopped, is never read as the network's answer. Verdict fail regardless of expect.
-_PROBE_EXIT_CODES = {"ping": (0, 1, 2), "nc": (0, 1)}
+# §4.5-g WI-12 (H-2; REQ-45G-46): the guest tcp probe's own exits; each is an answer only with its class's line.
+_PROBE_EXIT_CODES = {"ping": (0, 1, 2), "nc": (0, 1), "python3": (0, 10, 11, 12)}
+_TCP_GUEST_CLASSES = {0: "connected", 10: "refused", 11: "timed_out", 12: "os_error"}
 
 
 def _probe_addrs(text: str) -> set:
@@ -3902,6 +3904,47 @@ def _probe_exit_unexplained(rt, lab: str, node: str, tool: str, cp):
     except Exception as e:
         return f"cannot tell whether node {node!r} is running ({e})"
     return None
+
+
+# §4.5-g WI-12 (REQ-45G-42, -46; H-2; LD-7, LD-8): the tcp probe run on a vm guest, which has no nc. The engine
+# passes it to `python3 -c` with the destination, the port and the window as arguments, so nothing is written on
+# the guest. Its exits and its last stdout line are the table of the handover's section 7, measured as they arrive
+# through rt.exec on a sonic-vm guest before any proof pinned them (lab probe record 04, 2026-12-20).
+_TCP_GUEST_PROBE = (
+    'import socket, sys\n'
+    'host, port, window = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])\n'
+    'try:\n'
+    '    socket.create_connection((host, port), timeout=window).close()\n'
+    '    cls, rc = "connected", 0\n'
+    'except ConnectionRefusedError:\n'
+    '    cls, rc = "refused", 10\n'
+    'except (socket.timeout, TimeoutError):\n'
+    '    cls, rc = "timed_out", 11\n'
+    'except OSError:\n'
+    '    cls, rc = "os_error", 12\n'
+    'print("cassian-tcp-probe: " + cls, flush=True)\n'
+    'sys.exit(rc)\n'
+)
+
+
+def _tcp_guest_class(cp):
+    """§4.5-g WI-12 (BR-15): the guest probe's class when its exit is one of its four and its last non-empty stdout
+    line is that exit's line, else None, which is never an answer. Read from stdout: on a sonic-vm node the ssh
+    transport writes its own lines to stderr (_probe_last_stderr)."""
+    lines = [ln.strip() for ln in (getattr(cp, "stdout", "") or "").splitlines() if ln.strip()]
+    cls = _TCP_GUEST_CLASSES.get(getattr(cp, "returncode", None))
+    return cls if cls is not None and lines and lines[-1] == "cassian-tcp-probe: " + cls else None
+
+
+def _tcp_guest_unexplained(rt, lab: str, node: str, cp):
+    """§4.5-g WI-12 (BR-15; T-7): after a guest probe that gave no `connected` answer, why it is not the network's
+    answer, or None. An exit outside its four, a node that stopped, or an exit whose last stdout line is not that
+    exit's line is never read as "not connected"."""
+    why = _probe_exit_unexplained(rt, lab, node, "python3", cp)
+    if why is None and _tcp_guest_class(cp) is None:
+        lines = [ln.strip() for ln in (getattr(cp, "stdout", "") or "").splitlines() if ln.strip()]
+        why = f"the probe exited {getattr(cp, 'returncode', None)} but said '{lines[-1] if lines else ''}'"
+    return why
 
 
 def _probe_declared_addrs(topo, node: str) -> set:
@@ -5669,9 +5712,20 @@ def cmd_test(args: argparse.Namespace) -> None:
         # S1D2-S25-R1/-R2 (WI-16, F-S1D2-C3-8): the last answered attempt's reason when its answer
         # did not come through the lab; such an attempt is not a success, and the window goes on.
         _egress = [None]
+        # §4.5-g WI-12 (REQ-45G-42, -46, -47; LD-1, LD-2, LD-8): a vm guest has no nc, so the source's resolved
+        # runtime selects the guest probe, passed as arguments; its class on the last attempt is evidence only.
+        _guest = node_runtime_map(topo).get(src) == "vm"
+        _tool = "python3" if _guest else "nc"
+        _class = [None]
 
         def attempt():
-            cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
+            if _guest:
+                cp = rt.exec(lab, src, ["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port), "2"], check=False)
+                _class[0] = _tcp_guest_class(cp)
+                if _class[0] != "connected":
+                    return False, cp
+            else:
+                cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
             if cp.returncode == 0 and expected == "pass":
                 _egress[0] = _probe_egress_unusable(rt, lab, src, dst_ip, topo)
                 if _egress[0] is not None:
@@ -5680,7 +5734,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
         start = time.time()
         # WI-13 (F-S1D2-C3-5): a probe that cannot run is not the network's answer.
-        _unusable = _probe_unusable(rt, lab, src, "nc")
+        _unusable = _probe_unusable(rt, lab, src, _tool)
         if _unusable is not None:
             ok, last_cp, attempts, dur_ms = False, None, 0, 0
         elif expected == "pass" and timeout_s > 0:
@@ -5690,7 +5744,8 @@ def cmd_test(args: argparse.Namespace) -> None:
             attempts = 1
             dur_ms = int((time.time() - start) * 1000)
         if _unusable is None and not ok:
-            _unusable = _probe_exit_unexplained(rt, lab, src, "nc", last_cp)
+            _unusable = (_tcp_guest_unexplained(rt, lab, src, last_cp) if _guest
+                         else _probe_exit_unexplained(rt, lab, src, "nc", last_cp))
         _from_outside = _unusable is None and not ok and _egress[0] is not None
         if _from_outside:
             _unusable = _egress[0]
@@ -5710,7 +5765,9 @@ def cmd_test(args: argparse.Namespace) -> None:
             expected=expected,
             observed=observed,
             verdict=verdict,
-            evidence={"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})},
+            evidence=({"cmd": "python3 tcp probe",
+                       **({"read_unusable": _unusable} if _unusable is not None else {"probe_class": _class[0]})}
+                      if _guest else {"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})}),
             duration_ms=dur_ms,
             error=(f"tcp probe unusable on {src}: {_unusable}; {_end} is never read as reachable"
                    if _from_outside
@@ -9717,23 +9774,29 @@ def cmd_test(args: argparse.Namespace) -> None:
                     raise ValueError("wait_for tcp: port must be in range 1..65535")
 
                 dst_ip = resolve_dst_to_ip(topo, to.strip())
-                ensure_nc(rt, lab, str(src).strip())
+                # §4.5-g WI-12 (REQ-45G-45; H-4; LD-1): a vm guest has no nc; it takes the guest probe and its answer
+                # rule, in the step's own per-attempt window.
+                _guest = node_runtime_map(topo).get(str(src).strip()) == "vm"
+                if not _guest:
+                    ensure_nc(rt, lab, str(src).strip())
 
                 # WI-13 (F-S1D2-C3-5): a probe that cannot run fails the step, whatever expect says.
-                _unusable = _probe_unusable(rt, lab, str(src).strip(), "nc")
+                _unusable = _probe_unusable(rt, lab, str(src).strip(), "python3" if _guest else "nc")
                 if _unusable is not None:
                     raise ValueError(f"wait_for tcp: probe unusable: {_unusable}")
                 # Deterministic connect check; attempt timeout is explicit via -w
                 cp = rt.exec(
                     lab,
                     str(src).strip(),
-                    ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"],
+                    (["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port_i), str(per_attempt_timeout_s)] if _guest
+                     else ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"]),
                     check=False,
                 )
                 last_cp = cp
-                tcp_ok = (cp.returncode == 0)
+                tcp_ok = (_tcp_guest_class(cp) == "connected") if _guest else (cp.returncode == 0)
                 if not tcp_ok:
-                    _unusable = _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp)
+                    _unusable = (_tcp_guest_unexplained(rt, lab, str(src).strip(), cp) if _guest
+                                 else _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp))
                     if _unusable is not None:
                         raise ValueError(f"wait_for tcp: probe unusable: {_unusable}")
                 elif expected == "pass":
@@ -9743,7 +9806,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 last_obs = "pass" if tcp_ok else "fail"
                 last_evidence = {
-                    "cmd": "nc -z",
+                    "cmd": "python3 tcp probe" if _guest else "nc -z",
                     "dst_ip": str(dst_ip),
                     "port": int(port_i),
                     "last_rc": getattr(cp, "returncode", None),

@@ -110,6 +110,26 @@ D4). It was measured on 2026-10-27 on a live sonic-vm guest (SONiC 202405.103362
 lab s1d2-c3-measure on ai-netsim): every precondition and exit code as ruled, nc absent from
 the guest. The VM CI steps run ping from a sonic-vm source (sonic-mixed-linux) through the
 same helpers.
+PO-18's legs (below) run the tcp guest probe against the mock runtime; its exits and line through
+rt.exec were measured on a live guest before they were pinned (lab probe record 04, 2026-12-20).
+
+PO-18 (§4.5-g WI-12; founder rulings R-1 and H-2 to H-4 of 2026-12-09; LD-1 to LD-3, LD-7, LD-8). A tcp test,
+and a scenario wait_for tcp, whose source node's resolved runtime is vm (a sonic-vm guest, which has no nc)
+runs the guest probe, `python3 -c <probe> <dst_ip> <port> <window_s>`. It exits 0 connected, 10 refused,
+11 timed out or 12 any other OS error, and prints `cassian-tcp-probe: <class>` last on stdout. An answer is
+read only when the exit is one of the four and that last line is the exit's own; any other exit, or a line that
+disagrees, is "probe unusable", verdict fail whatever `expect` says. The class is recorded as `probe_class` in a
+tcp test's evidence and never changes a verdict. A source of any other runtime keeps nc.
+  O  ORACLE     (PO-18 a) WI-12's layer is reversed first, then the layers above: their oracles hold.
+  PO-18 b to i  against the mock runtime, n1's runtime vm: b a connected answer is read, and the probe sent is
+                the text measured through rt.exec (lab probe record 04, sha256 pinned); c refused, timed out
+                and other OS error are answers, each class in the evidence; d an exit in the set with no line
+                or another line is unusable; e an exit outside the four is unusable, even with the connected
+                line; f python3 absent is unusable and no probe is sent; g a container source keeps the nc path
+                and has no probe_class; h the egress check runs on a guest's connected answer; i wait_for takes
+                the same probe and answer rule, fails the step as "probe unusable", and never calls ensure_nc
+                for a guest.
+PO-18's VM legs (j to m) run on the pair's passing lab (LD-3), not here.
 
 Each leg runs on its own: a leg that raises is a FAIL ("<leg> leg ran to completion") and the
 other legs still run and report.
@@ -607,6 +627,88 @@ B06_EDITS = {
 for _n, _p in B06_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
+# §4.5-g WI-12 (R-1, H-2, H-4; REQ-45G-42, -45 to -48; LD-1, LD-2, LD-8; PO-18 leg a): the guest tcp probe on a
+# vm-runtime source. As (6fd2f3b text, WI-12 text) pairs at the engine's own indentation, reversed first, so OLD,
+# PRE16 and every oracle above are the forms they were before WI-12.
+WI12_EDITS = {
+    "run_tcp_test": [
+        (r'''        _egress = [None]
+
+        def attempt():
+            cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
+''',
+         r'''        _egress = [None]
+        # §4.5-g WI-12 (REQ-45G-42, -46, -47; LD-1, LD-2, LD-8): a vm guest has no nc, so the source's resolved
+        # runtime selects the guest probe, passed as arguments; its class on the last attempt is evidence only.
+        _guest = node_runtime_map(topo).get(src) == "vm"
+        _tool = "python3" if _guest else "nc"
+        _class = [None]
+
+        def attempt():
+            if _guest:
+                cp = rt.exec(lab, src, ["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port), "2"], check=False)
+                _class[0] = _tcp_guest_class(cp)
+                if _class[0] != "connected":
+                    return False, cp
+            else:
+                cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
+'''),
+        (r'''        _unusable = _probe_unusable(rt, lab, src, "nc")
+''',
+         r'''        _unusable = _probe_unusable(rt, lab, src, _tool)
+'''),
+        (r'''        if _unusable is None and not ok:
+            _unusable = _probe_exit_unexplained(rt, lab, src, "nc", last_cp)
+''',
+         r'''        if _unusable is None and not ok:
+            _unusable = (_tcp_guest_unexplained(rt, lab, src, last_cp) if _guest
+                         else _probe_exit_unexplained(rt, lab, src, "nc", last_cp))
+'''),
+        (r'''            evidence={"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})},
+''',
+         r'''            evidence=({"cmd": "python3 tcp probe",
+                       **({"read_unusable": _unusable} if _unusable is not None else {"probe_class": _class[0]})}
+                      if _guest else {"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})}),
+'''),
+    ],
+    "wait_for_predicate": [
+        (r'''                ensure_nc(rt, lab, str(src).strip())
+
+                # WI-13 (F-S1D2-C3-5): a probe that cannot run fails the step, whatever expect says.
+                _unusable = _probe_unusable(rt, lab, str(src).strip(), "nc")
+''',
+         r'''                # §4.5-g WI-12 (REQ-45G-45; H-4; LD-1): a vm guest has no nc; it takes the guest probe and its answer
+                # rule, in the step's own per-attempt window.
+                _guest = node_runtime_map(topo).get(str(src).strip()) == "vm"
+                if not _guest:
+                    ensure_nc(rt, lab, str(src).strip())
+
+                # WI-13 (F-S1D2-C3-5): a probe that cannot run fails the step, whatever expect says.
+                _unusable = _probe_unusable(rt, lab, str(src).strip(), "python3" if _guest else "nc")
+'''),
+        (r'''                    ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"],
+''',
+         r'''                    (["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port_i), str(per_attempt_timeout_s)] if _guest
+                     else ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"]),
+'''),
+        (r'''                tcp_ok = (cp.returncode == 0)
+                if not tcp_ok:
+                    _unusable = _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp)
+''',
+         r'''                tcp_ok = (_tcp_guest_class(cp) == "connected") if _guest else (cp.returncode == 0)
+                if not tcp_ok:
+                    _unusable = (_tcp_guest_unexplained(rt, lab, str(src).strip(), cp) if _guest
+                                 else _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp))
+'''),
+        (r'''                    "cmd": "nc -z",
+''',
+         r'''                    "cmd": "python3 tcp probe" if _guest else "nc -z",
+'''),
+    ],
+}
+for _n, _p in WI12_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
 ENG_SRC = open(os.path.join(_SRC, "cassian_engine.py"), encoding="utf-8").read()
 _LINES = ENG_SRC.splitlines(keepends=True)
 _FN = {n.name: n for n in ast.walk(ast.parse(ENG_SRC)) if isinstance(n, ast.FunctionDef)}
@@ -628,12 +730,13 @@ def _leg_o():
         for _k, (_before, _after) in enumerate(_pairs):
             _ok = _ok and _old.count(_after) == 1
             _old = _old.replace(_after, _before, 1)
-            if _k + 1 == len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
+            if _k + 1 == len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
                 PRE16[_name] = textwrap.dedent(_old)
         LIVE[_name] = textwrap.dedent(_live)
         OLD[_name] = textwrap.dedent(_old)
         check("O %s is the 02669cd extraction with exactly the WI-13 edits (and WI-15's wait_for raises, "
-              "WI-16's through-the-lab check and the 4.5-e base's B06) applied (sha256 pinned)" % _name,
+              "WI-16's through-the-lab check, the 4.5-e base's B06 and §4.5-g WI-12's guest probe, PO-18 a) "
+              "applied (sha256 pinned)" % _name,
               _ok and sha(OLD[_name]) == ORACLE_SHA256[_name], sha(OLD[_name]))
 
 
@@ -1096,6 +1199,143 @@ def _leg_n():
 
 
 leg("N", _leg_n)
+
+
+# ------------------------------------------------------------------- PO-18: the guest tcp probe (§4.5-g WI-12)
+# n1's resolved runtime is vm, as resolve_topology writes it for a sonic-vm node: its tcp probe is the guest's.
+TOPO_VM = {"nodes": [{"name": "n1", "runtime": "vm"}, {"name": "n2"}], "links": TOPO["links"]}
+# The probe's text as measured through rt.exec on a sonic-vm guest (lab probe record 04, 2026-12-20).
+GUEST_PROBE_SHA256 = "70a69a008abf2148533f52ec113854e2dba762267e650171525c98aed61074ea"
+GLINE = "cassian-tcp-probe: %s\n"
+P18_ANSWERS = [(10, "refused"), (11, "timed_out"), (12, "os_error")]
+# d: an exit in the set with no line, with another class's line, or with a last line that is not the probe's.
+P18_DISAGREE = [(0, ""), (10, ""), (0, GLINE % "refused"), (10, GLINE % "connected"), (11, GLINE % "os_error"),
+                (12, GLINE % "timed_out"), (10, GLINE % "refused" + "trailing text\n")]
+# e: exits outside the four, each printed with the connected line, so an exit read past is a pass.
+P18_OUTSIDE = (1, 2, 3, 4, 5, 6, 127, 255)
+
+
+def _p18_why(rc, out):
+    lines = [ln.strip() for ln in out.splitlines() if ln.strip()]
+    return "the probe exited %d but said '%s'" % (rc, lines[-1] if lines else "")
+
+
+def _p18_tcp(rt, expect, topo=None):
+    cap = {}
+    ns = ns_with(LIVE["run_tcp_test"], rt, cap)
+    ns["topo"] = TOPO_VM if topo is None else topo
+    t = {"expect": expect, "port": 80, "listener": False, "timeout_s": 1}
+    v = ns["run_tcp_test"](test_name="t", src="n1", dst="n2", t=t, record_fn=lambda **kw: cap.update(kw))
+    return v, cap
+
+
+def _p18_wait(rt, expect):
+    ns = ns_with(LIVE["wait_for_predicate"], rt, {})
+    ns["topo"] = TOPO_VM
+    ns["retry_until"] = E.retry_until
+    wf = {"type": "tcp", "from": "n1", "to": "10.0.0.2", "port": 80, "expect": expect, "timeout": 1,
+          "interval_s": 0.05}
+    try:
+        return "verdict", ns["wait_for_predicate"](wf)[5]
+    except ValueError as exc:
+        return "raise", str(exc)
+
+
+def _probe_calls(rt):
+    return [c for c in rt.calls if c[:1] == ["python3"]]
+
+
+def _nc_calls(rt):
+    return [c for c in rt.calls if c[:1] != ["python3"] and ("nc " in " ".join(c) or c[-1:] == ["command -v nc"])]
+
+
+def _p18_unusable(v, rec, why):
+    return (v == "fail" and rec.get("verdict") == "fail"
+            and rec.get("evidence") == {"cmd": "python3 tcp probe", "read_unusable": why}
+            and rec.get("error") == "tcp probe unusable on n1: %s; never read as unreachable" % why)
+
+
+def _leg_p18():
+    probe = getattr(E, "_TCP_GUEST_PROBE", "")
+    check("PO-18 b the guest probe is the text measured through rt.exec (lab probe record 04, sha256 pinned)",
+          sha(probe) == GUEST_PROBE_SHA256, sha(probe))
+    for expect, want in (("pass", "pass"), ("fail", "fail")):
+        rt = MockRT((0, GLINE % "connected", SONIC_PRE))
+        v, rec = _p18_tcp(rt, expect)
+        ok = (v == want and rec.get("observed") == "pass"
+              and rec.get("evidence") == {"cmd": "python3 tcp probe", "probe_class": "connected"}
+              and rec.get("meta", {}).get("rc") == 0 and ["sh", "-c", "command -v python3"] in rt.calls
+              and _probe_calls(rt) == [["python3", "-c", probe, "10.0.0.2", "80", "2"]] and not _nc_calls(rt))
+        check("PO-18 b guest, exit 0 with its line, expect %-4s -> observed pass, verdict %s, probe_class connected"
+              % (expect, want), ok, "%r %r %r" % (v, rec.get("evidence"), [c[3:] for c in _probe_calls(rt)]))
+    for rc, cls in P18_ANSWERS:
+        for expect, want in (("pass", "fail"), ("fail", "pass")):
+            v, rec = _p18_tcp(MockRT((rc, GLINE % cls, SONIC_PRE)), expect)
+            ok = (v == want and rec.get("observed") == "fail"
+                  and rec.get("evidence") == {"cmd": "python3 tcp probe", "probe_class": cls}
+                  and rec.get("meta", {}).get("rc") == rc
+                  and rec.get("error") == ("" if want == "pass" else "tcp mismatch (expected pass, observed fail)"))
+            check("PO-18 c guest, exit %-3d with its line (%s), expect %-4s -> observed fail, verdict %s"
+                  % (rc, cls, expect, want), ok, "%r %r %r" % (v, rec.get("evidence"), rec.get("error")))
+    for rc, out in P18_DISAGREE:
+        for expect in ("pass", "fail"):
+            v, rec = _p18_tcp(MockRT((rc, out, SONIC_PRE)), expect)
+            check("PO-18 d guest, exit %-3d saying %-36r expect %-4s -> unusable" % (rc, out.strip(), expect),
+                  _p18_unusable(v, rec, _p18_why(rc, out)), "%r %r" % (v, rec.get("error")))
+    for rc in P18_OUTSIDE:
+        for expect in ("pass", "fail"):
+            v, rec = _p18_tcp(MockRT((rc, GLINE % "connected", "")), expect)
+            check("PO-18 e guest, exit %-3d with the connected line, expect %-4s -> unusable" % (rc, expect),
+                  _p18_unusable(v, rec, "python3 exited %d" % rc), "%r %r" % (v, rec.get("error")))
+    for tool_rc in (127, 1):
+        for expect in ("pass", "fail"):
+            rt = MockRT((127, "", "bash: line 1: python3: command not found\n"), tool_rc=tool_rc)
+            v, rec = _p18_tcp(rt, expect)
+            ok = (_p18_unusable(v, rec, "python3 is not available on node 'n1'")
+                  and ["sh", "-c", "command -v python3"] in rt.calls and not _probe_calls(rt))
+            check("PO-18 f guest, python3 absent (command -v exits %d), expect %-4s -> unusable, no probe sent"
+                  % (tool_rc, expect), ok, "%r %r" % (v, rec.get("error")))
+    for nc_rc, expect, want in ((0, "pass", "pass"), (1, "fail", "pass"), (1, "pass", "fail")):
+        rt = MockRT((nc_rc, "", ""))
+        v, rec = _p18_tcp(rt, expect, topo=TOPO)
+        ok = (v == want and rec.get("evidence") == {"cmd": "nc -z"} and not _probe_calls(rt)
+              and ["sh", "-c", "command -v nc"] in rt.calls and ["sh", "-lc", "nc -z -w 2 10.0.0.2 80"] in rt.calls)
+        check("PO-18 g container source, nc exits %d, expect %-4s -> verdict %s, the nc path, no probe_class"
+              % (nc_rc, expect, want), ok, "%r %r" % (v, rec.get("evidence")))
+    rt = MockRT((0, GLINE % "connected", SONIC_PRE), route=R_GUEST_MGMT, dev_addrs=GUEST_ADDRS)
+    v, rec = _p18_tcp(rt, "pass")
+    ok = (v == "fail" and rec.get("evidence") == {"cmd": "python3 tcp probe", "read_unusable": WHY_MGMT}
+          and rec.get("error") == "tcp probe unusable on n1: %s; %s" % (WHY_MGMT, OUT) and len(_route_reads(rt)) == 1)
+    check("PO-18 h guest, connected, the route leaves through management, expect pass -> not a pass", ok,
+          "%r %r" % (v, rec.get("error")))
+    rt = MockRT((0, GLINE % "connected", SONIC_PRE), route=R_GUEST_MGMT, dev_addrs=GUEST_ADDRS)
+    got = _p18_wait(rt, "pass")
+    check("PO-18 h wait_for tcp from a guest, connected through management, expect pass -> raises",
+          got == ("raise", "wait_for tcp: probe unusable: %s" % WHY_MGMT), repr(got))
+    for rc, out, expect in ((0, GLINE % "connected", "pass"), (10, GLINE % "refused", "fail")):
+        rt = MockRT((rc, out, SONIC_PRE))
+        got = _p18_wait(rt, expect)
+        calls = _probe_calls(rt)
+        ok = (got == ("verdict", "pass") and bool(calls) and calls[0][:5] == ["python3", "-c", probe, "10.0.0.2", "80"]
+              and not _nc_calls(rt))
+        check("PO-18 i wait_for tcp from a guest, exit %d with its line, expect %-4s -> satisfied, the guest probe, "
+              "no nc" % (rc, expect), ok, "%r %r" % (got, [c[3:] for c in calls[:1]]))
+    for rc, out, why in ([(rc, out, _p18_why(rc, out)) for rc, out in P18_DISAGREE]
+                         + [(rc, GLINE % "connected", "python3 exited %d" % rc) for rc in P18_OUTSIDE]):
+        for expect in ("pass", "fail"):
+            rt = MockRT((rc, out, ""))
+            got = _p18_wait(rt, expect)
+            check("PO-18 i wait_for tcp from a guest, exit %-3d saying %-36r expect %-4s -> raises unusable"
+                  % (rc, out.strip(), expect),
+                  got == ("raise", "wait_for tcp: probe unusable: %s" % why) and not _nc_calls(rt), repr(got))
+    rt = MockRT((127, "", ""), tool_rc=127)
+    got = _p18_wait(rt, "fail")
+    check("PO-18 i wait_for tcp from a guest, python3 absent -> raises unusable, no probe sent, no nc",
+          got == ("raise", "wait_for tcp: probe unusable: python3 is not available on node 'n1'")
+          and not _probe_calls(rt) and not _nc_calls(rt), repr(got))
+
+
+leg("PO-18", _leg_p18)
 
 
 # ------------------------------------------------------------------- K: docker

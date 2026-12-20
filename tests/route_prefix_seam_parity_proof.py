@@ -644,7 +644,8 @@ try:
     # oracle now also carries the five C3-12 wait_for collection-failure raises (rulings note 4 ruling 3).
     # Re-baselined by Stage-1 gap item (d)(2) WI-16 (S1D2-S25-R1, -R2, -R4, 2026-11-07): the oracle now also
     # carries the ping and tcp branches' through-the-lab check under expect: pass and its end-of-window raise.
-    WFP_ORACLE_SHA256 = "920ed7768ca3a0963bcd175b004e5c3e9bfd321a710c7e85ae75ab915afde307"
+    # Re-baselined by §4.5-g WI-12 (45G-S9-R2, DC §14 item 8, 2026-12-20): now also the tcp branch's guest probe (REQ-45G-45).
+    WFP_ORACLE_SHA256 = "d4ae650721e1e4f62a5ddcb78a2db7afcf523e941375ac6be5215ea0d01b9d21"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)
