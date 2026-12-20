@@ -1118,7 +1118,7 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'interface_state' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
+          "reason": "the check reads the guest kernel's link state, which does not reflect the port on a sonic-vm node",
           "state": "not implemented"
         }
       }
@@ -1915,7 +1915,7 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'tcp' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
+          "reason": "a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's listener with nc on the destination node, and the SONiC guest has no nc",
           "state": "not implemented"
         }
       }

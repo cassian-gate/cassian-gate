@@ -55,6 +55,7 @@ from cassian_nos_types import (
     StatusObservation,
     deferred_leg,
     impl,
+    unsup,
 )
 from cassian_common import (
     _RE_IPV4_PREFIX,
@@ -316,6 +317,18 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     "evpn_mac_route_present": impl(),
     "evpn_mac_route_absent": impl(),
     "evpn_mac_route_text": impl(),
+    # §4.5-g WI-12 (R-1, R-2, R-7, H-5; REQ-45G-42 to -44, -49; T-6): a tcp test runs from a sonic-vm node, by the
+    # engine's guest probe; the source-role token is read by the vm-node gate in cassian_model.py, and no collect
+    # handler reads it. A sonic-vm destination is refused, and so is interface_state; each message is the single
+    # source of validate's reason and of `cassian checks` (BR-17, BR-19).
+    "tcp": unsup(
+        "a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's "
+        "listener with nc on the destination node, and the SONiC guest has no nc"
+    ),
+    "tcp_src": impl(),
+    "interface_state": unsup(
+        "the check reads the guest kernel's link state, which does not reflect the port on a sonic-vm node"
+    ),
 }
 
 

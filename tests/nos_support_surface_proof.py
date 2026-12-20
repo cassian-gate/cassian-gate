@@ -27,14 +27,25 @@ LEGS (from §4.5-g WI-10)
   P8-S13     REQ-45G-16, S-13: a `sonic-vm` node that declares `networks` and `bgp.route_maps` passes validate, and
              the configuration the SONiC provider generates for it equals the one generated without them; the page
              states S-13.
+  P8-TCP     REQ-45G-14, -15 (PO-8's leg for the `tcp` roles; R-1, R-2): the provider declares `tcp` unsupported
+             with a message and the source-role token `tcp_src` implemented; validate admits a `tcp` test with the
+             `sonic-vm` node as `src` and refuses it as `dst` and as `to`, with that message; the page states the
+             provider's `tcp` and `interface_state` messages, each once. The list legs read `tcp` by role: a check
+             whose cell is not implemented and whose `<check>_src` token the provider declares implemented is named
+             in "Test kinds it runs" and in "Refused", and on both sides of section 7's "It refuses ".
+  P20-REASON REQ-45G-49 (PO-20): in `cassian checks --json` the `reason` of `tcp` on `sonic-vm` is the provider's
+             message, and it says that a tcp test runs from a sonic-vm node, that only a sonic-vm destination is
+             refused, and why (nc). The golden's drift and src/cassian_catalogue.py's four pins are held by
+             tests/checks_catalogue_drift_proof.py and the pin holders, run in the gate; P10's per-role leg is in
+             tests/checks_catalogue_coherence_proof.py.
   P9-TITLE   REQ-45G-12: the page's title is T-13's, without "(Non-Authoritative)", and the page carries T-13's
              boundary paragraph.
   N-*        Each comparator shown red once, on an in-memory copy (practice 3).
 
-PLACED ELSEWHERE, by the handover and the rulings: PO-8's leg for the `tcp` roles (REQ-45G-15) and PO-20 land with
-WI-12 (45G-S4-R1: S-3 with WI-12); PO-9's heading leg (REQ-45G-18) at the closure (45G-S4-R1); PO-9's legs for the
-declaration, README and the section 7 heading (REQ-45G-11, -32, -36) with WI-11 (handover §14.0 L1039). The audit's
-mechanical half (REQ-45G-35) lands with the audit record, last.
+PLACED ELSEWHERE, by the handover and the rulings: PO-9's heading leg (REQ-45G-18) at the closure (45G-S4-R1); PO-9's
+legs for the declaration, README and the section 7 heading (REQ-45G-11, -32, -36) with WI-11 (handover §14.0 L1039).
+The audit's mechanical half (REQ-45G-35) lands with the audit record, last. PO-8's leg for the `tcp` roles and PO-20
+landed with WI-12's order (3) (45G-S4-R1; 45G-S9-R1).
 
 COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - The list legs read backticked names inside the page's three labelled list items, and whole-word names inside
@@ -50,6 +61,8 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
   - The sentence legs pin S-11's and S-13's text; a sentence restated elsewhere is not read.
+  - P8-TCP and P20-REASON compare the page and the catalogue with the provider's messages verbatim; a reason given
+    in other words is not read. The role reading takes the source role from a `<check>_src` token only.
 
 Exit 0 when every leg passes; 1 otherwise.
 """
@@ -57,6 +70,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import io
 import json
 import re
@@ -74,6 +88,7 @@ import cassian_common as cc  # noqa: E402
 import cassian_engine as E  # noqa: E402
 import cassian_model as M  # noqa: E402
 import cassian_nos_sonic as S  # noqa: E402
+import cassian_nos_types as T  # noqa: E402
 
 PAGE = REPO / "docs" / "vm-runtime-capabilities.md"
 CLI_REF = REPO / "docs" / "cli-reference-v1.md"
@@ -147,10 +162,24 @@ def cells_of(cat, ntype):
     return {c["id"]: (c["kind"], (c.get("status", {}).get(ntype) or {}).get("state")) for c in cat["checks"]}
 
 
-def wanted(cells, cls, kind):
-    return {i for i, (k, s) in cells.items()
-            if (s == "implemented") == (cls == "run")
-            and (kind is None or (k == "invariant") == (kind == "invariant"))}
+def wanted(cells, cls, kind, split=frozenset()):
+    """The checks a list should name. A role-split check (split_checks) is refused as a destination and runs as a
+    source, so a list of what runs names it too, outside the invariant list (§4.5-g WI-12; PO-8: `tcp_src` read as
+    `tcp` from a node of this type)."""
+    out = {i for i, (k, s) in cells.items()
+           if (s == "implemented") == (cls == "run")
+           and (kind is None or (k == "invariant") == (kind == "invariant"))}
+    if cls == "run" and kind != "invariant":
+        out |= set(split)
+    return out
+
+
+def split_checks(cells, provider=None):
+    """Checks whose cell is not implemented and whose source-role token `<check>_src` the provider declares
+    implemented: on a sonic-vm node, `tcp` (§4.5-g WI-12; R-1, H-5)."""
+    p = provider if provider is not None else M.NOS_PROVIDERS[NTYPE]
+    return {i for i, (_k, s) in cells.items()
+            if s != "implemented" and T.capability_for(p, i + "_src").state == T.CAP_IMPL}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -171,14 +200,14 @@ def page_lists(page, universe):
     return out
 
 
-def page_problems(lists, cells):
+def page_problems(lists, cells, split=frozenset()):
     bad = []
     for label, cls, kind in PAGE_LISTS:
         got = lists.get(label)
         if got is None:
             bad.append("no list '%s'" % label)
             continue
-        want = wanted(cells, cls, kind)
+        want = wanted(cells, cls, kind, split)
         if got != want:
             bad.append("%s missing %s, extra %s" % (label, sorted(want - got), sorted(got - want)))
     return bad
@@ -198,12 +227,12 @@ def cli_lists(cli, universe):
     return words(para[:i], universe), words(para[i:j], universe)
 
 
-def cli_problems(lists, cells):
+def cli_problems(lists, cells, split=frozenset()):
     if lists is None:
         return ["section 7's paragraph, or its markers, not found"]
     bad = []
     for got, cls in zip(lists, ("run", "refused")):
-        want = wanted(cells, cls, None)
+        want = wanted(cells, cls, None, split)
         if got != want:
             bad.append("%s missing %s, extra %s" % (cls, sorted(want - got), sorted(got - want)))
     return bad
@@ -249,7 +278,7 @@ def value(p):
     return copy.deepcopy(VALUES[tok])
 
 
-def minimal_test(entry):
+def minimal_test(entry, role="src"):
     spec = entry["parameters"]
     t = {"name": "t_%s" % entry["id"], "kind": entry["kind"]}
     if entry["kind"] == "invariant":
@@ -262,6 +291,8 @@ def minimal_test(entry):
         if c["operator"] == "exactly_one_of":
             first = by[c["params"][0]]
             t[first["name"]] = OTHER if "node" in first["types"] else value(first)
+    if role == "dst":  # a role-split check is refused in its destination role (§4.5-g WI-12)
+        t["src"], t["dst"] = OTHER, VANTAGE
     return t
 
 
@@ -275,7 +306,7 @@ def as_frr(topo, name):
     return t
 
 
-def refusal_problems(refused_ids, cat):
+def refusal_problems(refused_ids, cat, split=frozenset()):
     byid = {c["id"]: c for c in cat["checks"]}
     bad, controls = [], 0
     for i in sorted(refused_ids):
@@ -283,7 +314,7 @@ def refusal_problems(refused_ids, cat):
             bad.append("%s: not a catalogue check" % i)
             continue
         topo = base_topology()
-        topo["tests"] = [minimal_test(byid[i])]
+        topo["tests"] = [minimal_test(byid[i], "dst" if i in split else "src")]
         ok, msg, _r = validate(topo)
         if ok:
             bad.append("%s: validate admits it with %s as the vantage" % (i, VANTAGE))
@@ -295,6 +326,61 @@ def refusal_problems(refused_ids, cat):
             if not ok2:
                 bad.append("%s: with %s as an frr node validate still refuses: %s" % (i, VANTAGE, msg2[:120]))
     return bad, controls
+
+
+def tcp_role_problems(cat, page, provider=None):
+    """P8-TCP: the provider's tcp declarations, validate by role, and the page's two reasons (REQ-45G-14, -15)."""
+    p = provider if provider is not None else M.NOS_PROVIDERS[NTYPE]
+    # The declarations themselves: capability_for answers UNSUP with a generated message for an undeclared token.
+    tcp_d, src = p.capabilities.get("tcp"), T.capability_for(p, "tcp_src")
+    tcp_msg = (tcp_d.message if tcp_d is not None else "") or ""
+    bad = []
+    if tcp_d is None or tcp_d.state == T.CAP_IMPL or not tcp_msg:
+        bad.append("the provider does not declare tcp unsupported with a message (%s)"
+                   % (tcp_d.state if tcp_d is not None else "undeclared"))
+    if src.state != T.CAP_IMPL:
+        bad.append("the provider does not declare tcp_src implemented (%s)" % src.state)
+    entry = next((c for c in cat["checks"] if c["id"] == "tcp"), None)
+    if entry is None:
+        return bad + ["tcp is not a catalogue check"]
+    for role in ("src", "dst", "to"):
+        t = minimal_test(entry, "src" if role == "src" else "dst")
+        if role == "to":
+            t["to"] = t.pop("dst")
+        topo = base_topology()
+        topo["tests"] = [t]
+        ok, msg, _r = validate(topo)
+        if role == "src" and not ok:
+            bad.append("a tcp test with %s as src is refused: %s" % (VANTAGE, msg[:120]))
+        elif role != "src" and ok:
+            bad.append("a tcp test with %s as %s is admitted" % (VANTAGE, role))
+        elif role != "src" and ("Why: %s. " % tcp_msg) not in msg:
+            bad.append("a tcp test with %s as %s is refused without the provider's message: %s"
+                       % (VANTAGE, role, msg[:120]))
+    ifs_d = p.capabilities.get("interface_state")
+    ifs = (ifs_d.message if ifs_d is not None else "") or ""
+    for name, text in (("tcp", tcp_msg), ("interface_state", ifs)):
+        n = page.count(text) if text else 0
+        if n != 1:
+            bad.append("the page states the provider's %s message %d times" % (name, n))
+    return bad
+
+
+P20_STATEMENTS = ("runs from a sonic-vm node", "only a sonic-vm destination is refused", "nc")
+
+
+def reason_problems(cat, provider=None):
+    """P20-REASON (REQ-45G-49): `cassian checks --json`'s reason for tcp on sonic-vm."""
+    p = provider if provider is not None else M.NOS_PROVIDERS[NTYPE]
+    cell = next((c["status"].get(NTYPE) for c in cat["checks"] if c["id"] == "tcp"), None) or {}
+    reason, want = cell.get("reason") or "", T.capability_for(p, "tcp").message
+    bad = []
+    if reason != want:
+        bad.append("reason %r is not the provider's message %r" % (reason[:80], (want or "")[:80]))
+    for s in P20_STATEMENTS:
+        if not re.search(r"(?<![\w-])%s(?![\w-])" % re.escape(s), reason):
+            bad.append("the reason does not say %r" % s)
+    return bad
 
 
 def s1_with_keys(topo):
@@ -354,20 +440,33 @@ def main():
         return  # the precondition failed and is recorded; no leg below can be read against it
     universe = set(cells)
 
-    lists = page_lists(page, universe)
-    bad = page_problems(lists, cells)
-    check("P8-PAGE the page's three lists equal the sonic-vm cells (REQ-45G-13, -14, -37)", not bad, "; ".join(bad))
+    split = split_checks(cells)
+    check("P8-TCP the role-split checks are exactly tcp (tcp_src declared implemented, tcp refused)",
+          split == {"tcp"}, sorted(split))
 
-    cl = cli_lists(cli, universe)
-    bad = cli_problems(cl, cells)
-    check("P8-CLI section 7's paragraph names the implemented and the refused checks (REQ-45G-6)", not bad,
+    lists = page_lists(page, universe)
+    bad = page_problems(lists, cells, split)
+    check("P8-PAGE the page's three lists equal the sonic-vm cells, tcp by role (REQ-45G-13, -14, -37)", not bad,
           "; ".join(bad))
 
+    cl = cli_lists(cli, universe)
+    bad = cli_problems(cl, cells, split)
+    check("P8-CLI section 7's paragraph names the implemented and the refused checks, tcp by role (REQ-45G-6)",
+          not bad, "; ".join(bad))
+
     refused = lists.get("Refused:") or set()
-    bad, controls = refusal_problems(refused, cat)
+    bad, controls = refusal_problems(refused, cat, split)
     check("P8-REFUSE each check the page lists as refused is refused by validate on the sonic-vm vantage, and "
           "admitted with that node as frr (%d refused, %d controls)" % (len(refused), controls),
           refused and controls and not bad, "; ".join(bad))
+
+    bad = tcp_role_problems(cat, page)
+    check("P8-TCP validate admits tcp from the sonic-vm node and refuses it as dst and as to with the provider's "
+          "message; the page states the provider's tcp and interface_state messages (REQ-45G-14, -15)", not bad,
+          "; ".join(bad))
+    bad = reason_problems(cat)
+    check("P20-REASON the tcp reason on sonic-vm in `cassian checks --json` is the provider's message and states "
+          "both roles and why (REQ-45G-49)", not bad, "; ".join(bad))
 
     bad = path_problems(preconfigured_paths())
     check("P8-S11 the resolved topology holds the preconfigured node's config_db.json as an absolute path",
@@ -393,16 +492,17 @@ def main():
         line = m.group(0) if m else ""
         planted = page.replace(line, line.replace("`%s`" % inv[0], "`%s-x`" % inv[0], 1), 1) if line else page
         check("N P8-PAGE an invariant dropped from the page's list is reported",
-              planted != page and bool(page_problems(page_lists(planted, universe), cells)))
+              planted != page and bool(page_problems(page_lists(planted, universe), cells, split)))
     flipped = dict(cells)
     k0 = sorted(i for i, (_k, s) in cells.items() if s != "implemented")[0]
     flipped[k0] = (cells[k0][0], "implemented")
     check("N P8-PAGE a refused check whose cell reads implemented is reported",
-          bool(page_problems(lists, flipped)))
-    check("N P8-CLI a refused check whose cell reads implemented is reported", bool(cli_problems(cl, flipped)))
+          bool(page_problems(lists, flipped, split)))
+    check("N P8-CLI a refused check whose cell reads implemented is reported",
+          bool(cli_problems(cl, flipped, split)))
     if cl is not None:
         check("N P8-CLI a check dropped from the paragraph is reported",
-              bool(cli_problems((cl[0] - {inv[0]} if inv else cl[0], cl[1]), cells)))
+              bool(cli_problems((cl[0] - {inv[0]} if inv else cl[0], cl[1]), cells, split)))
     impl_inv = inv[0] if inv else None
     if impl_inv:
         nb, _c = refusal_problems({impl_inv}, cat)
@@ -412,6 +512,28 @@ def main():
           dict(with_keys or {}, NETWORKS={"192.0.2.72/32": {}}) != without)
     check("N P9-TITLE the old title is reported",
           bool(title_problems(page.replace(T13_TITLE, T13_TITLE + " (Non-Authoritative)", 1))))
+    tcp_msg = T.capability_for(M.NOS_PROVIDERS[NTYPE], "tcp").message or ""
+    check("N P8-TCP a page without the provider's tcp message is reported",
+          bool(tcp_msg) and bool(tcp_role_problems(cat, page.replace(tcp_msg, tcp_msg.upper(), 1))))
+    check("N P8-PAGE the page's lists read without the role split are reported (tcp runs as a source only)",
+          bool(page_problems(lists, cells)))
+    check("N P8-CLI the paragraph read without the role split is reported", bool(cli_problems(cl, cells)))
+    sonic = M.NOS_PROVIDERS[NTYPE]
+    plain = dataclasses.replace(sonic, capabilities={k: v for k, v in sonic.capabilities.items() if k != "tcp_src"})
+    check("N P8-TCP a provider without tcp_src is reported",
+          bool(tcp_role_problems(cat, page, plain)) and split_checks(cells, plain) != {"tcp"})
+    gen = copy.deepcopy(cat)
+    next(c for c in gen["checks"] if c["id"] == "tcp")["status"][NTYPE]["reason"] = (
+        "capability 'tcp' is not declared by NOS provider 'sonic-vm' (deny-by-default)")
+    check("N P20-REASON the generated reason in place of the provider's message is reported",
+          bool(reason_problems(gen)))
+    cut = copy.deepcopy(cat)
+    cut_cell = next(c for c in cut["checks"] if c["id"] == "tcp")["status"][NTYPE]
+    cut_cell["reason"] = (cut_cell.get("reason") or "").replace("only a sonic-vm destination is refused", "x")
+    cut_p = dataclasses.replace(sonic, capabilities=dict(sonic.capabilities, tcp=T.unsup(cut_cell["reason"])))
+    check("N P20-REASON a reason without its destination statement is reported (the provider's message cut alike)",
+          reason_problems(cut, cut_p) == ["the reason does not say 'only a sonic-vm destination is refused'"],
+          reason_problems(cut, cut_p))
 
 
 if __name__ == "__main__":

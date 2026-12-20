@@ -17,8 +17,10 @@ registry for one build and removed.
 
 Legs
   P10 PO-10  for each check, validate (cmd_validate's four calls, in process) accepts a minimal test whose vantage
-             is the sonic-vm node of topologies/sonic-bgp-session-live.yaml iff the catalogue's sonic-vm cell is
-             `implemented`; each rejection names that node. Non-vacuous by construction: both outcomes occur.
+             is the sonic-vm node of topologies/sonic-bgp-session-live.yaml, in every role the gate checks, iff the
+             catalogue's sonic-vm cell is `implemented`; each rejection names that node. The roles are the test's
+             `src`, and for `tcp` also its `dst` (§4.5-g H-6, Annex C; PO-20): `tcp` runs once with the node in
+             `src` and once in `dst`. Non-vacuous by construction: both outcomes occur.
   P11 PO-11  every seam-decided cell (class seam, or a vm-gated kind on a vm-runtime type) equals
              capability_for(provider, check); the engine's _nos_collect calls capability_for (AST).
   P12 PO-12  the status classes partition the checks (seam is the rest), name only checks, and no provider
@@ -45,7 +47,8 @@ Legs
   P28 PO-28  the provenance block equals section 7.6 exactly, and every part named declared_proof_bound maps to
              a proof leg that exists (MAPPING below: HS-2's own legs, or a leg label present in HS-3 or HS-4).
   N   MUTANTS each leg above is shown capable of failing: a copy of the catalogue with one sonic-vm cell flipped
-             (P10); one provider disposition patched, the cell follows, and a doctored engine without the
+             (P10), with tcp's `dst` run dropped, and with validate admitting a `dst` (P10, PO-20); one provider
+             disposition patched, the cell follows, and a doctored engine without the
              capability_for call (P11); E8's two forms (P12); doctored model and engine sources (P13, P14); a seeded
              in-place mutation of the pack table, caught by the aliasing comparator (P15); a doctored engine
              without _report_authority="gate" and a doctored cassian_ai.py calling _ai_finalize_and_emit from
@@ -54,7 +57,7 @@ Legs
              from a copy of the mapping table (P28).
 
 Coverage limits (PBE-P2-8 / PBE-P2-14), stated so a PASS is not read as more than it is:
-  1. P10 uses one fixture and one minimal instance per check (the declared required parameters, the first member
+  1. P10 uses one fixture and one minimal instance per check and role (the declared required parameters, the first member
      of each exactly_one_of); a rejection by another rule that also names the vantage node would be counted as
      the gate's. It is the behavioural defence for P13.
   2. P13 and P14 read one literal each, found by AST shape (an assignment to `_eig_set`; a `kind not in (...)`
@@ -253,7 +256,7 @@ def value(p):
     return copy.deepcopy(VALUES[tok])
 
 
-def minimal_test(entry):
+def minimal_test(entry, role="src"):
     spec = entry["parameters"]
     t = {"name": f"t_{entry['id']}", "kind": entry["kind"]}
     if entry["kind"] == "invariant":
@@ -266,22 +269,35 @@ def minimal_test(entry):
         if c["operator"] == "exactly_one_of":
             first = by[c["params"][0]]
             t[first["name"]] = OTHER if "node" in first["types"] else value(first)
+    if role == "dst":  # §4.5-g H-6: the node in the destination role, the other node as the source
+        t["src"], t["dst"] = OTHER, VANTAGE
     return t
 
 
-def leg_po10(cat):
+def roles(entry):
+    """The roles the vm-node gate checks for the check's kind (cassian_model.py, _eig_refs): the source, and for
+    tcp the destination too (§4.5-g H-6, Annex C; PO-20)."""
+    return ("src", "dst") if entry["kind"] == "tcp" else ("src",)
+
+
+def leg_po10(cat, drop_dst=False):
     bad, outcomes = [], {True: 0, False: 0}
     for entry in cat["checks"]:
-        topo = copy.deepcopy(SONIC_BASE)
-        topo["tests"] = [minimal_test(entry)]
-        ok, msg, _r = validate(topo)
+        runs = []
+        for role in (roles(entry)[:1] if drop_dst else roles(entry)):
+            topo = copy.deepcopy(SONIC_BASE)
+            topo["tests"] = [minimal_test(entry, role)]
+            ok, msg, _r = validate(topo)
+            outcomes[ok] += 1
+            runs.append((role, ok, msg))
+            if not ok and f"'{VANTAGE}'" not in msg and f" {VANTAGE} " not in msg:
+                bad.append(f"{entry['id']} ({role}): rejected, but the message does not name {VANTAGE}: {msg[:100]}")
         want = entry["status"][SONIC_TYPE]["state"] == "implemented"
-        outcomes[ok] += 1
-        if ok != want:
-            bad.append(f"{entry['id']}: catalogue {entry['status'][SONIC_TYPE]['state']}, validate "
-                       f"{'accepts' if ok else 'rejects'}{(': ' + msg[:100]) if msg else ''}")
-        elif not ok and f"'{VANTAGE}'" not in msg and f" {VANTAGE} " not in msg:
-            bad.append(f"{entry['id']}: rejected, but the message does not name {VANTAGE}: {msg[:100]}")
+        if all(ok for _r, ok, _m in runs) != want:
+            got = ", ".join(f"{r} {'accepts' if ok else 'rejects'}" for r, ok, _m in runs)
+            first = next((m for _r, ok, m in runs if not ok and m), "")
+            bad.append(f"{entry['id']}: catalogue {entry['status'][SONIC_TYPE]['state']}, validate {got}"
+                       f"{(': ' + first[:100]) if first else ''}")
     return bad, outcomes
 
 
@@ -641,6 +657,17 @@ def main():
     bad, _o = leg_po10(flipped)
     check("N P10 PO-10 a copy of the catalogue with one sonic-vm cell flipped is reported",
           len(bad) == 1 and bad[0].startswith(cell["id"] + ":"), "; ".join(bad) or "leg held")
+    # §4.5-g H-6 (PO-20): the leg reads tcp by role. With the dst run dropped, a tcp source that validate admits meets
+    # a cell that reads not implemented; and validate admitting a dst (the sonic-vm provider patched in memory with
+    # tcp implemented, against the unpatched catalogue) is reported too.
+    bad, _o = leg_po10(cat, drop_dst=True)
+    check("N P10 PO-20 with tcp's dst run dropped, tcp is reported", any(b.startswith("tcp:") for b in bad),
+          "; ".join(bad) or "leg held")
+    _p20 = M.NOS_PROVIDERS[SONIC_TYPE]
+    with registry_with(**{SONIC_TYPE: dataclasses.replace(_p20, capabilities=dict(_p20.capabilities, tcp=T.impl()))}):
+        bad, _o = leg_po10(cat)
+    check("N P10 PO-20 validate admitting a tcp dst on the sonic-vm node is reported against the catalogue",
+          any(b.startswith("tcp:") for b in bad), "; ".join(bad) or "leg held")
 
     # P11
     bad, n = leg_po11(cat, engine_source)

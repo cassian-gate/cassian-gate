@@ -29,8 +29,10 @@ Ruled cases (carry-forward note §5):
       now VALIDATES: its src gate is capability-derived and sonic-vm declares the
       type IMPL (H1-b1). Type-gate-first ordering stays pinned by case (g).
   (c) ping `src` on a vm node   -> RUNTIME-gate message.
-  (d) tcp `src` on a vm node    -> RUNTIME-gate message.
-  (e) tcp `dst` on a vm node    -> RUNTIME-gate message (the listener; C-4 leg).
+  (d) [FLIPPED, §4.5-g WI-12, R-1, H-5] tcp `src` on a vm node now VALIDATES:
+      the provider declares the source-role token tcp_src (PO-19).
+  (e) tcp `dst` on a vm node    -> RUNTIME-gate message (the listener; C-4 leg),
+      carrying the provider's tcp message (R-2).
   (f) route_prefix via `on:`    -> RUNTIME-gate message. Addendum #2. Pins the
       on->src backfill dependency, as (a) pins node->src. Since H1-b3 script 2b-i
       the case un-declares route_prefix on sonic-vm for its own duration (founder
@@ -41,8 +43,8 @@ Ruled cases (carry-forward note §5):
 
 Additional obligations:
   P-13     each runtime-gate rejection carries DC §13 (a) what / (b) where /
-           (c) what-would-be-valid, names the kind and the node, and states the
-           capability is UNSUPPORTED (not broken).
+           (c) what-would-be-valid, names the kind and the node, and states it
+           is refused, with a reason (not broken).
   P-CARVE  ping `dst` / `to` / `to_ip` against a vm node are NOT gated.
   P-IP     IP-literal references are never gated.
   P-MAP    map-resolved references only: an undeclared name is not gated here
@@ -57,6 +59,18 @@ Additional obligations:
            prefixes; FRR, route_present, non-stock and IPv6 prefixes unaffected;
            the decision moves with the declaration; the committed fixture
            topologies/sonic-route-absent-stock.yaml is what fires.
+  PO-19    §4.5-g WI-12 (R-1, R-2, R-7, H-5; REQ-45G-42 to -44; handover
+           §15.1): the gate reads tcp by role -- a sonic-vm `src` is admitted
+           on tcp_src; a `dst` (and its alias `to`) is refused with the
+           provider's tcp message; interface_state written with `node:` is
+           refused naming `node`, reading "an invariant" and carrying the
+           provider's message; an undeclared type is refused with the
+           generated reason; no message carries the launcher sentence; the
+           derived list reads tcp as a destination-only refusal; a provider
+           planted in memory with tcp implemented admits both roles, and one
+           without tcp_src refuses a tcp source. Coverage limit (PBE-P2-8):
+           the text legs read the message validate raises; a paraphrase of a
+           reason elsewhere is not read.
 
 Exit 0 on all-pass; exit 1 on any failed assertion.
 """
@@ -116,8 +130,8 @@ def check(name, cond):
 
 
 def _is_runtime_gate(msg):
-    """The runtime gate's identifying content (not the frr type gate's)."""
-    return "resolved runtime is 'vm'" in msg and "NOT SUPPORTED in this release" in msg
+    """The runtime gate's identifying content (not the frr type gate's): T-5's template (§4.5-g WI-12)."""
+    return "is a vm-runtime node of type" in msg and "; this is refused. Why: " in msg
 
 
 def main():
@@ -131,7 +145,10 @@ def main():
     check("(a) interface_state via node: on vm node rejected", a_o == "die")
     check("(a) rejection is the RUNTIME gate (proves node->src backfill dependency)",
           _is_runtime_gate(a_m))
-    check("(a) message names the kind", "invariant test references" in a_m)
+    check("(a) message names the kind, reading 'an invariant' (REQ-45G-44)",
+          "an invariant test of type 'interface_state' has" in a_m)
+    check("(a) PO-19 the field is the one the operator wrote, node, not the back-filled src (REQ-45G-44)",
+          "has 'node: s1'" in a_m and "Valid: give 'node' a node" in a_m and "'src: s1'" not in a_m)
     check("(a) message names the node", "'s1'" in a_m)
 
     # ---------------------------------------------------------------- ruled case (b) [FLIPPED]
@@ -155,12 +172,12 @@ def main():
     check("(c) ping src on vm node now VALIDATES (handoff to delivered dispatch)", c_o == "ok")
 
     # ---------------------------------------------------------------- ruled case (d)
+    # §4.5-g WI-12 (R-1, H-5; REQ-45G-42): FLIPPED. The provider declares the source-role token tcp_src, so a
+    # tcp test from the vm node validates; the engine runs it by the guest probe.
     d_o, d_m = _validate({
         "name": "tcp-vm-src", "kind": "tcp", "src": "s1", "dst": "r1", "port": 443,
     })
-    check("(d) tcp src on vm node rejected", d_o == "die")
-    check("(d) rejection is the RUNTIME gate", _is_runtime_gate(d_m))
-    check("(d) message names src", "references src node 's1'" in d_m)
+    check("(d) PO-19 tcp src on vm node now VALIDATES (tcp_src declared)", d_o == "ok")
 
     # ---------------------------------------------------------------- ruled case (e)
     e_o, e_m = _validate({
@@ -168,7 +185,10 @@ def main():
     })
     check("(e) tcp dst (listener) on vm node rejected", e_o == "die")
     check("(e) rejection is the RUNTIME gate", _is_runtime_gate(e_m))
-    check("(e) message names dst", "references dst node 's1'" in e_m)
+    check("(e) message names dst", "has 'dst: s1'" in e_m and "Valid: give 'dst' a node" in e_m)
+    check("(e) PO-19 the source role is named as valid for the node type",
+          "Valid: give 'dst' a node whose resolved runtime is 'container'; a 'sonic-vm' node may be "
+          "the test's src. " in e_m)
 
     # ---------------------------------------------------------------- ruled case (f)
     # route_prefix declared via `on:` -- the alias the shipped gate's (src|from) read
@@ -194,7 +214,7 @@ def main():
     check("(f) route_prefix via on: on vm node rejected", f_o == "die")
     check("(f) rejection is the RUNTIME gate (proves on->src backfill dependency)",
           _is_runtime_gate(f_m))
-    check("(f) message names the kind", "route_prefix test references" in f_m)
+    check("(f) message names the kind and the field written (on)", "a route_prefix test has 'on: s1'" in f_m)
     check("(f) message names the node", "'s1'" in f_m)
     fa_o, fa_m = _validate({
         "name": "rp-vm-ok", "kind": "route_prefix", "on": "s1", "prefix": "10.0.0.0/24",
@@ -223,20 +243,22 @@ def main():
 
     # ---------------------------------------------------------------- P-13
     # DC v2.1 §13 (a)/(b)/(c) are non-negotiable for hard-fail rejection of
-    # authoritative input. Asserted on the tcp case (d) -- a still-gated kind
-    # carrying the SAME one-template runtime-gate message (ping left the gate).
+    # authoritative input. Asserted on the tcp case (e): since §4.5-g WI-12 a tcp
+    # source on a sonic-vm node runs (case (d)), and the destination stays refused,
+    # with T-5's one template.
     check("P-13 (a) what: names the offending reference and its runtime",
-          "references src node 's1', whose resolved runtime is 'vm'" in d_m)
-    check("P-13 (a) what: states UNSUPPORTED, not broken",
-          "NOT SUPPORTED in this release" in d_m and "broken" not in d_m)
+          "has 'dst: s1', and 's1' is a vm-runtime node of type 'sonic-vm'" in e_m)
+    check("P-13 (a) what: states it is refused, with a reason, not broken",
+          "; this is refused. Why: " in e_m and "broken" not in e_m)
     check("P-13 (b) where: names the input locus",
-          "tests[1] (tcp-vm-src)" in d_m)
+          "tests[1] (tcp-vm-dst)" in e_m)
     check("P-13 (c) valid: names the corrective action",
-          "Valid: give src a node whose resolved runtime is 'container'" in d_m)
+          "Valid: give 'dst' a node whose resolved runtime is 'container'" in e_m)
     check("P-13 (c) valid: cites the contract clause defining validity",
-          "DC v2.1 §10" in d_m)
-    check("P-13 explains WHY the verdict would be wrong (engineer-first)",
-          "vrnetlab launcher" in d_m and "wrong entity" in d_m)
+          "DC v2.1 §10" in e_m)
+    check("P-13 explains WHY in the provider's words, not the launcher sentence (R-7)",
+          "Why: a tcp test runs from a sonic-vm node" in e_m and "vrnetlab launcher" not in e_m
+          and "wrong entity" not in e_m)
 
     # ---------------------------------------------------------------- P-CARVE
     # ping dst/to/to_ip are addressing only -- dataplane ICMP to a vm node is
@@ -269,7 +291,9 @@ def main():
     check("P-ALIAS ping 'from' on vm now validates (ping left the gate)", al1_o == "ok")
     al2_o, al2_m = _validate({"name": "tcp-to-vm", "kind": "tcp", "src": "r1",
                               "to": "s1", "port": 443})
-    check("P-ALIAS tcp 'to' alias is read", al2_o == "die" and _is_runtime_gate(al2_m))
+    check("P-ALIAS tcp 'to' alias is read, and named as the operator wrote it (PO-19)",
+          al2_o == "die" and _is_runtime_gate(al2_m) and "has 'to: s1'" in al2_m
+          and "Valid: give 'to' a node" in al2_m)
 
     # ---------------------------------------------------------------- P-NR
     nr1_o, _ = _validate({"name": "ping-ok", "kind": "ping", "src": "r1", "dst": "r2"})
@@ -285,9 +309,64 @@ def main():
     check("P-NR container route_prefix via on: still validates", nr4_o == "ok")
 
     # ---------------------------------------------------------------- P-DET
-    dt1_o, dt1_m = _validate({"name": "tcp-vm-src", "kind": "tcp", "src": "s1", "dst": "r1", "port": 443})
-    dt2_o, dt2_m = _validate({"name": "tcp-vm-src", "kind": "tcp", "src": "s1", "dst": "r1", "port": 443})
-    check("P-DET deterministic rejection message", dt1_m == dt2_m and dt1_m == d_m)
+    dt1_o, dt1_m = _validate({"name": "tcp-vm-dst", "kind": "tcp", "src": "r1", "dst": "s1", "port": 443})
+    dt2_o, dt2_m = _validate({"name": "tcp-vm-dst", "kind": "tcp", "src": "r1", "dst": "s1", "port": 443})
+    check("P-DET deterministic rejection message", dt1_o == "die" and dt1_m == dt2_m and dt1_m == e_m)
+
+    # ---------------------------------------------------------------- PO-19
+    # §4.5-g WI-12 (R-1, R-2, R-7, H-5; REQ-45G-42 to -44; handover §15.1): the gate reads tcp by role, and its one
+    # message gives the provider's own reason. Coverage limit (PBE-P2-8): the text legs read the message validate
+    # raises; a paraphrase of a reason elsewhere is not read.
+    from cassian_nos_types import CAP_IMPL as _P19_IMPL, CAP_UNSUP as _P19_UNSUP
+    from cassian_nos_types import capability_for as _p19_cap, impl as _p19_impl
+    _p19 = cm.NOS_PROVIDERS["sonic-vm"]
+    # The declarations themselves: capability_for answers UNSUP with a generated message for a token the provider
+    # does not declare, so it cannot tell a declared refusal from an undeclared one.
+    _p19_dt, _p19_di = _p19.capabilities.get("tcp"), _p19.capabilities.get("interface_state")
+    _p19_tcp = (_p19_dt.message if _p19_dt is not None else "") or ""
+    _p19_ifs = (_p19_di.message if _p19_di is not None else "") or ""
+    check("PO-19 the provider declares tcp and interface_state unsupported with a message, and tcp_src implemented",
+          bool(_p19_tcp) and bool(_p19_ifs) and _p19_dt.state == _P19_UNSUP and _p19_di.state == _P19_UNSUP
+          and _p19_cap(_p19, "tcp_src").state == _P19_IMPL)
+    check("PO-19 a tcp dst refusal carries the provider's tcp message (R-2; REQ-45G-43)",
+          bool(_p19_tcp) and ("Why: %s. " % _p19_tcp) in e_m)
+    check("PO-19 the alias 'to' refusal carries the provider's tcp message",
+          bool(_p19_tcp) and ("Why: %s. " % _p19_tcp) in al2_m)
+    check("PO-19 interface_state via node: carries the provider's interface_state message (REQ-45G-44)",
+          bool(_p19_ifs) and ("Why: %s. " % _p19_ifs) in a_m)
+    _p19_u_o, _p19_u_m = _validate({"name": "emv-vm", "kind": "invariant", "type": "evpn_mac_route_valid",
+                                    "src": "s1", "prefix": "10.0.0.0/24", "dst": "10.0.0.1",
+                                    "neighbor": "2.2.2.2", "interface": "eth1", "peer": "r1",
+                                    "mac": "aa:bb:cc:dd:ee:ff", "vni": 100, "vtep": "10.0.0.9"})
+    check("PO-19 a type the provider does not declare is refused with the generated reason",
+          "evpn_mac_route_valid" not in _p19.capabilities and _p19_u_o == "die" and _is_runtime_gate(_p19_u_m)
+          and "Why: node type 'sonic-vm' does not implement evpn_mac_route_valid. " in _p19_u_m
+          and "an invariant test of type 'evpn_mac_route_valid' has 'src: s1'" in _p19_u_m)
+    check("PO-19 no refusal carries the launcher sentence (R-7)",
+          all("vrnetlab launcher" not in _m and "Container exec reaches" not in _m and "wrong entity" not in _m
+              for _m in (a_m, e_m, f_m, al2_m, _p19_u_m)))
+    check("PO-19 the derived list reads tcp as a destination-only refusal",
+          "refuses, per its provider's declarations: tests tcp to a node of this type;" in e_m)
+    _p19_saved = dict(_p19.capabilities)
+    _p19_both = _p19_nosrc = False
+    try:
+        _p19.capabilities["tcp"] = _p19_impl()  # a provider with tcp implemented admits both roles
+        _p19_s = _validate({"name": "p19-src", "kind": "tcp", "src": "s1", "dst": "r1", "port": 443})[0]
+        _p19_d = _validate({"name": "p19-dst", "kind": "tcp", "src": "r1", "dst": "s1", "port": 443})[0]
+        _p19_both = _p19_s == "ok" and _p19_d == "ok"
+        _p19.capabilities.clear()
+        _p19.capabilities.update(_p19_saved)
+        _p19.capabilities.pop("tcp_src", None)  # without tcp_src a tcp source is refused again
+        _p19_n_o, _p19_n_m = _validate({"name": "p19-nosrc", "kind": "tcp", "src": "s1", "dst": "r1",
+                                        "port": 443})
+        _p19_nosrc = (_p19_n_o == "die" and _is_runtime_gate(_p19_n_m) and "has 'src: s1'" in _p19_n_m
+                      and "declarations: tests tcp;" in _p19_n_m)
+    finally:
+        _p19.capabilities.clear()
+        _p19.capabilities.update(_p19_saved)
+    check("PO-19 a provider planted with tcp implemented admits a tcp test in both roles", _p19_both)
+    check("PO-19 without tcp_src a tcp source is refused, and the derived list reads plain tcp", _p19_nosrc)
+    check("PO-19 provider capabilities restored", dict(_p19.capabilities) == _p19_saved)
 
     # ---------------------------------------------------------------- P-EC (error content)
     # REQ-45a-4b/-8: the readiness error classes and the copy-UNSUP text shipped in
@@ -402,11 +481,15 @@ def main():
         check("Q25 (a) %s on vm node VALIDATES (declared IMPL)" % _k, _o == "ok" and _impl(_k))
 
     # (b) one case per still-gated kind: REJECT with the DERIVED text.
+    # §4.5-g WI-12 (T-5): the list reads "Node type '<type>' refuses, per its provider's declarations", and tcp
+    # reads "tcp to a node of this type" when the type admits a tcp source (tcp or tcp_src declared IMPL).
     _def_kinds = [k for k in ("tcp", "bgp_neighbor", "route_prefix") if not _impl(k)]
+    _src_ok = _impl("tcp") or _impl("tcp_src")
+    def _shown(ks):
+        return [("tcp to a node of this type" if k == "tcp" and _src_ok else k) for k in ks]
     _def_types = [ty for ty in cm._INVARIANT_TYPES if not _impl(ty)]
-    _clause = ("on node type 'sonic-vm' the deferred ones, derived from its provider's "
-               "capability declarations, are: tests %s; invariant types %s "
-               % (", ".join(_def_kinds), ", ".join(_def_types)))
+    _clause = ("Node type 'sonic-vm' refuses, per its provider's declarations: tests %s; invariant types %s "
+               % (", ".join(_shown(_def_kinds)), ", ".join(_def_types)))
     check("Q25 (b) still-gated set is non-empty and excludes every flipped kind",
           _def_kinds and _def_types and not (set(_flip) & set(_def_kinds + _def_types)))
     for _ty in _def_types:
@@ -418,27 +501,25 @@ def main():
                             "mac": "aa:bb:cc:dd:ee:ff", "vni": 100, "vtep": "10.0.0.9"})
         check("Q25 (b) %s on vm node REJECTED" % _ty,
               _o == "die" and ((_is_runtime_gate(_m) and _clause in _m) or "requires" in _m))
-    for _nm, _m in (("tcp (d)", d_m), ("interface_state (a)", a_m)):
+    for _nm, _m in (("tcp (e)", e_m), ("interface_state (a)", a_m)):
         check("Q25 (b) %s carries the derived deferred clause" % _nm, _clause in _m)
     # Case (f) ran with route_prefix un-declared (Decision 3 = (i)): its clause is the
     # one derived under that declaration -- the text moves with the declaration.
     _def_kinds_f = [k for k in ("tcp", "bgp_neighbor", "route_prefix")
                     if not _impl(k) or k == "route_prefix"]
-    _clause_f = ("on node type 'sonic-vm' the deferred ones, derived from its provider's "
-                 "capability declarations, are: tests %s; invariant types %s "
-                 % (", ".join(_def_kinds_f), ", ".join(_def_types)))
+    _clause_f = ("Node type 'sonic-vm' refuses, per its provider's declarations: tests %s; invariant types %s "
+                 % (", ".join(_shown(_def_kinds_f)), ", ".join(_def_types)))
     check("Q25 (b) route_prefix (f) carries the clause derived under its in-case declaration",
           _clause_f in f_m)
     def _listed(msg):
         """Parse the derived clause into tokens -- never a substring test
         ('route_present' is a substring of 'evpn_mac_route_present')."""
-        tail = msg.split("deferred ones, derived from its provider's capability "
-                         "declarations, are: tests ", 1)[-1].split(" (DC v2.1", 1)[0]
+        tail = msg.split("refuses, per its provider's declarations: tests ", 1)[-1].split(" (DC v2.1", 1)[0]
         kinds, _, types = tail.partition("; invariant types ")
         return ([x.strip() for x in kinds.split(",")], [x.strip() for x in types.split(",")])
-    _lk, _lt = _listed(d_m)
+    _lk, _lt = _listed(e_m)
     check("Q25 (b) derived clause names no flipped kind (token-parsed)",
-          _lk == _def_kinds and _lt == _def_types and not (set(_flip) & set(_lk + _lt)))
+          _lk == _shown(_def_kinds) and _lt == _def_types and not (set(_flip) & set(_lk + _lt)))
 
     # (b)-NV: the text and the decision move WITH the declaration, both directions.
     _tm_pool = [ty for ty in cm._INVARIANT_TYPES if not _impl(ty) and ty != "ospf_neighbor_up"]

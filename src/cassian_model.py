@@ -3490,26 +3490,44 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                 def _eig_impl(_tok, _p=_eig_prov):
                     return _p is not None and capability_for(_p, _tok).state == CAP_IMPL
 
-                if _eig_impl(_eig_token):
+                # §4.5-g WI-12 (BR-16; R-1, R-2; REQ-45G-42, -43): a tcp source is admitted when the provider declares
+                # tcp or its source-role token tcp_src implemented, a tcp destination only when it declares tcp, and
+                # every other reference by its own token, as before.
+                _eig_src_ok = _eig_impl("tcp") or _eig_impl("tcp_src")
+                if _eig_impl(_eig_token) or (_eig_kind == "tcp" and _eig_field == "src" and _eig_src_ok):
                     continue
+                # §4.5-g WI-12 (T-5, BR-17; R-7; REQ-45G-44): one message with DC §13's (a) what was wrong, (b) where in
+                # the input, as the test and the field as the operator wrote it (the alias the backfill read, else the
+                # field), and (c) what would be valid; the reason is the provider's own message for the token, or a
+                # generated one for a token it does not declare; the refused lists derive from its declarations, tcp
+                # read as a destination-only refusal where the type admits a tcp source.
+                _eig_wrote = next(
+                    (_a for _a in (("node", "on", "from") if _eig_field == "src" else ("to",))
+                     if _a in t and str(t.get(_a) or "").strip() == _eig_name),
+                    _eig_field,
+                )
+                _eig_decl = _eig_prov.capabilities.get(_eig_token) if _eig_prov is not None else None
+                _eig_why = (
+                    _eig_decl.message if _eig_decl is not None and _eig_decl.message
+                    else f"node type {_eig_ntype!r} does not implement {_eig_token}"
+                )
                 _eig_def_kinds = [
-                    _k for _k in _eig_set if _k != "invariant" and not _eig_impl(_k)
+                    "tcp to a node of this type" if _k == "tcp" and _eig_src_ok else _k
+                    for _k in _eig_set if _k != "invariant" and not _eig_impl(_k)
                 ]
                 _eig_def_types = [_ty for _ty in _INVARIANT_TYPES if not _eig_impl(_ty)]
+                _eig_art = "an" if _eig_kind[:1] in ("a", "e", "i", "o", "u") else "a"
+                _eig_of = f" of type {_eig_token!r}" if _eig_kind == "invariant" else ""
+                _eig_role = (
+                    f"; a {_eig_ntype!r} node may be the test's src"
+                    if _eig_kind == "tcp" and _eig_field == "dst" and _eig_src_ok else ""
+                )
                 die(
-                    f"{_eig_ctx}: {_eig_kind} test references {_eig_field} node "
-                    f"{_eig_name!r}, whose resolved runtime is 'vm'; running a "
-                    f"{_eig_kind} test against a vm-runtime node is NOT SUPPORTED in "
-                    f"this release. Container exec reaches the vrnetlab launcher "
-                    f"container, not the guest NOS, so the verdict would describe the "
-                    f"wrong entity. Valid: give {_eig_field} a node whose resolved "
-                    f"runtime is 'container'. vm-runtime nodes support lifecycle "
-                    f"(up/status/down), node readiness, ping tests (executed against "
-                    f"the guest), and each test kind and invariant type their NOS "
-                    f"provider declares implemented; on node type {_eig_ntype!r} the "
-                    f"deferred ones, derived from its provider's capability "
-                    f"declarations, are: tests {', '.join(_eig_def_kinds) or 'none'}; "
-                    f"invariant types {', '.join(_eig_def_types) or 'none'} "
+                    f"{_eig_ctx}: {_eig_art} {_eig_kind} test{_eig_of} has '{_eig_wrote}: {_eig_name}', and "
+                    f"{_eig_name!r} is a vm-runtime node of type {_eig_ntype!r}; this is refused. Why: {_eig_why}. "
+                    f"Valid: give '{_eig_wrote}' a node whose resolved runtime is 'container'{_eig_role}. "
+                    f"Node type {_eig_ntype!r} refuses, per its provider's declarations: tests "
+                    f"{', '.join(_eig_def_kinds) or 'none'}; invariant types {', '.join(_eig_def_types) or 'none'} "
                     f"(DC v2.1 §10, 'Model vs runtime backend')."
                 )
 

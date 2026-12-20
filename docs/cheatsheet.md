@@ -715,39 +715,41 @@ nodes:
 
 File copy on vm nodes: guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
 
-Example of an unsupported test kind (tcp on a vm node):
+Example of a refused reference (a tcp test whose destination is a vm node; handover E-1):
 
 ```yaml
+name: tcp-to-vm
+
 nodes:
+  - name: r1
+    type: frr
   - name: s1
     type: sonic-vm
     runtime: vm
-    image: <vrnetlab-built image>
+    image: ghcr.io/cassian-gate/sonic-vm:202405
+
+links:
+  - endpoints: ["r1:eth1", "s1:eth1"]
 
 tests:
-  - name: reach
+  - name: tcp_to_s1
     kind: tcp
-    src: s1
-    to: 10.0.0.1
+    src: r1
+    dst: s1
     port: 179
 ```
 
-Expected outcome (message abridged):
+Expected outcome (`cassian validate`, measured):
 
 ```text
-ERROR: tests[1] (reach): tcp test references src node 's1', whose resolved runtime
-is 'vm'; running a tcp test against a vm-runtime node is NOT SUPPORTED in this
-release. ... Valid: give src a node whose resolved runtime is 'container'. vm-runtime
-nodes support lifecycle (up/status/down), node readiness, ping tests (executed against
-the guest), and each test kind and invariant type their NOS provider declares
-implemented; on node type 'sonic-vm' the deferred ones, derived from its provider's
-capability declarations, are: tests tcp; invariant types ... (DC v2.1 §10, ...).
+ERROR: tests[1] (tcp_to_s1): a tcp test has 'dst: s1', and 's1' is a vm-runtime node of type 'sonic-vm'; this is refused. Why: a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's listener with nc on the destination node, and the SONiC guest has no nc. Valid: give 'dst' a node whose resolved runtime is 'container'; a 'sonic-vm' node may be the test's src. Node type 'sonic-vm' refuses, per its provider's declarations: tests tcp to a node of this type; invariant types evpn_mac_route_valid, ospf_neighbor_up, interface_state (DC v2.1 §10, 'Model vs runtime backend').
 exit code: 2
 ```
 
-The deferred list is **derived** from the node's provider capability declarations,
-not maintained by hand. For `sonic-vm` the implemented set is currently `bgp_neighbor`
-and `route_prefix` tests and the invariant types `bgp_session_up`,
+The list of what a node type refuses is **derived** from its provider's capability
+declarations, not maintained by hand. For `sonic-vm` the implemented set is currently
+`bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node, and the
+invariant types `bgp_session_up`,
 `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`,
 `route_present`, `route_absent`, `route_advertised_to`,
 `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`,
@@ -755,7 +757,7 @@ and `route_prefix` tests and the invariant types `bgp_session_up`,
 explicit `runtime: container` is rejected at validation (exit 2): set `runtime: vm`,
 or omit it.
 
-Meaning: for the gated kinds, container exec would reach the vrnetlab launcher container, not the guest NOS, so a verdict from it would describe the wrong entity. A ping does not have this problem -- it is executed against the guest and is supported.
+Meaning: the node's provider does not declare the check in that place, and the message gives the provider's own reason: here, Cassian starts a `tcp` test's listener with `nc` on the destination node, and the SONiC guest has no `nc`. A `tcp` test or a ping whose `src` is a `sonic-vm` node runs: it is executed against the guest.
 
 Which references are rejected:
 
