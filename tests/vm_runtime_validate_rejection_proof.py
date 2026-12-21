@@ -71,12 +71,33 @@ Additional obligations:
            without tcp_src refuses a tcp source. Coverage limit (PBE-P2-8):
            the text legs read the message validate raises; a paraphrase of a
            reason elsewhere is not read.
+  PO-21    §4.5-g WI-14 (amendment 01; 45G-S13-R2 to -R4, 45G-S14-R2, -R3;
+           REQ-45G-51 to -53; BR-23, BR-24): outside the tests, a sonic-vm
+           node refuses the fault prefix_blackhole, a packet capture whose
+           target names it (`node`, `a` or `b`; pcap_start and pcap_stop), and,
+           in generated mode, each routing key Cassian does not render there
+           (bgp.route_maps, a neighbour's route_map_in, ospf, static_routes,
+           every networks entry but the node's own loopback). Each refusal
+           exits 2 and is T-15's, T-16's or T-17's text whole, with the ratified
+           reason, pinned here as a literal; the same input on a container
+           node is admitted; a token planted as implemented admits its forms,
+           and one taken away still refuses them. Admitted: the own loopback
+           in three spellings, empty keys, a preconfigured node with every
+           key, a pcap_stop with no target. Three forms also run through
+           `cassian validate`. Coverage limits (PBE-P2-8): the forms are the
+           ones the amendment names, listed by hand; a routing key added to the
+           FRR generator later is not found here. That a refusal precedes
+           `up`'s destroy step (BR-25) is read from the code, not run.
 
 Exit 0 on all-pass; exit 1 on any failed assertion.
 """
+import contextlib
 import copy
+import io
 import os
+import subprocess
 import sys
+import tempfile
 
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _SRC = os.path.join(os.path.dirname(_HERE), "src")
@@ -132,6 +153,195 @@ def check(name, cond):
 def _is_runtime_gate(msg):
     """The runtime gate's identifying content (not the frr type gate's): T-5's template (§4.5-g WI-12)."""
     return "is a vm-runtime node of type" in msg and "; this is refused. Why: " in msg
+
+
+# ---------------------------------------------------------------- PO-21 (§4.5-g WI-14)
+# The ratified reasons (amendment 01 §6), one per token. Literals: the provider is held to them, not read for them.
+W14_REASONS = {
+    "prefix_blackhole": "the fault installs a kernel blackhole route on the node, and the SONiC guest does not permit "
+                        "that to the account Cassian Gate uses",
+    "packet_capture": "Cassian Gate runs tcpdump in the node's launcher container, and the SONiC launcher has no tcpdump, "
+                      "so nothing would be captured",
+    "networks": "Cassian Gate renders no networks entry on a SONiC node; the guest advertises the node's own loopback by "
+                "itself, so only that entry is accepted",
+    "route_maps": "Cassian Gate renders no route map on a SONiC node",
+    "ospf": "OSPF on SONiC is not supported in this release",
+    "static_routes": "Cassian Gate renders no static route on a SONiC node",
+}
+_W14_RM = [{"name": "RM1", "entries": [{"seq": 10, "action": "permit", "set": {"med": 50}}]}]
+_W14_ROUTE = [{"prefix": "203.0.113.0/24", "via": "10.0.0.1"}]
+
+
+def _w14_topo(scenario=None, on="s1", **keys):
+    """r1 (frr) -- s1 (sonic-vm), r1 -- h1 (host), s1 -- h2 (host); `keys` go on the node named `on`."""
+    td = {
+        "name": "w14-refusals",
+        "nodes": [
+            {"name": "r1", "type": "frr", "asn": 65071, "router_id": "192.0.2.71",
+             "bgp": {"neighbors": [{"peer": "s1", "remote_as": 65072}]}},
+            {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": _VM_IMAGE, "asn": 65072,
+             "router_id": "192.0.2.72", "bgp": {"neighbors": [{"peer": "r1", "remote_as": 65071}]}},
+            {"name": "h1", "type": "host"},
+            {"name": "h2", "type": "host"},
+        ],
+        "links": [{"endpoints": ["r1:eth1", "s1:eth1"]}, {"endpoints": ["r1:eth2", "h1:eth1"]},
+                  {"endpoints": ["h2:eth1", "s1:eth2"]}],
+        "tests": [],
+    }
+    if scenario is not None:
+        td["scenarios"] = [{"id": "w14", "steps": [scenario]}]
+    node = next(n for n in td["nodes"] if n["name"] == on)
+    for k, v in keys.items():
+        if v is _DROP:
+            node.pop(k, None)
+        elif k == "bgp":
+            node["bgp"] = dict(node.get("bgp") or {}, **v)
+        else:
+            node[k] = v
+    return td
+
+
+_DROP = object()
+
+
+def _w14(td, topo_path=None):
+    """(exit code or None, what validate prints): cmd_validate's three seams in its order, die() printing as it does
+    outside --json, so the code each die passes is read (cmd_validate itself maps 1 to 2; `up` does not)."""
+    import cassian_tests as _ct
+    td = copy.deepcopy(td)
+    prev, _cc._QUIET_DIE = _cc._QUIET_DIE, False
+    err = io.StringIO()
+    try:
+        with contextlib.redirect_stderr(err):
+            cm.ensure_valid_topology(td)
+            _ct.validate_scenarios(cm.resolve_topology(td, topo_path=topo_path))
+        return (None, "")
+    except SystemExit as e:
+        return (e.code, err.getvalue())
+    finally:
+        _cc._QUIET_DIE = prev
+
+
+def _w14_scenario_cases():
+    """(label, step on the sonic-vm node, the same step between container nodes, token, the message whole)."""
+    def t15(ref):
+        return ("ERROR: scenario 'w14' step[1].fault.prefix_blackhole: '%s' names a node of type 'sonic-vm', where this "
+                "fault is refused. Why: %s. Valid: give 'node' a node whose resolved runtime is 'container'.\n"
+                % (ref, W14_REASONS["prefix_blackhole"]))
+
+    def t16(action, ref):
+        return ("ERROR: scenario 'w14' step[1].%s.target: '%s' names a node of type 'sonic-vm', where packet capture is "
+                "refused. Why: %s. Valid: capture on a 'host' node, by 'node' and 'iface'.\n"
+                % (action, ref, W14_REASONS["packet_capture"]))
+    hole = lambda n: {"fault": {"prefix_blackhole": {"node": n, "prefix": "203.0.113.0/24"}}}
+    yield ("fault prefix_blackhole", hole("s1"), hole("r1"), "prefix_blackhole", t15("node: s1"))
+    for act in ("pcap_start", "pcap_stop"):
+        cap = lambda _act=act, **target: {_act: {"target": target}}
+        yield (act + " by node", cap(node="s1", iface="eth1"), cap(node="h1", iface="eth1"), "packet_capture",
+               t16(act, "node: s1"))
+        yield (act + " by link, end a", cap(a="s1", b="r1"), cap(a="r1", b="h1"), "packet_capture", t16(act, "a: s1"))
+        yield (act + " by link, end b", cap(a="r1", b="s1"), cap(a="h1", b="r1"), "packet_capture", t16(act, "b: s1"))
+        yield (act + " by link with interfaces", cap(a="r1", b="s1", a_if="eth1", b_if="eth1"),
+               cap(a="r1", b="h1", a_if="eth2", b_if="eth1"), "packet_capture", t16(act, "b: s1"))
+
+
+def _w14_key_cases():
+    """(label, keys on the sonic-vm node, the same keys on a container node, token, the message whole)."""
+    fix = "remove it, or set sonic_mode: preconfigured and supply the node's complete config_db.json."
+
+    def t17(key, token, valid=fix):
+        return ("ERROR: Topology invalid: node 's1': '%s' is refused on a 'sonic-vm' node whose configuration Cassian Gate "
+                "generates. Why: %s. Valid: %s\n" % (key, W14_REASONS[token], valid))
+    own = "list only the node's own loopback, 192.0.2.72/32, or " + fix
+    ospf = {"area": 0, "networks": ["10.0.0.0/24"]}
+    maps_in = lambda peer, asn: {"neighbors": [{"peer": peer, "remote_as": asn},
+                                               {"peer": peer, "remote_as": asn, "ipv4_unicast": {"route_map_in": "RM1"}}]}
+    yield ("bgp.route_maps", dict(bgp={"route_maps": _W14_RM}), dict(on="r1", bgp={"route_maps": _W14_RM}), "route_maps",
+           t17("bgp.route_maps", "route_maps"))
+    yield ("a neighbour's route_map_in", dict(bgp=maps_in("r1", 65071)), dict(on="r1", bgp=maps_in("s1", 65072)),
+           "route_maps", t17("bgp.neighbors[2].ipv4_unicast.route_map_in", "route_maps"))
+    yield ("ospf", dict(ospf=ospf), dict(on="r1", ospf=ospf), "ospf", t17("ospf", "ospf"))
+    yield ("static_routes", dict(static_routes=_W14_ROUTE), dict(on="h1", static_routes=_W14_ROUTE), "static_routes",
+           t17("static_routes", "static_routes"))
+    yield ("a networks entry beyond the loopback", dict(networks=["192.0.2.72/32", "203.0.113.0/24"]),
+           dict(on="r1", networks=["192.0.2.71/32", "203.0.113.0/24"]), "networks",
+           t17("networks: 203.0.113.0/24", "networks", own))
+
+
+def po21():
+    sp = cm.NOS_PROVIDERS["sonic-vm"]
+    from cassian_nos_types import impl as _impl_tok
+    cases = [(l, _w14_topo(s), _w14_topo(c), tok, m) for l, s, c, tok, m in _w14_scenario_cases()]
+    cases += [(l, _w14_topo(**k), _w14_topo(**c), tok, m) for l, k, c, tok, m in _w14_key_cases()]
+    check("PO-21 the forms cover every token pinned here, and the provider declares each with its ratified reason",
+          {c[3] for c in cases} == set(W14_REASONS)
+          and all(sp.capabilities.get(t) is not None and sp.capabilities[t].message == m for t, m in W14_REASONS.items()))
+    check("PO-21 the topology the forms are put on is admitted without them", _w14(_w14_topo()) == (None, ""))
+    saved = dict(sp.capabilities)
+    for label, vm, container, tok, want in cases:
+        got = _w14(vm)
+        check("PO-21 %s on the sonic-vm node: refused, exit 2, the ratified text whole" % label, got == (2, want))
+        check("PO-21 %s between container nodes: admitted (the controlled difference)" % label,
+              _w14(container) == (None, ""))
+        try:
+            sp.capabilities[tok] = _impl_tok()
+            planted = _w14(vm)
+            sp.capabilities.pop(tok)
+            undeclared = _w14(vm)
+        finally:
+            sp.capabilities.clear()
+            sp.capabilities.update(saved)
+        check("PO-21 %s: admitted once the provider declares %s implemented" % (label, tok), planted == (None, ""))
+        check("PO-21 %s: still refused, exit 2, when the provider does not declare %s (deny-by-default)" % (label, tok),
+              undeclared[0] == 2 and "capability '%s' is not declared by NOS provider 'sonic-vm'" % tok in undeclared[1])
+    check("PO-21 provider capabilities restored", dict(sp.capabilities) == saved)
+
+    for entry in ("192.0.2.72/32", " 192.0.2.72/32 ", "192.0.2.72"):
+        check("PO-21 the node's own loopback as %r is admitted (BR-24: compared as a network)" % entry,
+              _w14(_w14_topo(networks=[entry])) == (None, ""))
+    for entry in ("192.0.2.73/32", "192.0.2.72/24", "192.0.2.0/24", "nonsense", 0):
+        code, msg = _w14(_w14_topo(networks=[entry]))
+        check("PO-21 the networks entry %r is refused and named" % (entry,), code == 2 and "'networks: %s'" % entry in msg)
+    code, msg = _w14(_w14_topo(networks=["192.0.2.72/32"], router_id=_DROP))
+    check("PO-21 a node with no router_id has no own loopback: the entry is refused",
+          code == 2 and "own loopback, <router_id>/32, or remove it" in msg)
+    for k, v in (("networks", []), ("networks", None), ("bgp", {"route_maps": []}), ("ospf", {}), ("static_routes", []),
+                 ("bgp", {"neighbors": [{"peer": "r1", "remote_as": 65071, "ipv4_unicast": {"route_map_in": ""}}]})):
+        check("PO-21 an empty key declares nothing: %s %r is admitted" % (k, v), _w14(_w14_topo(**{k: v})) == (None, ""))
+    check("PO-21 a pcap_stop with no target names no node: admitted", _w14(_w14_topo({"pcap_stop": {}})) == (None, ""))
+
+    every = dict(bgp={"route_maps": _W14_RM, "neighbors": [{"peer": "r1", "remote_as": 65071,
+                                                            "ipv4_unicast": {"route_map_in": "RM1"}}]},
+                 ospf={"area": 0, "networks": ["10.0.0.0/24"]}, static_routes=_W14_ROUTE, networks=["203.0.113.0/24"])
+    cfg = os.path.join(os.path.dirname(_HERE), "topologies", "sonic-preconfigured-boot-config-db.json")
+    check("PO-21 a preconfigured node with every key is admitted (45G-S14-R3)",
+          _w14(_w14_topo(sonic_mode="preconfigured", sonic_config_db=cfg, **every)) == (None, ""))
+    left, order = copy.deepcopy(every), []
+    drop = {"bgp.route_maps": lambda: left["bgp"].pop("route_maps"),
+            "bgp.neighbors[1].ipv4_unicast.route_map_in": lambda: left["bgp"].pop("neighbors"),
+            "ospf": lambda: left.pop("ospf"), "static_routes": lambda: left.pop("static_routes"),
+            "networks: 203.0.113.0/24": lambda: left.pop("networks")}
+    for _ in drop:
+        msg = _w14(_w14_topo(sonic_mode="generated", **left))[1]
+        named = next((k for k in drop if "node 's1': '%s' is refused" % k in msg), None)
+        order.append(named)
+        if named is None:
+            break
+        drop[named]()
+    check("PO-21 with every key at once, sonic_mode written, the first offender is named in the declared order (D20)",
+          order == list(drop) and _w14(_w14_topo(sonic_mode="generated", **left)) == (None, ""))
+
+    import yaml as _yaml
+    with tempfile.TemporaryDirectory(prefix="w14-") as tmp:
+        for label, vm, _c, _tok, want in (cases[0], cases[1], cases[-1]):
+            path = os.path.join(tmp, "w14.yaml")
+            with open(path, "w", encoding="utf-8") as fh:
+                _yaml.safe_dump(vm, fh, sort_keys=False)
+            r1, r2 = (subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py"), "validate", path],
+                                     cwd=tmp, capture_output=True, text=True, timeout=120) for _ in range(2))
+            check("PO-21 `cassian validate`, %s: exit 2, the same text, the same bytes twice" % label,
+                  r1.returncode == 2 and r1.stderr == want
+                  and (r1.returncode, r1.stdout, r1.stderr) == (r2.returncode, r2.stdout, r2.stderr))
 
 
 def main():
@@ -728,6 +938,8 @@ def main():
               "bgp_community, bgp_as_path, route_advertised_to, route_not_advertised_to, "
               "evpn_mac_route_present, evpn_mac_route_absent, evpn_mac_route_valid, "
               "evpn_vni_route_present, evpn_bgp_session_up, ospf_neighbor_up, interface_state)"))
+
+    po21()
 
     failed = [n for n, ok in checks if not ok]
     for n, ok in checks:

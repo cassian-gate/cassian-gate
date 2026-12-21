@@ -95,6 +95,7 @@ from cassian_candidate import (
 from cassian_two_run import _cmd_test_two_run
 from cassian_runtime_container import _normalize_prefix, verify_lab_ready, verify_sonic_vm_ready
 from cassian_model import build_node_links, fabric_evpn_session_set, node_runtime_map  # §4.5-g T-1: the model-homed {node: runtime} map (PBE-1b-9)
+from cassian_model import nos_vm_node_refusal  # §4.5-g WI-14: the model-homed refusal reason (PBE-1b-9)
 from cassian_tests import (
     ensure_nc,
     node_first_ipv4,
@@ -3358,7 +3359,22 @@ def cmd_run(args: argparse.Namespace) -> None:
                 try:
                     topo_resolved = _load_resolved_topology_or_die(lab_name)
                     rt = get_runtime(topo_resolved)
-                    _capture_config_run_exploration(rt, lab=lab_name)
+                    capture_manifest = _capture_config_run_exploration(rt, lab=lab_name)
+                    # §4.5-g WI-14 (45G-S13-R5, 45G-S14-R4; REQ-45G-54; BR-26; T-18): name each node the capture skipped,
+                    # and why, in the manifest's order. Output only: no verdict, exit code or manifest byte depends on it.
+                    # A vm-runtime node's reason is its provider's; the other type skipped, `linux`, has no provider.
+                    declared_nodes = {
+                        str(_n.get("name")): _n for _n in (topo_resolved.get("nodes") or []) if isinstance(_n, dict)
+                    }
+                    for _row in json.loads(capture_manifest.read_text(encoding="utf-8")).get("nodes") or []:
+                        if _row.get("status") != "skipped":
+                            continue
+                        _why = nos_vm_node_refusal(declared_nodes.get(str(_row.get("node"))), "capture_config")
+                        print(
+                            f"NOTE: --capture-config captured nothing from node '{_row.get('node')}' "
+                            f"(type '{_row.get('node_type')}'): "
+                            f"{_why or 'the command reads only frr, nft-fw and host nodes'}."
+                        )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
                     if isinstance(code, str):

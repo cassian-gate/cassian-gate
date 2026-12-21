@@ -329,6 +329,26 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     "interface_state": unsup(
         "the check reads the guest kernel's link state, which does not reflect the port on a sonic-vm node"
     ),
+    # §4.5-g WI-14 (amendment 01; 45G-S13-R2 to -R5, 45G-S14-R2; REQ-45G-51 to -54): what a sonic-vm node refuses outside
+    # the tests. None of these is a check. The model's one helper (nos_vm_node_refusal) reads them for the scenario steps,
+    # the routing keys of a generated node (`route_maps` also answers for a neighbour's route_map_in) and the skip line of
+    # `cassian run --capture-config`; each message is the single source of the reason the operator reads (BR-23).
+    "prefix_blackhole": unsup(
+        "the fault installs a kernel blackhole route on the node, and the SONiC guest does not permit that to the "
+        "account Cassian Gate uses"
+    ),
+    "packet_capture": unsup(
+        "Cassian Gate runs tcpdump in the node's launcher container, and the SONiC launcher has no tcpdump, so nothing "
+        "would be captured"
+    ),
+    "networks": unsup(
+        "Cassian Gate renders no networks entry on a SONiC node; the guest advertises the node's own loopback by itself, "
+        "so only that entry is accepted"
+    ),
+    "route_maps": unsup("Cassian Gate renders no route map on a SONiC node"),
+    "ospf": unsup("OSPF on SONiC is not supported in this release"),
+    "static_routes": unsup("Cassian Gate renders no static route on a SONiC node"),
+    "capture_config": unsup("the command reads only frr, nft-fw and host nodes"),
 }
 
 
@@ -427,7 +447,8 @@ def gen_node_config(
     receives. REQ-45C-2 core adds DEVICE_METADATA.localhost.bgp_asn and
     BGP_NEIGHBOR when the node declares `asn` / `bgp.neighbors`. REQ-45C-2's
     `networks` clause and REQ-45C-3 do NOT land here -- neither has a measured
-    rendering target on sonic-vm:202405.
+    rendering target on sonic-vm:202405. Validation refuses what is not rendered
+    on a generated node (§4.5-g WI-14; REQ-45G-53).
 
     Overlay discipline (REQ-45C-44a): carries ONLY Cassian-declared tables and
     NEVER authors `PORT`, `hwsku`, `platform` or `mac` -- those originate in the
@@ -493,7 +514,8 @@ def gen_node_config(
     # DEVICE_METADATA.localhost.bgp_asn and neighbours in BGP_NEIGHBOR keyed by
     # peer IP with string values. `networks` and `route_maps` are NOT rendered
     # here: neither has a measured target on this image, and both are carved to
-    # a founder-reserved question (route-maps: BL-P2-4.5c-55).
+    # a founder-reserved question (route-maps: BL-P2-4.5c-55). Validation refuses
+    # both on a generated node, the own loopback apart (§4.5-g WI-14; BR-24).
     asn_raw = node.get("asn")
     if asn_raw is not None:
         try:

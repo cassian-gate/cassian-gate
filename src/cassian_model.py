@@ -313,6 +313,30 @@ def nos_wait_for_bgp_rejection(ntype: str) -> "str | None":
     )
 
 
+def nos_vm_node_refusal(node: "dict[str, Any] | None", token: str) -> "str | None":
+    """Reason a vm-runtime node refuses `token`, or None (§4.5-g WI-14; REQ-45G-51 to -54; BR-23).
+
+    The answer is the node's provider's own declaration, read through
+    `capability_for`: None when it declares the token implemented, else its
+    message -- a generated one for a token it does not declare (deny-by-default).
+    A node whose resolved runtime is not `vm` is not asked: container providers do
+    not declare these tokens, so the same read would refuse them.
+
+    Returns the reason ONLY; the caller supplies its own context, as for
+    `nos_wait_for_bgp_rejection`.
+    """
+    if not isinstance(node, dict) or str(node.get("runtime") or "").strip().lower() != "vm":
+        return None
+    ntype = str(node.get("type") or "").strip().lower()
+    provider = NOS_PROVIDERS.get(ntype)
+    if provider is None:
+        return f"no NOS provider is registered for node type {ntype!r}"
+    declared = capability_for(provider, token)
+    if declared.state == CAP_IMPL:
+        return None
+    return declared.message or f"node type {ntype!r} does not implement {token}"
+
+
 # -------------------------
 # Input adapters (read-only, advisory-only)
 # -------------------------
@@ -2356,6 +2380,50 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                         f"to supply that artifact, or remove sonic_config_db.",
                         code=2,
                     )
+
+                # §4.5-g WI-14 (amendment 01; 45G-S13-R4, 45G-S14-R2, -R3; REQ-45G-53; BR-23, BR-24; T-17): a routing key
+                # Cassian Gate does not render on this node is refused, never dropped in silence (v8 L203). The reason is
+                # the provider's, by the token. An absent or empty key declares nothing. A networks entry is admitted only
+                # as the node's own loopback, compared as a network. A preconfigured node is not read here: its file is the
+                # configuration. The first offender is named, in this order (D20).
+                _rk_bgp = n.get("bgp") if isinstance(n.get("bgp"), dict) else {}
+                _rk_nbrs = _rk_bgp.get("neighbors") if isinstance(_rk_bgp.get("neighbors"), list) else []
+                _rk_nets = n.get("networks")
+                _rk_rid = str(n.get("router_id") or "").strip()
+                _rk_keys = [("bgp.route_maps", "route_maps", _rk_bgp.get("route_maps"))]
+                for _rk_i, _rk_nbr in enumerate(_rk_nbrs, start=1):
+                    _rk_af = _rk_nbr.get("ipv4_unicast") if isinstance(_rk_nbr, dict) else None
+                    if isinstance(_rk_af, dict):
+                        _rk_keys.append(
+                            (f"bgp.neighbors[{_rk_i}].ipv4_unicast.route_map_in", "route_maps", _rk_af.get("route_map_in"))
+                        )
+                _rk_keys += [(_rk_k, _rk_k, n.get(_rk_k)) for _rk_k in ("ospf", "static_routes")]
+                _rk_keys += [
+                    (f"networks: {_rk_net}", "networks", _rk_net)
+                    for _rk_net in (_rk_nets if isinstance(_rk_nets, list) else [_rk_nets])
+                ]
+                for _rk_key, _rk_token, _rk_val in _rk_keys:
+                    if _rk_val is None or str(_rk_val).strip() in ("", "[]", "{}"):
+                        continue
+                    _rk_valid = (
+                        "remove it, or set sonic_mode: preconfigured and supply the node's complete config_db.json."
+                    )
+                    if _rk_token == "networks":
+                        try:
+                            if ipaddress.IPv4Network(str(_rk_val).strip()) == ipaddress.IPv4Network(f"{_rk_rid}/32"):
+                                continue
+                        except ValueError:
+                            pass  # not a network, or no router_id: not the node's own loopback
+                        _rk_valid = (
+                            f"list only the node's own loopback, {_rk_rid or '<router_id>'}/32, or {_rk_valid}"
+                        )
+                    _rk_why = nos_vm_node_refusal(n, _rk_token)
+                    if _rk_why is not None:
+                        die(
+                            f"Topology invalid: node '{n.get('name')}': '{_rk_key}' is refused on a '{ntype}' node whose "
+                            f"configuration Cassian Gate generates. Why: {_rk_why}. Valid: {_rk_valid}",
+                            code=2,
+                        )
             else:
                 if not _cfg_declared:
                     die(

@@ -25,9 +25,17 @@ LEGS (from §4.5-g WI-10)
   P8-S11     REQ-45G-16, S-11: the resolved topology of topologies/sonic-preconfigured-boot.yaml holds its
              preconfigured node's `config_db.json` as an absolute path, the file beside the fixture; the page
              states S-11.
-  P8-S13     REQ-45G-16, S-13: a `sonic-vm` node that declares `networks` and `bgp.route_maps` passes validate, and
-             the configuration the SONiC provider generates for it equals the one generated without them; the page
-             states S-13.
+  P8-S13     REQ-45G-16, S-13, and REQ-45G-53, as amendment 01 (SA-11, HA-23) re-points it: on a generated `sonic-vm`
+             node validate refuses `bgp.route_maps`, a neighbour's route_map_in, `ospf`, `static_routes` and a
+             `networks` entry beyond the node's own loopback, and names the key; the own-loopback entry passes, and the
+             configuration the SONiC provider generates with it equals the one generated without it.
+  P8-W14     REQ-45G-55 (T-19 to T-21; S-7, S-13, S-20, S-21): the page, the CLI reference and the cheatsheet state the
+             ratified texts, each once, and the page's earlier sentence on accepted keys is gone. The refusals the
+             texts state are PO-21's, in tests/vm_runtime_validate_rejection_proof.py.
+  P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
+             per type, with `up` replaced, test, collect and down left out by their flags and the capture itself real:
+             one line for each node its manifest marks skipped (`linux`, `sonic-vm`), in name order, with the reason;
+             none for a captured node, none without the flag; the exit code and the manifest's bytes unchanged.
   P8-TCP     REQ-45G-14, -15 (PO-8's leg for the `tcp` roles; R-1, R-2): the provider declares `tcp` unsupported
              with a message and the source-role token `tcp_src` implemented; validate admits a `tcp` test with the
              `sonic-vm` node as `src` and refuses it as `dst` and as `to`, with that message; the page states the
@@ -67,7 +75,9 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
     cmd_replay) are read from the code, not run here.
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
-  - The sentence legs pin S-11's and S-13's text; a sentence restated elsewhere is not read.
+  - The sentence legs pin S-11's text and T-19 to T-21; a sentence restated elsewhere is not read.
+  - P22-SKIP's runtime is a stand-in that answers every read; no lab runs. One run on a real guest is on record
+    (§4.5-g lab probe record 07).
   - P8-CHEAT reads backticked names in the cheatsheet's boundary block, implemented-set paragraph and reference list
     only. It leaves out by name, from the implemented set, `ping` and `exec` (CHEAT_ELSEWHERE: the support-boundary
     list states them), and from the reference list `exec`, whose rule is its command's, not its node's
@@ -81,6 +91,7 @@ Exit 0 when every leg passes; 1 otherwise.
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import copy
 import dataclasses
@@ -89,6 +100,7 @@ import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
@@ -141,9 +153,36 @@ T13_PARA = ("This page is documentation. It is not an authoritative input in the
 S11_TEXT = ("On a node with `sonic_mode: preconfigured`, the resolved topology holds the absolute path of the "
             "`config_db.json` file that `sonic_config_db` names, and provisioning reads the file at that path. "
             "A replay of the run reads it there again.")
-S13_TEXT = ("- **Accepted, and not rendered:** a `sonic-vm` node's `networks` and `bgp.route_maps` keys pass "
-            "validation, and Cassian Gate renders neither: the configuration it generates for the node is the "
-            "same with or without them.")
+S13_OLD = "- **Accepted, and not rendered:**"
+# T-19 to T-21, as the founder ratified them (45G-S14-R5; amendment 01 §6).
+KEYS_TEXT = ("on a `sonic-vm` node whose configuration Cassian Gate generates (`sonic_mode: generated`, the default), "
+             "`bgp.route_maps`, a neighbour's `ipv4_unicast.route_map_in`, `ospf`, `static_routes`, and every `networks` "
+             "entry other than the node's own loopback (`<router_id>/32`) are rejected at validation time with exit code "
+             "`2`: Cassian Gate renders none of them on SONiC. The own-loopback entry is accepted, because the guest "
+             "advertises it by itself.")
+PRE_TEXT = (" (`sonic_mode: preconfigured`) validation accepts these keys, and Cassian Gate generates nothing from them: the "
+            "`config_db.json` file you supply is the node's configuration.")
+STEPS_TEXT = ("he fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that "
+              "names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at "
+              "validation time with exit code `2`.")
+W14_TEXTS = (  # (document, what, text)
+    ("page", "S-13, the refused keys", "- **Refused keys on a generated node:** " + KEYS_TEXT),
+    ("page", "S-13, a preconfigured node", "- **On a preconfigured node**" + PRE_TEXT),
+    ("page", "S-7 and S-20, the refused steps", "- **Refused in scenarios:** t" + STEPS_TEXT),
+    ("page", "S-21, the skip", "- **Skipped, and said so:** `cassian run --capture-config` captures nothing from a "
+     "`sonic-vm` node. It prints one line for each node it skips, with the reason; the skip does not change the exit code."),
+    ("cli", "T-20, the paragraph", "\n\nO" + KEYS_TEXT[1:] + " On a preconfigured node" + PRE_TEXT + " T" + STEPS_TEXT + "\n"),
+    ("cli", "T-20, the flag", "\n* `--capture-config`  \n  Write host-side and live configuration of `frr`, `nft-fw` and "
+     "`host` nodes to `labs/<lab>/artifacts/capture_config/`, as evidence only. It prints one line for each node it skips, "
+     "with the reason.\n"),
+    ("cheat", "T-21, the unsupported surfaces", "; the fault `prefix_blackhole` and packet capture on the node; on a "
+     "generated node, the keys `bgp.route_maps`, `ipv4_unicast.route_map_in`, `ospf` and `static_routes`, and any `networks` "
+     "entry other than the node's own loopback; `cassian run --capture-config`\n"),
+    ("cheat", "T-21, the fault", "`prefix_blackhole`\n\n- `node`\n- `prefix`\n- refused on a `sonic-vm` node (exit code "
+     "`2`)\n"),
+)
+SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
+             "nodes.")
 
 # One valid value per type token for the minimal instances, as P10 of tests/checks_catalogue_coherence_proof.py.
 VALUES = {
@@ -472,12 +511,94 @@ def reason_problems(cat, provider=None):
     return bad
 
 
-def s1_with_keys(topo):
+def s1_with(topo, change):
     t = copy.deepcopy(topo)
-    s1 = next(n for n in t["nodes"] if n.get("name") == VANTAGE)
-    s1["networks"] = ["192.0.2.72/32"]
-    s1.setdefault("bgp", {})["route_maps"] = [{"name": "RM-S13", "entries": [{"seq": 10, "action": "permit"}]}]
+    change(next(n for n in t["nodes"] if n.get("name") == VANTAGE))
     return t
+
+
+S13_KEYS = (  # (the key as validate names it, the change that declares it)
+    ("bgp.route_maps", lambda n: n.setdefault("bgp", {}).update(
+        route_maps=[{"name": "RM-S13", "entries": [{"seq": 10, "action": "permit"}]}])),
+    ("bgp.neighbors[1].ipv4_unicast.route_map_in",
+     lambda n: n["bgp"]["neighbors"][0].update(ipv4_unicast={"route_map_in": "RM-S13"})),
+    ("ospf", lambda n: n.update(ospf={"area": 0, "networks": ["10.0.0.0/24"]})),
+    ("static_routes", lambda n: n.update(static_routes=[{"prefix": "203.0.113.0/24"}])),
+    ("networks: 203.0.113.0/24", lambda n: n.update(networks=["%s/32" % n["router_id"], "203.0.113.0/24"])),
+)
+
+
+def own_loopback(n):
+    n["networks"] = ["%s/32" % n["router_id"]]
+
+
+def key_problems(base, keys=S13_KEYS):
+    bad = []
+    for key, change in keys:
+        ok, msg, _r = validate(s1_with(base, change))
+        if ok or ("node '%s': '%s' is refused on a '%s' node" % (VANTAGE, key, NTYPE)) not in msg:
+            bad.append("%s: %s" % (key, "admitted" if ok else msg[:120]))
+    return bad
+
+
+def text_problems(docs):
+    bad = ["%s states %s %d times" % (doc, what, docs[doc].count(text))
+           for doc, what, text in W14_TEXTS if docs[doc].count(text) != 1]
+    if S13_OLD in docs["page"]:
+        bad.append("the page still says the keys pass validation")
+    return bad
+
+
+class Answering:
+    """A stand-in runtime: every exec exits 0 with one line (P22-SKIP)."""
+
+    def exec(self, lab, node, argv, **_k):
+        return subprocess.CompletedProcess(argv, 0, "x\n", "")
+
+
+def capture_run(flag=True):
+    """`cassian run --capture-config` through the engine's own cmd_run: (exit, its lines on the capture, the manifest's
+    skipped nodes, whether the manifest is as the capture wrote it)."""
+    kinds = (("x1", "linux"), ("s1", NTYPE), ("r1", "frr"), ("h1", "host"), ("f1", "nft-fw"))
+    topo = {"name": "p22-capture", "links": [], "tests": [], "nodes": [{"name": n, "type": t} for n, t in kinds]}
+    topo["nodes"][1]["image"] = "local/sonic-vm:202405"
+    import cassian_artifacts as A
+    import cassian_runtime_container as RC
+    saved = {m: m.LABS_DIR for m in (cc, A, RC)}
+    saved_e = {k: getattr(E, k) for k in ("LABS_DIR", "cmd_up", "get_runtime", "_capture_config_run_exploration")}
+    wrote, out, code, unchanged = {}, io.StringIO(), None, False
+
+    def capture(rt, *, lab):
+        p = saved_e["_capture_config_run_exploration"](rt, lab=lab)
+        wrote["path"], wrote["bytes"] = p, p.read_bytes()
+        return p
+
+    with tempfile.TemporaryDirectory(prefix="p22-") as tmp:
+        try:
+            E._bind_workspace_labs_dir(Path(tmp))
+            f = Path(tmp) / "p22.yaml"
+            f.write_text(yaml.safe_dump(topo, sort_keys=False), encoding="utf-8")
+            lab = A.lab_dir(topo["name"])
+            lab.mkdir(parents=True)
+            resolved = M.resolve_topology(copy.deepcopy(topo), topo_path=f)
+            (lab / "topology.resolved.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
+            E.cmd_up, E.get_runtime = (lambda ns: None), (lambda *_a, **_k: Answering())
+            E._capture_config_run_exploration = capture
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                try:
+                    E.cmd_run(argparse.Namespace(topology=str(f), keep=True, reconfigure=True, destroy_always=False,
+                                                 no_collect=True, no_test=True, capture_config=flag))
+                except SystemExit as e:
+                    code = e.code
+            unchanged = "path" in wrote and wrote["path"].read_bytes() == wrote["bytes"]
+        finally:
+            for m, v in saved.items():
+                m.LABS_DIR = v
+            for k, v in saved_e.items():
+                setattr(E, k, v)
+    rows = json.loads(wrote["bytes"])["nodes"] if wrote else []
+    return (code, [ln for ln in out.getvalue().splitlines() if "capture-config" in ln],
+            [(r["node"], r["node_type"]) for r in rows if r["status"] == "skipped"], unchanged)
 
 
 def render(topo):
@@ -575,13 +696,29 @@ def main():
     check("P8-S11 the page states S-11", page.count(S11_TEXT) == 1, "occurs %d times" % page.count(S11_TEXT))
 
     base = base_topology()
-    ok, msg, _r = validate(s1_with_keys(base))
-    check("P8-S13 a sonic-vm node declaring networks and bgp.route_maps passes validate", ok, msg[:200])
-    with_keys, without = render(s1_with_keys(base)), render(base)
-    check("P8-S13 the configuration generated for it equals the one without them", with_keys == without,
-          "with %s / without %s" % (json.dumps(with_keys, sort_keys=True)[:160],
+    bad = key_problems(base)
+    check("P8-S13 validate refuses each key Cassian Gate does not render on a generated sonic-vm node, and names it (%d)"
+          % len(S13_KEYS), not bad, "; ".join(bad))
+    ok, msg, _r = validate(s1_with(base, own_loopback))
+    check("P8-S13 a networks entry that is the node's own loopback passes validate", ok, msg[:200])
+    with_own, without = render(s1_with(base, own_loopback)) if ok else None, render(base)
+    check("P8-S13 the configuration generated with it equals the one without it", with_own == without,
+          "with %s / without %s" % (json.dumps(with_own, sort_keys=True)[:160],
                                     json.dumps(without, sort_keys=True)[:160]))
-    check("P8-S13 the page states S-13", page.count(S13_TEXT) == 1, "occurs %d times" % page.count(S13_TEXT))
+    docs = {"page": page, "cli": cli, "cheat": cheat}
+    bad = text_problems(docs)
+    check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
+          not bad, "; ".join(bad))
+
+    code, lines, skipped, unchanged = capture_run()
+    check("P22-SKIP the capture's manifest marks exactly the sonic-vm and the linux node skipped",
+          skipped == [("s1", NTYPE), ("x1", "linux")], skipped)
+    check("P22-SKIP `run --capture-config` prints T-18's line for each of them, in name order, and no other",
+          lines == [SKIP_LINE % s for s in (("s1", NTYPE), ("x1", "linux"))], lines)
+    check("P22-SKIP the skip changes neither the exit code nor the manifest", code is None and unchanged,
+          "exit %r, manifest unchanged %s" % (code, unchanged))
+    check("P22-SKIP without --capture-config nothing is printed and the exit is the same",
+          capture_run(flag=False)[:2] == (None, []))
 
     bad = title_problems(page)
     check("P9-TITLE the title is T-13's and the boundary paragraph is present (REQ-45G-12)", not bad, "; ".join(bad))
@@ -609,8 +746,14 @@ def main():
         nb, _c = refusal_problems({impl_inv}, cat)
         check("N P8-REFUSE an implemented check listed as refused is reported (validate admits it)", bool(nb))
     check("N P8-S11 a relative resolved path is reported", bool(path_problems([("s1", PRE_FILE)])))
-    check("N P8-S13 a table added to the configuration generated with the keys is reported",
-          dict(with_keys or {}, NETWORKS={"192.0.2.72/32": {}}) != without)
+    check("N P8-S13 a table added to the configuration generated with the own loopback is reported",
+          dict(with_own or {}, NETWORKS={"192.0.2.72/32": {}}) != without)
+    check("N P8-S13 a key validate admits is reported", bool(key_problems(base, (("networks: x", own_loopback),))))
+    for doc, what, text in W14_TEXTS:
+        check("N P8-W14 the %s without %s is reported" % (doc, what),
+              bool(text_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    check("N P8-W14 the page with the earlier sentence back is reported",
+          bool(text_problems(dict(docs, page=page + S13_OLD))))
     check("N P9-TITLE the old title is reported",
           bool(title_problems(page.replace(T13_TITLE, T13_TITLE + " (Non-Authoritative)", 1))))
     tcp_msg = T.capability_for(M.NOS_PROVIDERS[NTYPE], "tcp").message or ""
@@ -633,6 +776,16 @@ def main():
     check("N P8-CHEAT a refused reference listed as not rejected is reported (validate refuses it)",
           bool(admission_problems({k0}, cat)))
     sonic = M.NOS_PROVIDERS[NTYPE]
+    shipped = dict(sonic.capabilities)
+    try:
+        sonic.capabilities["capture_config"] = T.unsup("planted reason")
+        moved = capture_run()[1]
+    finally:
+        sonic.capabilities.clear()
+        sonic.capabilities.update(shipped)
+    check("N P22-SKIP the sonic-vm line follows the provider's message, the linux line does not",
+          len(moved) == 2 and moved[0].endswith("(type 'sonic-vm'): planted reason.") and moved[1] == SKIP_LINE % ("x1", "linux"),
+          moved)
     plain = dataclasses.replace(sonic, capabilities={k: v for k, v in sonic.capabilities.items() if k != "tcp_src"})
     check("N P8-TCP a provider without tcp_src is reported",
           bool(tcp_role_problems(cat, page, plain)) and split_checks(cells, plain) != {"tcp"})

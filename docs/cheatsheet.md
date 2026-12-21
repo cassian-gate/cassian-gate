@@ -771,7 +771,7 @@ Which references to a `sonic-vm` node are rejected:
 Support boundary:
 
 - supported current surfaces for `sonic-vm`: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only `show …` (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case) or `vtysh -c "show …"` command on the guest, and the test kinds and invariant types in the implemented set above. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it. **Candidate-config input** is supported too (`sonic/<node>.json`; see Candidate Configuration).
-- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type
+- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type; the fault `prefix_blackhole` and packet capture on the node; on a generated node, the keys `bgp.route_maps`, `ipv4_unicast.route_map_in`, `ospf` and `static_routes`, and any `networks` entry other than the node's own loopback; `cassian run --capture-config`
 
 Scope boundary:
 
@@ -2676,6 +2676,7 @@ If multiple links exist between the same nodes, explicit interfaces are required
 
 - `node`
 - `prefix`
+- refused on a `sonic-vm` node (exit code `2`)
 
 Invalid values fail fast with exit code `2`.
 
