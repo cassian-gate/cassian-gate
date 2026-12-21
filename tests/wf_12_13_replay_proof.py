@@ -347,6 +347,18 @@ for _p in ("contrib_sonic_proof.py --lab-free",  # the lab-free step
     check(f"§4.5-g WI-8 entry is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
 
+# §4.5-g WI-12 order (4) (45G-S11-R1; PO-18 m; LD-3): the VM step runs the pair's scenario alone on the live passing
+# lab before the declared run, moves the files that run writes aside, and hands its results.json to --vm-runs. A
+# gate whose VM step no longer runs the scenario there, moves one of the three aside or hands the results on turns
+# this check red.
+for _p in ("test sonic-proof-passing --scenario s1_reaches_r1_bgp_port",  # the scenario alone, on the live lab
+           'mv "$PR/results.json" "$SC/results.json"',  # what the scenario's run writes, moved aside
+           'mv "$PR/results.summary.txt" "$SC/results.summary.txt"',
+           'mv "$PR/artifacts/blast-radius/blast_radius.json" "$SC/blast_radius.json"',
+           'contrib_sonic_proof.py --vm-runs "$PR" labs/clab-sonic-proof-failing "$SC/results.json"'):  # leg m
+    check(f"§4.5-g WI-12 order (4) entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+
 # §4.5-g WI-10 (handover §6.7.2, §14.1 CI; REQ-45G-24, -37, -39; PO-5, PO-8): PO-5's proof, which WI-3 landed, and
 # script 2, entered with the two lab-free steps that run them (REQ-45E-15). Each is read as its invocation, since
 # the step's name also carries the file name. A gate that no longer runs either turns this check red.

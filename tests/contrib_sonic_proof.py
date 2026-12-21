@@ -22,12 +22,20 @@ four h1-to-h2 must-nots are declared; each scenario probes fw1 to s1 across the 
 its fault breaks, passing before the fault, failing while it holds and passing after
 it is cleared; the control fixture's header carries T-12's statement and the resolve
 gives its link the addresses T-12 names; interface_state_up.yaml's comment names the
-FRR provider's default image.
+FRR provider's default image. PO-18's file legs (§4.5-g WI-12 order (4); LD-3): both halves declare the
+three tcp tests from s1 and the wait_for scenario; the closed port is on the path of the passing
+one; the unheld address lies inside h2's link and no node of the pair declares it.
 
 `--vm-live <lab>` (the §4.5-g VM step, on the passing half's live lab): PO-13,
 the guest's `bgp` unit start limit, read through the VM runtime (LD-5).
-`--vm-runs <passing lab dir> <failing lab dir>` (the same step, after both halves
-ran): PO-10's verdict legs, PO-11's run leg and PO-12's capture leg.
+`--vm-runs <passing lab dir> <failing lab dir> <scenario results.json>` (the same step,
+after both halves ran): PO-10's verdict legs, PO-11's run leg, PO-12's capture leg and
+PO-18's VM legs j to m (§4.5-g WI-12 order (4); LD-3; 45G-S11-R1): on the passing run,
+tcp from the guest to an open port passes; a must-not to a closed port holds with the
+class refused; a must-not to an unheld address holds with the class timed_out or
+os_error. Leg m reads the third argument, the results.json of the scenario's own run,
+made first on the same live lab and moved aside by the step: its wait_for tcp from the
+guest is satisfied, and the two runs are apart. Each reads the evidence's "python3 tcp probe".
 
 Coverage limits (PBE-P2-8, as PBE-P2-14 reads it): the file legs read the files as
 committed; a sentence elsewhere that restates them is not read. PO-11's README leg
@@ -40,13 +48,17 @@ it runs no reload and reads no start count (DR-2). PO-14's legs read the three f
 committed and the control fixture's resolve; they run no lab. That each must-not fails for
 its declared reason (it passes with its fault removed), and that the control guest's
 addresses after `up` are its stock ones, stand on §4.5-g's lab trial (handover §18
-criterion 10), not on a leg.
+criterion 10), not on a leg. PO-18's VM legs read one passing run and its scenario's run: leg
+l's class is one of two (D17, H-3), and that the probe's answer came through the lab is the
+engine's egress check, read from the verdict. That nothing the scenario's run wrote is left where
+the replay or --vm-runs read stands on the step's moves and on the lab trial (45G-S11-R1).
 
 Exit 0 when every leg passes; 1 on any failure; 2 on usage.
 """
 from __future__ import annotations
 
 import copy
+import ipaddress
 import json
 import re
 import subprocess
@@ -61,7 +73,7 @@ sys.path.insert(0, str(SRC))
 ARGS = sys.argv[1:]
 MODE = next((a for a in ARGS if a in ("--lab-free", "--vm-live", "--vm-runs")), None)
 if MODE is None:
-    print("usage: contrib_sonic_proof.py --lab-free | --vm-live <lab> | --vm-runs <passing lab dir> <failing lab dir>")
+    print("usage: contrib_sonic_proof.py --lab-free | --vm-live <lab> | --vm-runs <passing lab dir> <failing lab dir> <scenario results.json>")
     sys.exit(2)
 
 import yaml  # noqa: E402
@@ -83,6 +95,14 @@ THROUGH = {  # name: (kind, expect)
     "ping_through_unanswered": ("ping", "fail"),
 }
 MUST_NOTS = (("tcp_through_closed_port", "tcp_through_pass"), ("ping_through_unanswered", "ping_through_pass"))
+# PO-18's VM legs (§4.5-g WI-12 order (4); LD-3, LD-8; H-3): tcp from the guest, on the passing half's run.
+GUEST = {  # name: (dst, port, expect)
+    "tcp_from_s1_pass": ("r1", 179, "pass"),
+    "tcp_from_s1_closed_port": ("r1", 8082, "fail"),
+    "tcp_from_s1_unheld": ("198.51.100.77", 179, "fail"),
+}
+GUEST_SCENARIO = "s1_reaches_r1_bgp_port"
+GUEST_CMD = "python3 tcp probe"
 
 FAILS: list = []
 PASSES = 0
@@ -378,11 +398,100 @@ def vm_runs():
           post_sc.get("ran") == len(want) and post_sc.get("ok") == len(want) and [(g[0], g[1]) for g in got] == want
           and all(g[2] and g[3] == 0 and g[4] == "ok" for g in got),
           (post_sc, got))
+    guest_runs(pr, ARGS[i + 2] if len(ARGS) > i + 2 else None)
+
+
+def guest_files():
+    """PO-18's file legs (§4.5-g WI-12 order (4); LD-3; BR-11; H-3)."""
+    p, f = load(PASSING), load(FAILING)
+    for half, doc in (("passing", p), ("failing", f)):
+        tests = {t.get("name"): t for t in doc.get("tests", [])}
+        for name, (dst, port, expect) in GUEST.items():
+            t = tests.get(name) or {}
+            check("PO-18 (REQ-45G-42; LD-3) the %s half declares %s: tcp from s1 to %s:%s, listener false, expect %s"
+                  % (half, name, dst, port, expect),
+                  t.get("kind") == "tcp" and t.get("src") == "s1" and t.get("dst") == dst and t.get("port") == port
+                  and t.get("listener") is False and t.get("expect") == expect, t)
+        order = [t.get("name") for t in doc.get("tests", [])]
+        check("PO-10 (REQ-45G-1) the %s half's declared test %s comes after the three tcp tests from s1, so a run that "
+              "stops at its first failure has run them" % (half, FAULT_TEST),
+              FAULT_TEST in order and all(n in order and order.index(n) < order.index(FAULT_TEST) for n in GUEST),
+              order)
+        sc = [s for s in doc.get("scenarios", []) or [] if s.get("id") == GUEST_SCENARIO]
+        steps = (sc[0].get("steps") if sc else None) or []
+        wf = (steps[0].get("wait_for") if len(steps) == 1 and isinstance(steps[0], dict) else None) or {}
+        check("PO-18 m (REQ-45G-45) the %s half declares %s: one wait_for tcp from s1 to r1:179, expect pass"
+              % (half, GUEST_SCENARIO),
+              len(sc) == 1 and wf.get("type") == "tcp" and wf.get("from") == "s1" and wf.get("to") == "r1"
+              and wf.get("port") == 179 and wf.get("expect") == "pass", sc)
+    tests = {t.get("name"): t for t in p.get("tests", [])}
+    ok_t, cl_t = tests.get("tcp_from_s1_pass") or {}, tests.get("tcp_from_s1_closed_port") or {}
+    check("PO-18 k (BR-11) the closed-port must-not starts no listener, on the path tcp_from_s1_pass uses, with another "
+          "port", cl_t.get("listener") is False and cl_t.get("src") == ok_t.get("src") and cl_t.get("dst") == ok_t.get("dst")
+          and cl_t.get("port") != ok_t.get("port"), (cl_t, ok_t))
+    links = p.get("links", []) or []
+    held = {str(a).split("/")[0] for ln in links for a in (ln.get("ipv4") or [])}
+    h2net = [ipaddress.ip_network(a, strict=False) for ln in links
+             for e, a in zip(ln.get("endpoints") or [], ln.get("ipv4") or []) if str(e).startswith("h2:")]
+    unheld = str((tests.get("tcp_from_s1_unheld") or {}).get("dst") or "")
+    try:
+        inside = bool(h2net) and ipaddress.ip_address(unheld) in h2net[0]
+    except ValueError:
+        inside = False
+    check("PO-18 l (H-3; BR-11) tcp_from_s1_unheld's address lies inside h2's link and no node of the pair declares it",
+          inside and unheld not in held, (unheld, [str(n) for n in h2net], sorted(held)))
+
+
+def guest_runs(pr, scpath):
+    """PO-18's VM legs j to m (§4.5-g WI-12 order (4); LD-3; H-3; D17; 45G-S11-R1): j to l on the passing half's
+    declared run; m on the scenario's own run, made first on the same live lab and moved aside by the step."""
+    pt = {t.get("name"): t for t in pr.get("tests", [])}
+    jt, kt, lt = (pt.get(n) or {} for n in GUEST)
+
+    def ev(t):
+        return t.get("evidence") or {}
+
+    def shown(t):
+        return {x: t.get(x) for x in ("expected", "observed", "verdict", "evidence", "error")}
+
+    check("PO-18 j (REQ-45G-42) tcp_from_s1_pass: a tcp test from the guest to an open port passes, by the guest probe",
+          jt.get("observed") == "pass" and jt.get("verdict") == "pass" and ev(jt).get("cmd") == GUEST_CMD
+          and ev(jt).get("probe_class") == "connected", shown(jt))
+    check("PO-18 k (REQ-45G-47; BR-11) tcp_from_s1_closed_port: the must-not holds and its class is refused, while "
+          "tcp_from_s1_pass on the same path passes",
+          kt.get("expected") == "fail" and kt.get("observed") == "fail" and kt.get("verdict") == "pass"
+          and ev(kt).get("cmd") == GUEST_CMD and ev(kt).get("probe_class") == "refused"
+          and jt.get("observed") == "pass", shown(kt))
+    check("PO-18 l (REQ-45G-47; H-3; D17) tcp_from_s1_unheld: the must-not holds and its class is timed_out or os_error",
+          lt.get("expected") == "fail" and lt.get("observed") == "fail" and lt.get("verdict") == "pass"
+          and ev(lt).get("cmd") == GUEST_CMD and ev(lt).get("probe_class") in ("timed_out", "os_error"), shown(lt))
+    scp = Path(scpath) if scpath else None
+    try:
+        scr = json.loads(scp.read_text(encoding="utf-8")) if scp is not None and scp.is_file() else {}
+    except ValueError:
+        scr = {}
+    sm, pm = scr.get("summary") or {}, pr.get("summary") or {}
+    check("PO-18 m-apart (45G-S11-R1) the scenario's run and the declared run are apart: the scenario's results.json "
+          "names %s and holds no test; the declared run's names no scenario and holds none" % GUEST_SCENARIO,
+          bool(scr) and sm.get("scenario") == GUEST_SCENARIO and not scr.get("tests")
+          and pm.get("scenario") == "" and not pr.get("scenarios"),
+          (str(scp), sm.get("scenario"), len(scr.get("tests") or []), pm.get("scenario"), len(pr.get("scenarios") or [])))
+    sc = [s for s in scr.get("scenarios", []) or [] if s.get("id") == GUEST_SCENARIO]
+    steps = (sc[0].get("steps") if sc else None) or []
+    st = steps[0] if len(steps) == 1 and isinstance(steps[0], dict) else {}
+    check("PO-18 m (REQ-45G-45) %s: the scenario's wait_for tcp from the guest to r1:179 is satisfied, by the guest "
+          "probe, on its own run" % GUEST_SCENARIO,
+          len(sc) == 1 and sc[0].get("verdict") == "pass" and (scr.get("overall") or {}).get("exit_code") == 0
+          and st.get("type") == "wait_for" and st.get("wait_type") == "tcp" and st.get("verdict") == "pass"
+          and ((st.get("meta") or {}).get("evidence") or {}).get("cmd") == GUEST_CMD,
+          ([s.get("verdict") for s in sc], {x: st.get(x) for x in ("type", "wait_type", "verdict", "error")},
+           (st.get("meta") or {}).get("evidence")))
 
 
 try:
     if MODE == "--lab-free":
         lab_free()
+        guest_files()
         fixtures_po14()
     elif MODE == "--vm-live":
         vm_live()
