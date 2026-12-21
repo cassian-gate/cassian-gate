@@ -689,7 +689,8 @@ nodes:
 Important current boundary for vendor NOS VM nodes:
 
 - **ping tests are supported** on `sonic-vm` / NOS VM nodes: a ping with `src:` the guest runs against the guest NOS and produces an authoritative verdict
-- **`tcp` tests, and every invariant type the node's NOS provider does not declare implemented, are not supported** on vm-runtime nodes (deferred, DC v2.1 §10) and are rejected explicitly at validation time; the deferred list is **derived** from the provider's capability declarations (see below)
+- **a `tcp` test runs from a `sonic-vm` node** (the node as `src`: the connection is attempted from the guest NOS); a `tcp` test whose `dst` is the node is rejected at validation time
+- **an invariant type the node's NOS provider does not declare implemented is not supported** on the node (DC v2.1 §10) and is rejected at validation time; the refused list is **derived** from the provider's capability declarations (see below)
 - current truthful behavior for an unsupported NOS VM test kind is:
   - misuse / unsupported test surface
   - exit code `2`
@@ -759,9 +760,10 @@ or omit it.
 
 Meaning: the node's provider does not declare the check in that place, and the message gives the provider's own reason: here, Cassian starts a `tcp` test's listener with `nc` on the destination node, and the SONiC guest has no `nc`. A `tcp` test or a ping whose `src` is a `sonic-vm` node runs: it is executed against the guest.
 
-Which references are rejected:
+Which references to a `sonic-vm` node are rejected:
 
-- rejected: `src` (or `from`) on `tcp`, `bgp_neighbor`, and every invariant type, and `dst` (or `to`) on `tcp`
+- rejected: `dst` (or `to`) on `tcp`, and `node` on the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up`
+- not rejected: `src` on `tcp`, `bgp_neighbor` and `route_prefix`, and `node` on every invariant type in the implemented set above
 - not rejected: `src` on `ping` -- ping is supported on vm nodes and runs against the guest
 - not rejected: `dst` / `to` / `to_ip` on `ping` -- addressing only, not a node the framework execs into
 - not rejected: IP literals -- only node names resolve to a runtime

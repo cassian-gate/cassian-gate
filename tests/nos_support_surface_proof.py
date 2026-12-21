@@ -2,11 +2,12 @@
 """Script 2 -- the NOS support surface (phase2 §4.5-g, handover v9-rev3 §15.1: PO-8; PO-9 and PO-20 as their legs land).
 
 DOCTRINE SURFACE THIS SCRIPT OWNS (handover §6.7.2): Doctrine §1.18's documentation surface for a NOS's support
-statement. What docs/vm-runtime-capabilities.md and the CLI reference's section 7 say a `sonic-vm` node runs and
-refuses is held to the provider's declarations, as `cassian checks --json` prints them (REQ-45G-37; Doctrine §1.11).
-Extension model: table-driven by provider and page (PAGE_LISTS, the CLI markers).
+statement. What docs/vm-runtime-capabilities.md, the CLI reference's section 7 and the cheatsheet's vm-node blocks
+say a `sonic-vm` node runs and refuses is held to the provider's declarations, as `cassian checks --json` prints them
+(REQ-45G-37; Doctrine §1.11). Extension model: table-driven by provider and page (PAGE_LISTS, the CLI and cheatsheet
+markers).
 
-Lab-free. It reads the two documents as committed, runs `cassian checks --json`, and runs validate, resolve and the
+Lab-free. It reads the three documents as committed, runs `cassian checks --json`, and runs validate, resolve and the
 SONiC provider's config generation in process. It writes nothing.
 
 LEGS (from §4.5-g WI-10)
@@ -33,6 +34,12 @@ LEGS (from §4.5-g WI-10)
              provider's `tcp` and `interface_state` messages, each once. The list legs read `tcp` by role: a check
              whose cell is not implemented and whose `<check>_src` token the provider declares implemented is named
              in "Test kinds it runs" and in "Refused", and on both sides of section 7's "It refuses ".
+  P8-CHEAT   45G-S11-R2 (BR-8, BR-12; PO-8's list and role legs, rows 13 to 15 of handover §15.2, on the cheatsheet):
+             the boundary block states each role-split check's two roles, and names no refused check otherwise; the
+             implemented set it points to names exactly the checks that run, CHEAT_ELSEWHERE apart; the reference
+             list's "rejected" line names exactly the checks not implemented, a role-split check by its `dst` only,
+             and its "not rejected: `src` on" lines name exactly the test kinds that run, `exec` apart. validate refuses
+             every reference the list calls rejected, and admits every one it calls not rejected.
   P20-REASON REQ-45G-49 (PO-20): in `cassian checks --json` the `reason` of `tcp` on `sonic-vm` is the provider's
              message, and it says that a tcp test runs from a sonic-vm node, that only a sonic-vm destination is
              refused, and why (nc). The golden's drift and src/cassian_catalogue.py's four pins are held by
@@ -61,6 +68,12 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
   - The sentence legs pin S-11's and S-13's text; a sentence restated elsewhere is not read.
+  - P8-CHEAT reads backticked names in the cheatsheet's boundary block, implemented-set paragraph and reference list
+    only. It leaves out by name, from the implemented set, `ping` and `exec` (CHEAT_ELSEWHERE: the support-boundary
+    list states them), and from the reference list `exec`, whose rule is its command's, not its node's
+    (tests/exec_rule_parity_proof.py). Its admissions are one minimal test per check, as P8-REFUSE's refusals are. The
+    list's `dst` / `to` / `to_ip` line for `ping` and its IP-literal line are not read, nor is the boundary block's
+    line on ping.
   - P8-TCP and P20-REASON compare the page and the catalogue with the provider's messages verbatim; a reason given
     in other words is not read. The role reading takes the source role from a `<check>_src` token only.
 
@@ -92,6 +105,7 @@ import cassian_nos_types as T  # noqa: E402
 
 PAGE = REPO / "docs" / "vm-runtime-capabilities.md"
 CLI_REF = REPO / "docs" / "cli-reference-v1.md"
+CHEAT = REPO / "docs" / "cheatsheet.md"
 NTYPE = "sonic-vm"
 BASE_FX = REPO / "topologies" / "sonic-bgp-session-live.yaml"  # s1 (sonic-vm) -- r1 (frr), directly linked
 VANTAGE, OTHER = "s1", "r1"
@@ -107,6 +121,19 @@ PAGE_LISTS = (  # (label, class, kind): kind "invariant", "test" (any kind but i
 )
 CLI_LEAD = "Supported surfaces on a vm-runtime node:"
 CLI_REFUSED, CLI_REFUSED_END = "It refuses ", "(DC v2.1 §10)"
+# The cheatsheet's two blocks corrected under 45G-S11-R2, and the implemented set they point to.
+CHEAT_BOUNDARY = "Important current boundary for vendor NOS VM nodes:"
+CHEAT_ROLE = ("- **a `%s` test runs from a `sonic-vm` node** (the node as `src`: the connection is attempted from the "
+              "guest NOS); a `%s` test whose `dst` is the node is rejected at validation time")
+CHEAT_DERIVED = ("- **an invariant type the node's NOS provider does not declare implemented is not supported** on the "
+                 "node (DC v2.1 §10) and is rejected at validation time; the refused list is **derived** from the "
+                 "provider's capability declarations (see below)")
+CHEAT_SET = ("For `sonic-vm` the implemented set is currently", "A `sonic-vm` node with an")
+CHEAT_REFS = "Which references to a `sonic-vm` node are rejected:"
+CHEAT_REJ, CHEAT_NOT = "- rejected: ", "- not rejected: `src` on "
+CHEAT_REJ_DST, CHEAT_NOT_SRC = "`dst` (or `to`) on `%s`", "`src` on `%s`"
+CHEAT_NOT_INV = "`node` on every invariant type in the implemented set above"
+CHEAT_ELSEWHERE = frozenset({"ping", "exec"})  # stated in the support-boundary list, not in the implemented set
 
 T13_TITLE = "# VM Runtime Capabilities"
 T13_PARA = ("This page is documentation. It is not an authoritative input in the sense of Design Contract v2.1 §1: "
@@ -238,6 +265,56 @@ def cli_problems(lists, cells, split=frozenset()):
     return bad
 
 
+def bullets(text, lead):
+    """The list that follows the line `lead`, one string per top-level item (its indented items with it)."""
+    m = re.search(r"^%s\n\n((?:[- ].*\n)+)" % re.escape(lead), text, flags=re.M)
+    return re.findall(r"^- .*(?:\n .*)*", m.group(1), flags=re.M) if m else []
+
+
+def ticked(text, universe):
+    return {t for t in re.findall(r"`([^`]+)`", text) if t in universe}
+
+
+def cheat_refs(cheat, universe):
+    """The checks the reference list calls rejected, and those it calls not rejected."""
+    rows = bullets(cheat, CHEAT_REFS)
+    return tuple(set().union(*[ticked(b, universe) for b in rows if b.startswith(p)]) for p in (CHEAT_REJ, CHEAT_NOT))
+
+
+def cheat_problems(cheat, cells, split=frozenset()):
+    """P8-CHEAT (45G-S11-R2; BR-8, BR-12): the cheatsheet's vm-node blocks against the provider's declarations."""
+    universe, bad = set(cells), []
+
+    def compare(what, got, want):
+        if got != want:
+            bad.append("%s missing %s, extra %s" % (what, sorted(want - got), sorted(got - want)))
+
+    block = bullets(cheat, CHEAT_BOUNDARY)
+    roles = [CHEAT_ROLE % (c, c) for c in sorted(split)]
+    for want in roles + [CHEAT_DERIVED]:
+        if block.count(want) != 1:
+            bad.append("the boundary block holds %d times: %s" % (block.count(want), want[:60]))
+    other = set().union(*[ticked(b, universe) for b in block if b not in roles])
+    if other & wanted(cells, "refused", None):
+        bad.append("the boundary block names %s outside its role line" % sorted(other & wanted(cells, "refused", None)))
+    i = cheat.find(CHEAT_SET[0])
+    j = cheat.find(CHEAT_SET[1], i) if i >= 0 else -1
+    compare("the implemented set", ticked(cheat[i:j], universe) if j > i else set(),
+            wanted(cells, "run", None, split) - CHEAT_ELSEWHERE)
+    rows = bullets(cheat, CHEAT_REFS)
+    rej = " ".join(b for b in rows if b.startswith(CHEAT_REJ))
+    kept = " ".join(b for b in rows if b.startswith(CHEAT_NOT))
+    named_rej, named_not = cheat_refs(cheat, universe)
+    compare("rejected", named_rej, wanted(cells, "refused", None))
+    compare("not rejected", named_not, wanted(cells, "run", "test", split) - {"exec"})
+    for c in sorted(split):
+        if CHEAT_REJ_DST % c not in rej or CHEAT_NOT_SRC % c not in kept:
+            bad.append("%s is not listed by role (dst rejected, src not)" % c)
+    if kept.count(CHEAT_NOT_INV) != 1:
+        bad.append("the not-rejected lines do not give the invariant types by the implemented set")
+    return bad
+
+
 # ---------------------------------------------------------------------------------------------------------------
 # validate, resolve and render, in process
 # ---------------------------------------------------------------------------------------------------------------
@@ -326,6 +403,18 @@ def refusal_problems(refused_ids, cat, split=frozenset()):
             if not ok2:
                 bad.append("%s: with %s as an frr node validate still refuses: %s" % (i, VANTAGE, msg2[:120]))
     return bad, controls
+
+
+def admission_problems(ids, cat):
+    """P8-CHEAT: validate admits each check's minimal test with the `sonic-vm` node as its vantage."""
+    byid, bad = {c["id"]: c for c in cat["checks"]}, []
+    for i in sorted(ids):
+        topo = base_topology()
+        topo["tests"] = [minimal_test(byid[i])]
+        ok, msg, _r = validate(topo)
+        if not ok:
+            bad.append("%s: refused with %s as the vantage: %s" % (i, VANTAGE, msg[:120]))
+    return bad
 
 
 def tcp_role_problems(cat, page, provider=None):
@@ -429,6 +518,7 @@ def title_problems(page):
 def main():
     page = PAGE.read_text(encoding="utf-8")
     cli = CLI_REF.read_text(encoding="utf-8")
+    cheat = CHEAT.read_text(encoding="utf-8")
 
     rc, cat = catalogue()
     cells = cells_of(cat, NTYPE) if cat else {}
@@ -464,6 +554,17 @@ def main():
     check("P8-TCP validate admits tcp from the sonic-vm node and refuses it as dst and as to with the provider's "
           "message; the page states the provider's tcp and interface_state messages (REQ-45G-14, -15)", not bad,
           "; ".join(bad))
+    bad = cheat_problems(cheat, cells, split)
+    check("P8-CHEAT the cheatsheet's boundary block, implemented set and reference list equal the sonic-vm cells, tcp "
+          "by role (45G-S11-R2; BR-8, BR-12)", not bad, "; ".join(bad))
+    rej, kept = cheat_refs(cheat, universe)
+    bad, controls = refusal_problems(rej, cat, split)
+    check("P8-CHEAT validate refuses each reference the list calls rejected, and admits it with that node as frr "
+          "(%d refused, %d controls)" % (len(rej), controls), rej and controls and not bad, "; ".join(bad))
+    admitted = kept | wanted(cells, "run", "invariant")
+    bad = admission_problems(admitted, cat)
+    check("P8-CHEAT validate admits each reference the list calls not rejected (%d)" % len(admitted),
+          kept and not bad, "; ".join(bad))
     bad = reason_problems(cat)
     check("P20-REASON the tcp reason on sonic-vm in `cassian checks --json` is the provider's message and states "
           "both roles and why (REQ-45G-49)", not bad, "; ".join(bad))
@@ -518,6 +619,19 @@ def main():
     check("N P8-PAGE the page's lists read without the role split are reported (tcp runs as a source only)",
           bool(page_problems(lists, cells)))
     check("N P8-CLI the paragraph read without the role split is reported", bool(cli_problems(cl, cells)))
+    for what, old, new in (
+            ("the earlier boundary line (tcp not supported)", CHEAT_ROLE % ("tcp", "tcp"),
+             "- **`tcp` tests are not supported** on vm-runtime nodes"),
+            ("tcp's src listed as rejected", CHEAT_REJ + CHEAT_REJ_DST % "tcp", CHEAT_REJ + "`src` on `tcp`"),
+            ("an implemented kind listed as rejected", CHEAT_REJ, CHEAT_REJ + "`src` on `bgp_neighbor`, "),
+            ("an invariant dropped from the implemented set", "`route_absent`, `route_advertised_to`",
+             "`route_advertised_to`")):
+        planted = cheat.replace(old, new)
+        check("N P8-CHEAT %s is reported" % what, planted != cheat and bool(cheat_problems(planted, cells, split)))
+    check("N P8-CHEAT the blocks read against a refused check turned implemented are reported",
+          bool(cheat_problems(cheat, flipped, split)))
+    check("N P8-CHEAT a refused reference listed as not rejected is reported (validate refuses it)",
+          bool(admission_problems({k0}, cat)))
     sonic = M.NOS_PROVIDERS[NTYPE]
     plain = dataclasses.replace(sonic, capabilities={k: v for k, v in sonic.capabilities.items() if k != "tcp_src"})
     check("N P8-TCP a provider without tcp_src is reported",
