@@ -727,7 +727,7 @@ nodes:
   - name: s1
     type: sonic-vm
     runtime: vm
-    image: ghcr.io/cassian-gate/sonic-vm:202405
+    image: local/sonic-vm:202405
 
 links:
   - endpoints: ["r1:eth1", "s1:eth1"]

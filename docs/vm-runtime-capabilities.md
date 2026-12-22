@@ -2,7 +2,17 @@
 
 This page is documentation. It is not an authoritative input in the sense of Design Contract v2.1 §1: the product does not read it, and it decides no verdict.
 
-<!-- The NOS support declaration is written here, at the top of the page, when it is made (§4.5-g WI-11). -->
+SONiC is a supported NOS in this release on `sonic-vm` nodes, with an image of SONiC 202405 built by `contrib/sonic-image-build/`. Supported means that every item of the checklist below is implemented and proven, or declared unsupported with a clear message. It does not mean parity with FRR, and no other SONiC version is proven.
+
+## What "supported" means
+
+A NOS is supported when every item below is implemented and proven, or declared unsupported with a clear message.
+
+- **Lifecycle:** the topology schema recognizes the node type; the lab deploys, is destroyed, and starts clean; provisioning applies interfaces, addresses and routing configuration; Cassian Gate generates the configuration in the NOS's own format, or the documented preconfigured mode takes yours; and a readiness check waits for routing before the tests run.
+- **Validation:** `ping` and `tcp` tests work from and through the node; invariant types read the NOS's own state; a failed invariant shows the state that was observed; scenarios work, with faults, waits and grey failures; and your own `exec` checks run on the node.
+- **Change workflow:** a candidate configuration in the NOS's format is applied; a two-run comparison runs end to end; state-capture profiles exist for the NOS's own show commands; and a run with the NOS's artifacts replays.
+- **Operational:** `cassian status` and `cassian collect` read each node type by its own means; a wait for BGP works on the NOS; and `cassian doctor` checks what the NOS needs on the host.
+- **Documentation:** proof topologies and proof recipes exist for the NOS; the CLI reference covers its behaviour; and its limits and unsupported capabilities are stated.
 
 ## Requirements (VM runtime)
 
@@ -97,6 +107,7 @@ SONiC EVPN is proven with one SONiC leaf and FRR peers. A fabric in which two SO
 - A restart of `bgp` removes the EVPN lines until the next `up`. A `cassian test` run started after that fails at the readiness check, which names the FRR route reflector, not the SONiC leaf; run `cassian up` again. A loss during a run is reported by the next EVPN read on the SONiC node.
 - After a guest reboot nothing is in force until `up` runs again.
 - A host attached to a SONiC EVPN leaf is refused.
+- A `sonic-vm` node cannot be an EVPN spine: `role: spine` on one is rejected at validation time with exit code `2`.
 - The topology cannot give a SONiC EVPN leaf a BGP session outside the fabric. The leaf's BGP is built from the fabric alone, so on a `sonic-vm` node with `role: leaf` in `fabric.evpn`, `bgp.neighbors`, and an `asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`. Declare that session on a node outside the fabric. The leaf's configuration is always generated: `sonic_mode: preconfigured` is rejected there.
 
 ## Two-run with a baseline topology

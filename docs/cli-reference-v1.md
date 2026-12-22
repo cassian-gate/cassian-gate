@@ -391,7 +391,9 @@ Notes:
 
 ---
 
-## 7) VM-runtime behaviour (partial — completeness closes at §4.5-g)
+## 7) VM-runtime behaviour
+
+SONiC's support status, what "supported" means, and the limits are stated in [VM Runtime Capabilities](vm-runtime-capabilities.md).
 
 `sonic-vm` nodes run a SONiC guest inside a vrnetlab wrapper, the node's launcher container.
 

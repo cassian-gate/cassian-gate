@@ -1,14 +1,15 @@
 #!/usr/bin/env python3
-"""Script 2 -- the NOS support surface (phase2 §4.5-g, handover v9-rev3 §15.1: PO-8; PO-9 and PO-20 as their legs land).
+"""Script 2 -- the NOS support surface (phase2 §4.5-g, handover v9-rev3 §15.1: PO-8, PO-9 and PO-20).
 
 DOCTRINE SURFACE THIS SCRIPT OWNS (handover §6.7.2): Doctrine §1.18's documentation surface for a NOS's support
 statement. What docs/vm-runtime-capabilities.md, the CLI reference's section 7 and the cheatsheet's vm-node blocks
 say a `sonic-vm` node runs and refuses is held to the provider's declarations, as `cassian checks --json` prints them
-(REQ-45G-37; Doctrine §1.11). Extension model: table-driven by provider and page (PAGE_LISTS, the CLI and cheatsheet
-markers).
+(REQ-45G-37; Doctrine §1.11), and the line that declares a NOS supported is held to one place (REQ-45G-36). Extension
+model: table-driven by provider and page (PAGE_LISTS, the CLI and cheatsheet markers, W11_TEXTS).
 
-Lab-free. It reads the three documents as committed, runs `cassian checks --json`, and runs validate, resolve and the
-SONiC provider's config generation in process. It writes nothing.
+Lab-free. It reads the documents and, for the declaration, every file git tracks, as they are in the working tree, runs
+`cassian checks --json`, and runs validate, resolve and the SONiC provider's config generation in process. It writes
+nothing.
 
 LEGS (from §4.5-g WI-10)
   P8-CELLS   Precondition: `cassian checks --json` exits 0 and gives every check a `sonic-vm` cell that is
@@ -59,12 +60,24 @@ LEGS (from §4.5-g WI-10)
              tests/checks_catalogue_coherence_proof.py.
   P9-TITLE   REQ-45G-12: the page's title is T-13's, without "(Non-Authoritative)", and the page carries T-13's
              boundary paragraph.
+  P9-TEXTS   REQ-45G-11, -16, -18, -32, -36 (45G-S16-R1 to -R4, -R6): the page, the CLI reference and the README state
+             the texts ratified for the declaration, each once. The refusal the spine sentence states is U2's, in
+             tests/evpn_gen_proof.py.
+  P9-DECL    REQ-45G-36 (PO-9's single-carrier leg): of every line in every file git tracks, exactly one declares SONiC
+             supported. It is the ratified line, and it is the first text on the page after the boundary paragraph.
+  P9-HEADS   REQ-45G-18: the section right after the declaration is the checklist's, and it states what "supported"
+             requires under each of the five headings of v8's checklist, in its order.
+  P9-README  REQ-45G-32: README.md points to the page, and no line of it speaks of SONiC in the future tense.
+  P9-CLI     REQ-45G-11: section 7's heading carries no "partial", and the section points to the page.
+  P9-CAT     REQ-45G-36: the catalogue's disclaimer is unchanged, in `cassian checks --json` and in the two places of
+             docs/capability-catalogue.md. Its other carriers are held by tests/checks_command_surface_proof.py.
+  P9-IMAGE   45G-S16-R5: no operator document (README.md, docs/, contrib/'s markdown) names the registry image, and each
+             `image:` line that names a sonic-vm image there gives the one the product resolves by default.
   N-*        Each comparator shown red once, on an in-memory copy (practice 3).
 
-PLACED ELSEWHERE, by the handover and the rulings: PO-9's heading leg (REQ-45G-18) at the closure (45G-S4-R1); PO-9's
-legs for the declaration, README and the section 7 heading (REQ-45G-11, -32, -36) with WI-11 (handover §14.0 L1039).
-The audit's mechanical half (REQ-45G-35) lands with the audit record, last. PO-8's leg for the `tcp` roles and PO-20
-landed with WI-12's order (3) (45G-S4-R1; 45G-S9-R1).
+PLACED ELSEWHERE, by the handover and the rulings: the audit's mechanical half (REQ-45G-35) lands with the audit record,
+last. PO-8's leg for the `tcp` roles and PO-20 landed with WI-12's order (3) (45G-S4-R1; 45G-S9-R1), PO-9's legs but
+P9-TITLE with WI-11 (45G-S4-R1; 45G-S16-R1 to -R6).
 
 COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - The list legs read backticked names inside the page's three labelled list items, and whole-word names inside
@@ -92,6 +105,13 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
     line on ping.
   - P8-TCP and P20-REASON compare the page and the catalogue with the provider's messages verbatim; a reason given
     in other words is not read. The role reading takes the source role from a `<check>_src` token only.
+  - P9-DECL reads one line at a time, in four forms (DECLARES). A declaration in other words, one split over two lines,
+    and one in a file git does not track are not seen. A line that says SONiC "is not" supported is not a declaration.
+    In this file the ratified line is written over several lines, so that it is not a second carrier.
+  - P9-README knows the future tense by the words of FUTURE only. The release posts under docs/blog/ are dated and are
+    not read for tense.
+  - P9-HEADS reads that each heading is there and states something; P9-TEXTS holds the words. That the words are v8's
+    checklist was read by hand (§4.5-g session 16 rulings note), not computed: v8 is not in this repository.
 
 Exit 0 when every leg passes; 1 otherwise.
 """
@@ -101,6 +121,7 @@ import argparse
 import contextlib
 import copy
 import dataclasses
+import functools
 import io
 import json
 import re
@@ -125,6 +146,8 @@ from cassian_tests import derive_expected_routes_for_frr  # noqa: E402
 PAGE = REPO / "docs" / "vm-runtime-capabilities.md"
 CLI_REF = REPO / "docs" / "cli-reference-v1.md"
 CHEAT = REPO / "docs" / "cheatsheet.md"
+README = REPO / "README.md"
+CATALOGUE_PAGE = REPO / "docs" / "capability-catalogue.md"
 NTYPE = "sonic-vm"
 BASE_FX = REPO / "topologies" / "sonic-bgp-session-live.yaml"  # s1 (sonic-vm) -- r1 (frr), directly linked
 VANTAGE, OTHER = "s1", "r1"
@@ -205,6 +228,56 @@ W15_TEXTS = (
 )
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
+
+# PO-9 (§4.5-g WI-11): the texts the founder ratified (45G-S16-R1 to -R4, -R6).
+DECLARATION = ("SONiC is a "  # written over several lines: see P9-DECL's coverage limit
+               "supported "
+               "NOS in this release on `sonic-vm` nodes, with an image of SONiC 202405 built by "
+               "`contrib/sonic-image-build/`. Supported means that every item of the checklist below is implemented and "
+               "proven, or declared unsupported with a clear message. It does not mean parity with FRR, and no other SONiC "
+               "version is proven.")
+CHECKLIST_HEAD = '## What "supported" means'
+CHECKLIST = (  # v8's five headings, in its order, and what "supported" requires under each
+    ("Lifecycle", "the topology schema recognizes the node type; the lab deploys, is destroyed, and starts clean; "
+     "provisioning applies interfaces, addresses and routing configuration; Cassian Gate generates the configuration in the "
+     "NOS's own format, or the documented preconfigured mode takes yours; and a readiness check waits for routing before the "
+     "tests run."),
+    ("Validation", "`ping` and `tcp` tests work from and through the node; invariant types read the NOS's own state; a failed "
+     "invariant shows the state that was observed; scenarios work, with faults, waits and grey failures; and your own `exec` "
+     "checks run on the node."),
+    ("Change workflow", "a candidate configuration in the NOS's format is applied; a two-run comparison runs end to end; "
+     "state-capture profiles exist for the NOS's own show commands; and a run with the NOS's artifacts replays."),
+    ("Operational", "`cassian status` and `cassian collect` read each node type by its own means; a wait for BGP works on the "
+     "NOS; and `cassian doctor` checks what the NOS needs on the host."),
+    ("Documentation", "proof topologies and proof recipes exist for the NOS; the CLI reference covers its behaviour; and its "
+     "limits and unsupported capabilities are stated."),
+)
+CLI_HEAD = "## 7) VM-runtime behaviour"
+W11_TEXTS = (
+    ("page", "R1, the declaration", "\n\n" + DECLARATION + "\n\n"),
+    ("page", "R2, what supported means", "\n\n" + CHECKLIST_HEAD + "\n\nA NOS is supported when every item below is implemented "
+     "and proven, or declared unsupported with a clear message.\n\n"
+     + "".join("- **%s:** %s\n" % row for row in CHECKLIST) + "\n"),
+    ("page", "R6, the spine", "\n- A `sonic-vm` node cannot be an EVPN spine: `role: spine` on one is rejected at validation "
+     "time with exit code `2`.\n"),
+    ("readme", "R3, the roadmap sentence", "\n\nPost-v2 expansion deepened FRR first, then added SONiC as the next open NOS; "
+     "its support status and its limits are stated in [VM Runtime Capabilities](docs/vm-runtime-capabilities.md). Arista "
+     "follows as the first commercial NOS, without weakening deterministic gate authority.\n\n"),
+    ("cli", "R4, section 7's heading and pointer", "\n\n" + CLI_HEAD + "\n\nSONiC's support status, what \"supported\" means, and "
+     "the limits are stated in [VM Runtime Capabilities](vm-runtime-capabilities.md).\n\n"),
+)
+DECLARES = tuple(re.compile(p, re.I) for p in (  # a line that declares SONiC supported
+    r"\bsonic\b[^.]{0,60}\b(?:is|are)\b(?![^.]{0,20}\bnot\b)[^.]{0,40}\bsupported\b",
+    r"\bsupports\s+(?:the\s+)?sonic\b",
+    r"\bsonic(?:-vm)?\b[\s`*]*[|:]+[\s`*]*supported\b",
+    r"\bsupported\s+NOS(?:es)?\b[^.]{0,60}\bsonic\b"))
+FUTURE = re.compile(r"\b(?:will|shall|adds?|going to|plans?|planned|upcoming|coming|future|soon|later|roadmap|not yet)\b", re.I)
+DISCLAIMER = ("Status values report what this release's code implements for each check on each node type. This catalogue makes "
+              "no NOS-support declaration and is not a qualification claim.")
+DISCLAIMER_2 = ("A status says what this release's code can run. It is not a NOS-support declaration and not a qualification "
+                "claim: it does not say that a network operating system is fit for any purpose, and it promises nothing about "
+                "later releases.")
+REGISTRY_IMAGE = "ghcr.io/cassian-gate/sonic-vm"
 
 # One valid value per type token for the minimal instances, as P10 of tests/checks_catalogue_coherence_proof.py.
 VALUES = {
@@ -663,12 +736,87 @@ def title_problems(page):
     return bad
 
 
+def tracked_tree():
+    """Every file git tracks, with its working-tree text: (exit code, {path: text}). A file that is not UTF-8 is left out."""
+    r = subprocess.run(["git", "-C", str(REPO), "ls-files", "-z"], capture_output=True, timeout=120)
+    out = {}
+    for p in r.stdout.decode("utf-8", "surrogateescape").split("\0"):
+        if p and (REPO / p).is_file():
+            try:
+                out[p] = (REPO / p).read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                pass
+    return r.returncode, out
+
+
+@functools.lru_cache(maxsize=None)
+def declaring(text):
+    return tuple(ln for ln in text.split("\n") if any(rx.search(ln) for rx in DECLARES))
+
+
+def declaration_problems(tree):
+    """P9-DECL: one line of the tree declares, it is the ratified one, and it opens the page."""
+    page = PAGE.relative_to(REPO).as_posix()
+    hits, bad = [(p, ln) for p in sorted(tree) for ln in declaring(tree[p])], []
+    if hits != [(page, DECLARATION)]:
+        bad.append("%d declaring lines, want the ratified one alone, on %s: %s"
+                   % (len(hits), page, [(p, ln.strip()[:80]) for p, ln in hits][:4]))
+    if not tree.get(page, "").startswith("%s\n\n%s\n\n%s\n\n" % (T13_TITLE, T13_PARA, DECLARATION)):
+        bad.append("the declaration is not the first text after the page's boundary paragraph")
+    return bad
+
+
+def heading_problems(page):
+    """P9-HEADS: the section after the declaration names the five headings, in order, each with what it requires."""
+    after = page.partition(DECLARATION)[2]
+    head = re.search(r"^## .*$", after, flags=re.M)
+    if not head or head.group(0) != CHECKLIST_HEAD:
+        return ["the section after the declaration is %r" % (head.group(0) if head else None)]
+    rows = re.findall(r"^- \*\*([^*]+):\*\*(.*)$", section(after, re.escape(CHECKLIST_HEAD)) or "", flags=re.M)
+    want = [h for h, _t in CHECKLIST]
+    bad = [] if [h for h, _t in rows] == want else ["headings %s, want %s" % ([h for h, _t in rows], want)]
+    return bad + ["%s states nothing" % h for h, t in rows if not t.strip()]
+
+
+def readme_problems(readme):
+    lines = [ln for ln in readme.split("\n") if re.search(r"\bsonic\b", ln, flags=re.I)]
+    link = "](%s)" % PAGE.relative_to(REPO).as_posix()
+    bad = [] if any(link in ln for ln in lines) else ["no line on SONiC points to the page"]
+    return bad + ["future tense: %s" % ln.strip()[:120] for ln in lines if FUTURE.search(ln)]
+
+
+def section_7_problems(cli):
+    heads = re.findall(r"^## 7\).*$", cli, flags=re.M)
+    bad = [] if len(heads) == 1 and "partial" not in heads[0] else ["section 7's heading: %s" % heads]
+    if "](%s)" % PAGE.name not in (section(cli, r"## 7\) [^\n]*") or ""):
+        bad.append("section 7 does not point to the page")
+    return bad
+
+
+def disclaimer_problems(cat, text):
+    bad = [] if DISCLAIMER in cat.get("notices", []) else ["`cassian checks --json` does not print it"]
+    lines = text.split("\n")
+    return bad + ["docs/capability-catalogue.md states %d times: %s" % (lines.count(ln), ln[:60])
+                  for ln in ("> " + DISCLAIMER, DISCLAIMER_2) if lines.count(ln) != 1]
+
+
+def image_problems(tree):
+    """P9-IMAGE: the operator documents' sonic-vm images. The second value is the number of `image:` lines read."""
+    docs = {p: t for p, t in tree.items() if p == "README.md" or p.startswith("docs/")
+            or (p.startswith("contrib/") and p.endswith(".md"))}
+    bad = ["%s names the registry image" % p for p in sorted(docs) if REGISTRY_IMAGE in docs[p]]
+    named = [(p, m) for p in sorted(docs) for m in re.findall(r"^\s*image:\s*(\S*sonic-vm\S*)", docs[p], flags=re.M)]
+    return bad + ["%s: image %s is not %s" % (p, m, S.SONIC_DEFAULT_IMAGE) for p, m in named
+                  if m != S.SONIC_DEFAULT_IMAGE], len(named)
+
+
 # ---------------------------------------------------------------------------------------------------------------
 
 def main():
     page = PAGE.read_text(encoding="utf-8")
     cli = CLI_REF.read_text(encoding="utf-8")
     cheat = CHEAT.read_text(encoding="utf-8")
+    readme = README.read_text(encoding="utf-8")
 
     rc, cat = catalogue()
     cells = cells_of(cat, NTYPE) if cat else {}
@@ -734,7 +882,7 @@ def main():
     check("P8-S13 the configuration generated with it equals the one without it", with_own == without,
           "with %s / without %s" % (json.dumps(with_own, sort_keys=True)[:160],
                                     json.dumps(without, sort_keys=True)[:160]))
-    docs = {"page": page, "cli": cli, "cheat": cheat}
+    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme}
     bad = text_problems(docs)
     check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
           not bad, "; ".join(bad))
@@ -757,6 +905,28 @@ def main():
 
     bad = title_problems(page)
     check("P9-TITLE the title is T-13's and the boundary paragraph is present (REQ-45G-12)", not bad, "; ".join(bad))
+    bad = text_problems(docs, W11_TEXTS)
+    check("P9-TEXTS the page, the CLI reference and the README state the texts ratified for the declaration, each once "
+          "(REQ-45G-11, -16, -18, -32, -36)", not bad, "; ".join(bad))
+    git_rc, tree = tracked_tree()
+    bad = declaration_problems(tree)
+    check("P9-DECL exactly one line of the tracked tree declares SONiC supported: the ratified one, first on the page "
+          "(REQ-45G-36; %d files read)" % len(tree), git_rc == 0 and not bad, "git exit %s; %s" % (git_rc, "; ".join(bad)))
+    bad = heading_problems(page)
+    check("P9-HEADS the section after the declaration states what supported requires under each of the five headings "
+          "(REQ-45G-18)", not bad, "; ".join(bad))
+    bad = readme_problems(readme)
+    check("P9-README the README points to the page and speaks of SONiC in no future tense (REQ-45G-32)", not bad,
+          "; ".join(bad))
+    bad = section_7_problems(cli)
+    check("P9-CLI section 7's heading carries no \"partial\" and the section points to the page (REQ-45G-11)", not bad,
+          "; ".join(bad))
+    catalogue_page = CATALOGUE_PAGE.read_text(encoding="utf-8")
+    bad = disclaimer_problems(cat, catalogue_page)
+    check("P9-CAT the catalogue's disclaimer is unchanged (REQ-45G-36)", not bad, "; ".join(bad))
+    bad, images = image_problems(tree)
+    check("P9-IMAGE no operator document names the registry image, and each sonic-vm `image:` line gives the image the "
+          "product resolves (45G-S16-R5; %d read)" % images, images and not bad, "; ".join(bad))
 
     # Non-vacuity: each comparator, on an in-memory copy, reports a planted difference.
     inv = sorted(wanted(cells, "run", "invariant"))
@@ -794,6 +964,39 @@ def main():
           bool(text_problems(dict(docs, page=page + S13_OLD))))
     check("N P9-TITLE the old title is reported",
           bool(title_problems(page.replace(T13_TITLE, T13_TITLE + " (Non-Authoritative)", 1))))
+    for doc, what, text in W11_TEXTS:
+        check("N P9-TEXTS the %s without %s is reported" % (doc, what),
+              bool(text_problems(dict(docs, **{doc: docs[doc].replace(text, "\n\n", 1)}), W11_TEXTS)))
+    page_at, index_at = PAGE.relative_to(REPO).as_posix(), "docs/index.md"
+    for what, planted in (
+            ("a second declaration in docs/index.md", dict(tree, **{index_at: tree.get(index_at, "") + DECLARATION + "\n"})),
+            ("the page without the declaration", dict(tree, **{page_at: page.replace(DECLARATION, "", 1)})),
+            ("the declaration in other words", dict(tree, **{page_at: page.replace("no other SONiC version is", "nothing else is")})),
+            ("the declaration below the checklist", dict(tree, **{page_at: page.replace(DECLARATION + "\n\n", "", 1)
+                                                                  + "\n" + DECLARATION + "\n"}))):
+        check("N P9-DECL %s is reported" % what, planted != tree and bool(declaration_problems(planted)))
+    for form in ("Cassian Gate supports %s.", "| %s | supported |", "Supported NOSes: FRR and %s.", "%s-vm nodes are supported now."):
+        check("N P9-DECL a second line in another form is reported: %s" % (form % "<the NOS>"),
+              len(declaration_problems(dict(tree, **{index_at: tree.get(index_at, "") + form % "SONiC" + "\n"}))) == 1)
+    check("N P9-DECL a line that says a thing is not supported on SONiC is not read as a declaration",
+          not declaration_problems(dict(tree, **{index_at: "OSPF on SONiC is not " + "supported in this release.\n"})))
+    for h, t in CHECKLIST:
+        check("N P9-HEADS the page without the heading %s is reported" % h,
+              bool(heading_problems(page.replace("- **%s:** %s\n" % (h, t), "", 1))))
+    check("N P9-HEADS a heading that states nothing is reported",
+          heading_problems(page.replace(CHECKLIST[0][1], "", 1)) == ["Lifecycle states nothing"])
+    check("N P9-README the earlier, future sentence is reported",
+          len(readme_problems("Post-v2 expansion deepens FRR first, then adds SONiC as the next open NOS.\n")) == 2)
+    for what, planted in (("the earlier heading", cli.replace(CLI_HEAD + "\n", CLI_HEAD + " (partial)\n", 1)),
+                          ("section 7 without its pointer", cli.replace("](%s)" % PAGE.name, "]()"))):
+        check("N P9-CLI %s is reported" % what, planted != cli and bool(section_7_problems(planted)))
+    check("N P9-CAT the disclaimer changed in the catalogue, or on either line of its page, is reported",
+          bool(disclaimer_problems(dict(cat, notices=[]), catalogue_page))
+          and all(disclaimer_problems(cat, catalogue_page.replace(x, "x", 1)) for x in (DISCLAIMER, DISCLAIMER_2)))
+    cheat_at = CHEAT.relative_to(REPO).as_posix()
+    for what, new in (("the registry image", REGISTRY_IMAGE + ":202405"), ("another image", "local/sonic-vm:latest")):
+        check("N P9-IMAGE %s in the cheatsheet's example is reported" % what,
+              bool(image_problems(dict(tree, **{cheat_at: cheat.replace("image: " + S.SONIC_DEFAULT_IMAGE, "image: " + new, 1)}))[0]))
     tcp_msg = T.capability_for(M.NOS_PROVIDERS[NTYPE], "tcp").message or ""
     check("N P8-TCP a page without the provider's tcp message is reported",
           bool(tcp_msg) and bool(tcp_role_problems(cat, page.replace(tcp_msg, tcp_msg.upper(), 1))))
