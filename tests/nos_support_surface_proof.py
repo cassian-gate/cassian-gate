@@ -32,6 +32,10 @@ LEGS (from §4.5-g WI-10)
   P8-W14     REQ-45G-55 (T-19 to T-21; S-7, S-13, S-20, S-21): the page, the CLI reference and the cheatsheet state the
              ratified texts, each once, and the page's earlier sentence on accepted keys is gone. The refusals the
              texts state are PO-21's, in tests/vm_runtime_validate_rejection_proof.py.
+  P8-W15     REQ-45G-58 (T-25 to T-27; S-22; 45G-S15-R3, -R8, -R11): the page, the CLI reference and the cheatsheet state
+             amendment 02's texts, each once. The refusals they state are PO-23's, in the same script as PO-21's.
+  P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
+             router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
              per type, with `up` replaced, test, collect and down left out by their flags and the capture itself real:
              one line for each node its manifest marks skipped (`linux`, `sonic-vm`), in name order, with the reason;
@@ -75,7 +79,9 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
     cmd_replay) are read from the code, not run here.
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
-  - The sentence legs pin S-11's text and T-19 to T-21; a sentence restated elsewhere is not read.
+  - The sentence legs pin S-11's text, T-19 to T-21 and T-25 to T-27; a sentence restated elsewhere is not read.
+  - P8-ROUTES reads the derivation. That `status --routes` prints no ROUTES line for a `sonic-vm` node, and that
+    `--strict` exits 2 on a missing route of an `frr` node, is on record from a real guest (§4.5-g lab probe record 08 §6).
   - P22-SKIP's runtime is a stand-in that answers every read; no lab runs. One run on a real guest is on record
     (§4.5-g lab probe record 07).
   - P8-CHEAT reads backticked names in the cheatsheet's boundary block, implemented-set paragraph and reference list
@@ -114,6 +120,7 @@ import cassian_engine as E  # noqa: E402
 import cassian_model as M  # noqa: E402
 import cassian_nos_sonic as S  # noqa: E402
 import cassian_nos_types as T  # noqa: E402
+from cassian_tests import derive_expected_routes_for_frr  # noqa: E402
 
 PAGE = REPO / "docs" / "vm-runtime-capabilities.md"
 CLI_REF = REPO / "docs" / "cli-reference-v1.md"
@@ -180,6 +187,21 @@ W14_TEXTS = (  # (document, what, text)
      "entry other than the node's own loopback; `cassian run --capture-config`\n"),
     ("cheat", "T-21, the fault", "`prefix_blackhole`\n\n- `node`\n- `prefix`\n- refused on a `sonic-vm` node (exit code "
      "`2`)\n"),
+)
+# T-25 to T-27, as the founder ratified them (45G-S15-R12; amendment 02 §6).
+W15_TEXTS = (
+    ("page", "T-25, S-22", "\n- The topology cannot give a SONiC EVPN leaf a BGP session outside the fabric. The leaf's BGP "
+     "is built from the fabric alone, so on a `sonic-vm` node with `role: leaf` in `fabric.evpn`, `bgp.neighbors`, and an "
+     "`asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`. Declare that session on a node "
+     "outside the fabric. The leaf's configuration is always generated: `sonic_mode: preconfigured` is rejected there.\n"),
+    ("cli", "T-26, the --routes entry", "\n* `--routes`  \n  Validate expected routes exist (read-only check). Expected "
+     "routes are derived for `frr` nodes only, so a `sonic-vm` node prints no ROUTES line, and `--strict` cannot fail on its "
+     "routes.\n"),
+    ("cli", "T-26, the paragraph", "\n\nOn a `sonic-vm` node that is a leaf of `fabric.evpn`, `bgp.neighbors`, and an `asn` "
+     "other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`: the leaf's BGP is built from the "
+     "fabric alone. `sonic_mode: preconfigured` is rejected there too.\n"),
+    ("cheat", "T-27, the rule", "\n- a `sonic-vm` leaf must not declare `bgp.neighbors`, nor an `asn` other than "
+     "`fabric.evpn.asn` (exit code `2`): its BGP is built from the fabric alone\n"),
 )
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
@@ -541,9 +563,16 @@ def key_problems(base, keys=S13_KEYS):
     return bad
 
 
-def text_problems(docs):
+def expected_routes(ntype):
+    """What `status --routes` expects of one linked node of `ntype` that declares a router_id (P8-ROUTES)."""
+    topo = {"nodes": [{"name": "n1", "type": ntype, "router_id": "192.0.2.72"}, {"name": "h1", "type": "host"}],
+            "links": [{"endpoints": ["n1:eth1", "h1:eth1"], "ipv4": ["198.51.100.2/31", "198.51.100.3/31"]}]}
+    return derive_expected_routes_for_frr(topo).get("n1") or set()
+
+
+def text_problems(docs, texts=W14_TEXTS):
     bad = ["%s states %s %d times" % (doc, what, docs[doc].count(text))
-           for doc, what, text in W14_TEXTS if docs[doc].count(text) != 1]
+           for doc, what, text in texts if docs[doc].count(text) != 1]
     if S13_OLD in docs["page"]:
         bad.append("the page still says the keys pass validation")
     return bad
@@ -709,6 +738,12 @@ def main():
     bad = text_problems(docs)
     check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
           not bad, "; ".join(bad))
+    bad = text_problems(docs, W15_TEXTS)
+    check("P8-W15 the page, the CLI reference and the cheatsheet state amendment 02's texts, each once (REQ-45G-58)",
+          not bad, "; ".join(bad))
+    check("P8-ROUTES an frr node with a router_id is expected to hold its loopback, a sonic-vm node nothing (REQ-45G-58)",
+          "192.0.2.72/32" in expected_routes("frr") and expected_routes(NTYPE) == set(),
+          "frr %s, sonic-vm %s" % (sorted(expected_routes("frr")), sorted(expected_routes(NTYPE))))
 
     code, lines, skipped, unchanged = capture_run()
     check("P22-SKIP the capture's manifest marks exactly the sonic-vm and the linux node skipped",
@@ -752,6 +787,9 @@ def main():
     for doc, what, text in W14_TEXTS:
         check("N P8-W14 the %s without %s is reported" % (doc, what),
               bool(text_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    for doc, what, text in W15_TEXTS:
+        check("N P8-W15 the %s without %s is reported" % (doc, what),
+              bool(text_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}), W15_TEXTS)))
     check("N P8-W14 the page with the earlier sentence back is reported",
           bool(text_problems(dict(docs, page=page + S13_OLD))))
     check("N P9-TITLE the old title is reported",

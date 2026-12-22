@@ -2317,6 +2317,13 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
     """
     resolved = yaml.safe_load(yaml.safe_dump(topo))  # simple deep copy
 
+    # §4.5-g WI-15 (REQ-45G-56, -57): the fabric as declared, for a SONiC leaf's checks in the node loop. Its shape is
+    # `_validate_fabric_evpn_presence_only`'s to refuse.
+    _fab = resolved.get("fabric")
+    _fab_evpn = _fab.get("evpn") if isinstance(_fab, dict) else None
+    if not isinstance(_fab_evpn, dict) or _fab_evpn.get("enabled", True) is not True:
+        _fab_evpn = None
+
     # ----------------------------
     # 0a) Normalize node runtime (resolved output must be explicit)
     # ----------------------------
@@ -2359,10 +2366,14 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
         if ntype == "sonic-vm":
             _sm_raw = n.get("sonic_mode")
             sonic_mode = str(_sm_raw or "generated").strip().lower()
+            # §4.5-g WI-15 (45G-S15-R1; REQ-45G-57; BR-29; T-24): a SONiC leaf of `fabric.evpn` is generated only
+            # (§4.5-e rule B15), so no refusal below offers it the other mode.
+            _fabric_leaf = _fab_evpn is not None and n.get("role") == "leaf"
             if sonic_mode not in ("generated", "preconfigured"):
+                _modes = "'generated' on a leaf of 'fabric.evpn'" if _fabric_leaf else "'generated' or 'preconfigured'"
                 die(
                     f"Topology invalid: node '{n.get('name')}': "
-                    f"sonic_mode must be 'generated' or 'preconfigured' "
+                    f"sonic_mode must be {_modes} "
                     f"(got {_sm_raw!r})",
                     code=2,
                 )
@@ -2372,6 +2383,14 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
             _cfg_declared = _cfg_raw is not None and str(_cfg_raw).strip() != ""
 
             if sonic_mode != "preconfigured":
+                if _cfg_declared and _fabric_leaf:
+                    die(
+                        f"Topology invalid: node '{n.get('name')}': "
+                        f"sonic_config_db is declared on a leaf of "
+                        f"'fabric.evpn', whose configuration Cassian Gate "
+                        f"generates. Remove sonic_config_db.",
+                        code=2,
+                    )
                 if _cfg_declared:
                     die(
                         f"Topology invalid: node '{n.get('name')}': "
@@ -2387,6 +2406,27 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                 # as the node's own loopback, compared as a network. A preconfigured node is not read here: its file is the
                 # configuration. The first offender is named, in this order (D20).
                 _rk_bgp = n.get("bgp") if isinstance(n.get("bgp"), dict) else {}
+                if _fabric_leaf:
+                    # §4.5-g WI-15 (amendment 02; 45G-S15-R1, -R6; DC v2.1 §2; REQ-45G-56; BR-27, BR-28; T-22, T-23): a
+                    # fabric leaf's BGP is rendered from the fabric alone, so its own neighbours, and an asn that is not
+                    # the fabric's, are refused, never dropped in silence. Read before the keys below (D22).
+                    _fl_asn, _fl_own = _fab_evpn.get("asn"), n.get("asn")
+                    try:
+                        _fl_same = int(str(_fl_own).strip()) == int(str(_fl_asn).strip())
+                    except ValueError:
+                        _fl_same = False
+                    _fl_why = nos_vm_node_refusal(n, "fabric_leaf_bgp")
+                    for _fl_key, _fl_val, _fl_fix in (
+                        ("bgp.neighbors", _rk_bgp.get("neighbors"), "declare that session on a node outside the fabric"),
+                        (f"asn: {_fl_own}", None if _fl_same else _fl_own, f"give the fabric's, {_fl_asn}"),
+                    ):
+                        if _fl_why is None or _fl_val is None or str(_fl_val).strip() in ("", "[]", "{}"):
+                            continue
+                        die(
+                            f"Topology invalid: node '{n.get('name')}': '{_fl_key}' is refused on a '{ntype}' node that is "
+                            f"a leaf of 'fabric.evpn'. Why: {_fl_why}. Valid: remove it, or {_fl_fix}.",
+                            code=2,
+                        )
                 _rk_nbrs = _rk_bgp.get("neighbors") if isinstance(_rk_bgp.get("neighbors"), list) else []
                 _rk_nets = n.get("networks")
                 _rk_rid = str(n.get("router_id") or "").strip()
@@ -2405,7 +2445,7 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                 for _rk_key, _rk_token, _rk_val in _rk_keys:
                     if _rk_val is None or str(_rk_val).strip() in ("", "[]", "{}"):
                         continue
-                    _rk_valid = (
+                    _rk_valid = "remove it." if _fabric_leaf else (
                         "remove it, or set sonic_mode: preconfigured and supply the node's complete config_db.json."
                     )
                     if _rk_token == "networks":

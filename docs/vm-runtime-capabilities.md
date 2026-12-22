@@ -97,6 +97,7 @@ SONiC EVPN is proven with one SONiC leaf and FRR peers. A fabric in which two SO
 - A restart of `bgp` removes the EVPN lines until the next `up`. A `cassian test` run started after that fails at the readiness check, which names the FRR route reflector, not the SONiC leaf; run `cassian up` again. A loss during a run is reported by the next EVPN read on the SONiC node.
 - After a guest reboot nothing is in force until `up` runs again.
 - A host attached to a SONiC EVPN leaf is refused.
+- The topology cannot give a SONiC EVPN leaf a BGP session outside the fabric. The leaf's BGP is built from the fabric alone, so on a `sonic-vm` node with `role: leaf` in `fabric.evpn`, `bgp.neighbors`, and an `asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`. Declare that session on a node outside the fabric. The leaf's configuration is always generated: `sonic_mode: preconfigured` is rejected there.
 
 ## Two-run with a baseline topology
 

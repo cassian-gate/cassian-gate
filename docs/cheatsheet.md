@@ -874,6 +874,7 @@ Rules:
 - leaf nodes must not declare `evpn_rr: true`
 - EVPN participant nodes require `router_id`
 - leaves must have an explicit direct link to at least one RR spine
+- a `sonic-vm` leaf must not declare `bgp.neighbors`, nor an `asn` other than `fabric.evpn.asn` (exit code `2`): its BGP is built from the fabric alone
 
 ---
 

@@ -88,6 +88,21 @@ Additional obligations:
            ones the amendment names, listed by hand; a routing key added to the
            FRR generator later is not found here. That a refusal precedes
            `up`'s destroy step (BR-25) is read from the code, not run.
+  PO-23    §4.5-g WI-15 (amendment 02; 45G-S15-R1, -R10, -R12; REQ-45G-56, -57;
+           S-22; BR-27 to -29; D22): a sonic-vm leaf of `fabric.evpn` refuses its
+           own bgp.neighbors and an asn that is not the fabric's, exit 2, with
+           T-22's or T-23's text whole and the ratified reason, pinned here as
+           a literal. Admitted: the fabric's own asn as a number and as text,
+           empty and null keys, and the same keys on an frr leaf, on an frr
+           spine, on a sonic-vm node outside the fabric and on the leaf once
+           the fabric is off or the token is planted as implemented; without
+           the token they are still refused. On the leaf none of the four
+           messages that name the other mode elsewhere offers it (T-24), each
+           compared whole, and on a sonic-vm node that is no fabric leaf each
+           is the text that shipped; the leaf with sonic_mode: preconfigured
+           is refused. Two forms also run through `cassian validate`. Coverage
+           limits (PBE-P2-8): the four messages were found by reading the
+           source for the mode's name; one added later is not found here.
 
 Exit 0 on all-pass; exit 1 on any failed assertion.
 """
@@ -340,6 +355,157 @@ def po21():
             r1, r2 = (subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py"), "validate", path],
                                      cwd=tmp, capture_output=True, text=True, timeout=120) for _ in range(2))
             check("PO-21 `cassian validate`, %s: exit 2, the same text, the same bytes twice" % label,
+                  r1.returncode == 2 and r1.stderr == want
+                  and (r1.returncode, r1.stdout, r1.stderr) == (r2.returncode, r2.stdout, r2.stderr))
+
+
+# ---------------------------------------------------------------- PO-23 (§4.5-g WI-15)
+W15_REASON = ("Cassian Gate builds a fabric leaf's BGP from the fabric alone: the fabric's AS number, and a session with each "
+              "peer the fabric gives it")
+_W15_FABRIC = "ERROR: Topology invalid: node 'leaf1': '%s' is refused on a 'sonic-vm' node that is a leaf of 'fabric.evpn'. "
+_W15_OTHER_MODE = "or set sonic_mode: preconfigured and supply the node's complete config_db.json.\n"
+
+
+def _w15_topo(on="leaf1", fabric=True, **keys):
+    """spine1 (frr) -- leaf1 (sonic-vm), spine1 -- leaf2 (frr) -- h2 (host); outside the fabric ext1 (frr) -- leaf1 and
+    ext1 -- s9 (sonic-vm). `keys` go on the node named `on`; _DROP removes one."""
+    vm = {"type": "sonic-vm", "runtime": "vm", "image": _VM_IMAGE}
+    td = {
+        "name": "w15-refusals",
+        "fabric": {"evpn": {"enabled": fabric, "mode": "vlan-aware", "asn": 65100}},
+        "vlans": {10: {"vni": 10100}},
+        "nodes": [
+            {"name": "spine1", "type": "frr", "role": "spine", "evpn_rr": True, "router_id": "192.0.2.81"},
+            dict(vm, name="leaf1", role="leaf", router_id="192.0.2.82"),
+            {"name": "leaf2", "type": "frr", "role": "leaf", "router_id": "192.0.2.83"},
+            {"name": "h2", "type": "host", "attach": "leaf2", "vlan": 10, "ip": "10.10.10.12/24", "gw": "10.10.10.1",
+             "mac": "00:11:22:33:44:66"},
+            {"name": "ext1", "type": "frr", "asn": 65198, "router_id": "192.0.2.84",
+             "bgp": {"neighbors": [{"peer": "s9", "remote_as": 65109}]}},
+            dict(vm, name="s9", router_id="192.0.2.85"),
+        ],
+        "links": [{"endpoints": ["spine1:eth1", "leaf1:eth1"]}, {"endpoints": ["spine1:eth2", "leaf2:eth1"]},
+                  {"endpoints": ["h2:eth1", "leaf2:eth2"]}, {"endpoints": ["ext1:eth1", "leaf1:eth2"]},
+                  {"endpoints": ["ext1:eth2", "s9:eth1"]}],
+        "tests": [],
+    }
+    next(n for n in td["nodes"] if n["name"] == on).update(keys)
+    return td
+
+
+def _w15_candidate(role):
+    """The five lines a candidate with a PORT table is refused with, on a generated node of `role` (or none)."""
+    import json as _json
+    from pathlib import Path as _Path
+    import cassian_nos_sonic as _ns
+    err = io.StringIO()
+    with tempfile.TemporaryDirectory(prefix="w15-") as tmp:
+        path = _Path(tmp) / "leaf1.json"
+        path.write_text(_json.dumps({"PORT": {}}), encoding="utf-8")
+        node = dict({"name": "leaf1", "sonic_mode": "generated"}, **({"role": role} if role else {}))
+        try:
+            with contextlib.redirect_stderr(err):
+                _ns.candidate_validate(path, node)
+            return None
+        except SystemExit:
+            return err.getvalue().replace(str(path), "<file>").splitlines()
+
+
+def po23():
+    from cassian_nos_types import impl as _impl_tok
+    sp, saved = cm.NOS_PROVIDERS["sonic-vm"], dict(cm.NOS_PROVIDERS["sonic-vm"].capabilities)
+    out = lambda **more: {"neighbors": [dict({"peer": "ext1", "remote_as": 65198}, **more)]}
+    t22 = (_W15_FABRIC % "bgp.neighbors" + "Why: %s. Valid: remove it, or declare that session on a node outside the "
+           "fabric.\n" % W15_REASON)
+    t23 = lambda v: (_W15_FABRIC % ("asn: %s" % v) + "Why: %s. Valid: remove it, or give the fabric's, 65100.\n" % W15_REASON)
+    check("PO-23 the provider declares fabric_leaf_bgp with the ratified reason",
+          "fabric_leaf_bgp" in saved and saved["fabric_leaf_bgp"].message == W15_REASON)
+    check("PO-23 the topology the forms are put on is admitted without them", _w14(_w15_topo()) == (None, ""))
+    every = dict(networks=["203.0.113.0/24"], static_routes=_W14_ROUTE, ospf={"area": 0})
+    forms = (
+        ("a neighbour outside the fabric", dict(bgp=out()), t22),
+        ("the leaf's own spine as a neighbour", dict(bgp={"neighbors": [{"peer": "spine1", "remote_as": 65100}]}), t22),
+        ("a neighbour that carries a route_map_in (D22)", dict(bgp=out(ipv4_unicast={"route_map_in": "RM1"})), t22),
+        ("another asn", dict(asn=65199), t23(65199)),
+        ("an asn that is not a number", dict(asn="x"), t23("x")),
+        ("both keys, the neighbour first (D22)", dict(asn=65199, bgp=out()), t22),
+        ("another asn before the keys of D20 (D22)", dict(asn=65199, **every), t23(65199)),
+    )
+    for label, keys, want in forms:
+        check("PO-23 %s on the SONiC leaf: refused, exit 2, the ratified text whole" % label,
+              _w14(_w15_topo(**keys)) == (2, want))
+    for label, keys in (("the fabric's asn as a number", dict(asn=65100)), ("the fabric's asn as text", dict(asn="65100")),
+                        ("the fabric's asn, padded", dict(asn=" 65100 ")), ("an empty neighbour list", dict(bgp={"neighbors": []})),
+                        ("a null neighbour list", dict(bgp={"neighbors": None})), ("a null asn", dict(asn=None)),
+                        ("an empty asn", dict(asn=""))):
+        check("PO-23 %s on the SONiC leaf: admitted" % label, _w14(_w15_topo(**keys)) == (None, ""))
+    both = dict(asn=65199, bgp=out())
+    for on, what in (("leaf2", "the frr leaf"), ("spine1", "the frr spine"), ("s9", "a sonic-vm node outside the fabric")):
+        check("PO-23 both keys on %s: admitted (the controlled difference)" % what, _w14(_w15_topo(on, **both)) == (None, ""))
+    check("PO-23 both keys on the same node with the fabric off: admitted", _w14(_w15_topo(fabric=False, **both)) == (None, ""))
+    try:
+        sp.capabilities["fabric_leaf_bgp"] = _impl_tok()
+        planted = _w14(_w15_topo(**both))
+        sp.capabilities.pop("fabric_leaf_bgp")
+        undeclared = [_w14(_w15_topo(**k)) for k in (dict(bgp=out()), dict(asn=65199))]
+    finally:
+        sp.capabilities.clear()
+        sp.capabilities.update(saved)
+    check("PO-23 both keys admitted once the provider declares fabric_leaf_bgp implemented", planted == (None, ""))
+    check("PO-23 each key still refused, exit 2, when the provider does not declare it (deny-by-default)",
+          all(c == 2 and "capability 'fabric_leaf_bgp' is not declared by NOS provider 'sonic-vm'" in m for c, m in undeclared))
+    check("PO-23 provider capabilities restored", dict(sp.capabilities) == saved)
+
+    # T-24: the messages that offer the other mode elsewhere, on the leaf and on a sonic-vm node that is no fabric leaf.
+    def t17(node, key, token, valid):
+        return ("ERROR: Topology invalid: node '%s': '%s' is refused on a 'sonic-vm' node whose configuration Cassian Gate "
+                "generates. Why: %s. Valid: %s" % (node, key, W14_REASONS[token], valid))
+    offered = []
+    for key, token, keys in (("bgp.route_maps", "route_maps", dict(bgp={"route_maps": _W14_RM})), ("ospf", "ospf", dict(ospf={"area": 0})),
+                             ("static_routes", "static_routes", dict(static_routes=_W14_ROUTE)),
+                             ("networks: 203.0.113.0/24", "networks", dict(networks=["203.0.113.0/24"]))):
+        own = "list only the node's own loopback, %s/32, or " if token == "networks" else ""
+        leaf, other = _w14(_w15_topo(**keys)), _w14(_w15_topo("s9", **keys))
+        offered.append(leaf[1])
+        check("PO-23 %s on the SONiC leaf: the text offers no other mode" % key,
+              leaf == (2, t17("leaf1", key, token, (own and own % "192.0.2.82") + "remove it.\n")))
+        check("PO-23 %s on a sonic-vm node outside the fabric: the text as it shipped" % key,
+              other == (2, t17("s9", key, token, (own and own % "192.0.2.85") + "remove it, " + _W15_OTHER_MODE)))
+    head = "ERROR: Topology invalid: node '%s': "
+    for what, keys, leaf_text, other_text in (
+            ("sonic_config_db declared", dict(sonic_config_db="/x/config_db.json"),
+             "sonic_config_db is declared on a leaf of 'fabric.evpn', whose configuration Cassian Gate generates. Remove "
+             "sonic_config_db.\n",
+             "sonic_config_db is declared but sonic_mode is 'generated'. Either set sonic_mode: preconfigured to supply that "
+             "artifact, or remove sonic_config_db.\n"),
+            ("an unknown sonic_mode", dict(sonic_mode="x"), "sonic_mode must be 'generated' on a leaf of 'fabric.evpn' (got 'x')\n",
+             "sonic_mode must be 'generated' or 'preconfigured' (got 'x')\n")):
+        leaf, other = _w14(_w15_topo(**keys)), _w14(_w15_topo("s9", **keys))
+        offered.append(leaf[1])
+        check("PO-23 %s on the SONiC leaf: the text offers no other mode" % what, leaf == (2, head % "leaf1" + leaf_text))
+        check("PO-23 %s on a sonic-vm node outside the fabric: the text as it shipped" % what,
+              other == (2, head % "s9" + other_text))
+        check("PO-23 %s on the same node with the fabric off: the text as it shipped" % what,
+              _w14(_w15_topo(fabric=False, **keys)) == (2, head % "leaf1" + other_text))
+    leaf, other = _w15_candidate("leaf"), _w15_candidate(None)
+    check("PO-23 a candidate with platform-owned data: the leaf's text says only to remove it, the other node's is as shipped",
+          leaf is not None and other is not None and leaf[:-1] == other[:-1] and leaf[-1] == "required: remove it"
+          and other[-1] == "required: remove it, or set sonic_mode: preconfigured and supply a complete config_db.json")
+    check("PO-23 no message of T-24 on the leaf names the other mode",
+          not any("preconfigured" in m for m in offered + (leaf or ["preconfigured"])))
+    code, msg = _w14(_w15_topo(sonic_mode="preconfigured", sonic_config_db="/x/config_db.json"))
+    check("PO-23 the SONiC leaf with sonic_mode: preconfigured is refused (T-25's last sentence)",
+          code not in (None, 0) and "cannot be an EVPN participant; use sonic_mode: generated" in msg)
+
+    import yaml as _yaml
+    with tempfile.TemporaryDirectory(prefix="w15-") as tmp:
+        for label, keys, want in (forms[0], forms[3]):
+            path = os.path.join(tmp, "w15.yaml")
+            with open(path, "w", encoding="utf-8") as fh:
+                _yaml.safe_dump(_w15_topo(**keys), fh, sort_keys=False)
+            r1, r2 = (subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py"), "validate", path],
+                                     cwd=tmp, capture_output=True, text=True, timeout=120) for _ in range(2))
+            check("PO-23 `cassian validate`, %s: exit 2, the same text, the same bytes twice" % label,
                   r1.returncode == 2 and r1.stderr == want
                   and (r1.returncode, r1.stdout, r1.stderr) == (r2.returncode, r2.stdout, r2.stderr))
 
@@ -940,6 +1106,7 @@ def main():
               "evpn_vni_route_present, evpn_bgp_session_up, ospf_neighbor_up, interface_state)"))
 
     po21()
+    po23()
 
     failed = [n for n, ok in checks if not ok]
     for n, ok in checks:

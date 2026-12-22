@@ -349,6 +349,12 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     "ospf": unsup("OSPF on SONiC is not supported in this release"),
     "static_routes": unsup("Cassian Gate renders no static route on a SONiC node"),
     "capture_config": unsup("the command reads only frr, nft-fw and host nodes"),
+    # §4.5-g WI-15 (amendment 02; 45G-S15-R1; REQ-45G-56; BR-27): an EVPN leaf's own `bgp.neighbors`, and an `asn` other
+    # than the fabric's, read by the same helper. One reason for both: `_render_evpn_participant` renders neither.
+    "fabric_leaf_bgp": unsup(
+        "Cassian Gate builds a fabric leaf's BGP from the fabric alone: the fabric's AS number, and a session with each "
+        "peer the fabric gives it"
+    ),
 }
 
 
@@ -3429,6 +3435,9 @@ def candidate_validate(file: "Path", node_d: dict) -> None:
             "on a generated node the platform owns the PORT table and "
             "DEVICE_METADATA.localhost hwsku, platform and mac; the guest's own "
             "values are kept",
+            # §4.5-g WI-15 (REQ-45G-57; T-24): an EVPN leaf cannot be preconfigured, so the text does not offer it. This
+            # leg is given the node alone, so it goes by the node's role (amendment 02 §3, row 6).
+            "remove it" if node_d.get("role") == "leaf" else
             "remove it, or set sonic_mode: preconfigured and supply a complete "
             "config_db.json",
         )
