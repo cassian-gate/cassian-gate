@@ -59,6 +59,28 @@ Legs landed with §4.5-g WI-7 (the cheatsheet; PO-17):
 The engine's apply dispatch (REQ-45F-14's other half, REQ-45F-15's records)
 landed with WI-2 packet 2.
 
+Coverage limit (REQ-45G-21; PBE-P2-8 as PBE-P2-14 reads it). The parser legs run the shipped parse and
+SONiC's `validate` on fixture directories: they show what that code admits and refuses, not what a guest
+does with a candidate (P-3 does). The legs below read a file's text instead of running it, and see only
+what they look for. A paraphrase, a split literal, text assembled at run time, or a second sentence that
+says otherwise escapes each:
+  - one-source: the names and the string constants in `candidate_validate`'s syntax tree; misses a key
+    assembled at run time, or spelled in a helper it calls. The routing-mode-key legs show both keys
+    refused, by behaviour.
+  - texts (src carrier), superseded-absent: named strings in src/cassian_candidate.py; misses the old
+    claim in other words, or in another module. The message itself is compared whole, as the parse prints
+    it.
+  - texts (docs carriers), absent and present: named sentences, byte for byte, each in the document named
+    beside it; misses the old claim in other words, and any document but the four read. A present
+    sentence is shown to be there, not to be true, and a sentence beside it that contradicts it is not
+    seen: one that says the declared tests judge a default-tests run passes, next to REQ-45F-51's own.
+  - texts (A7), a bare "never compared": that phrase on one line; misses any other wording.
+  - texts (withdrawn), the per-boot apply limit: two patterns; misses any other wording of the limit, such
+    as "once after each boot". P-3's leg 31 reads src/*.py for it, with a limit of the same kind.
+  - texts (withdrawn), an address on a port without a link: the words "no link"; misses any other wording
+    of the claim.
+The §4.5-g text legs and the docstring leg state their limits in place, at their code.
+
 Exit 0 when every leg passes; 1 on any failure.
 """
 from __future__ import annotations
