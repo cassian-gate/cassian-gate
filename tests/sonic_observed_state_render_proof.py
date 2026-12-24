@@ -53,12 +53,23 @@ Sections:
   R-SESS    §4.5-e addendum 01, rule B27 (row 85; S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): evpn_bgp_session_up
             on an frr vantage, the engine's own run_invariant_test over synthetic reads in FRR's form (no peerName,
             as FRR's summary JSON carries none). A failed check on an Established peer whose family is not
-            negotiated renders state NoNeg; on an Idle peer, found by its neighbor, Idle; on a peer absent from
-            the read, on another peer only, and on one neither match arm finds (the link listing the vantage
-            first, so peer_ips holds the vantage's own address: Correction 1), Unknown. observed_state keeps
-            the five keys of schema v1.5 §4.2. Control: negotiated, the check passes. NV: the payload's second
+            negotiated renders state NoNeg; on an Idle peer, found by its neighbor, Idle, whichever endpoint the
+            link lists first; on a peer absent from the read and on another peer only, Unknown. observed_state
+            keeps the five keys of schema v1.5 §4.2. Corrected by §4.5-g WI-16 (row BL-P2-S1D2-38): the case whose
+            link lists the vantage first expected Unknown, because peer_ips then held the vantage's own address
+            (Correction 1). That was the defect; the peer's state there is Idle. Control: negotiated, the check
+            passes. NV: the payload's second
             arm removed (peerName alone, as at 9663477) and the NoNeg line removed, each rebuilt in-process from
             the shipped engine source.
+  R-ROUTE   §4.5-g WI-16 (C4-F1): route_present and route_absent through the engine's own run_invariant_test, on
+            frr and on sonic-vm over the same captured RIB read, for a prefix the RIB holds and one it does not,
+            under both expects. Every failed record's `routes` holds the prefix exactly when the route was found,
+            and the rendered block shows it; a passing check carries no observed state.
+  R-ORDER   §4.5-g WI-16 (row BL-P2-S1D2-38): evpn_bgp_session_up on one network written with each of the link's
+            two endpoints first, on frr and on sonic-vm, over captured session reads in three states (up; up
+            without the EVPN family; down), under both expects. The verdict is the right one and the two orders'
+            records are equal, the failed ones showing the peer's own state; a scenario's wait_for gives the right
+            result in both orders.
   R-NV      mutations that MUST fail: a dropped key and a renamed key per
             invariant kind, a dropped `observed` for bgp_neighbor and a dropped
             `routes` for route_prefix. Each
@@ -76,7 +87,12 @@ kind whose data carries last_error; it exercises no other kind's engine path.
 Further: lab-free; one image (local/sonic-vm:202405, FRR
 8.5.4); the records are built in-process in the engine's shape, not by running
 the engine's retry driver; truncation is not exercised (the payloads are far
-below the cap). The advertised pair's failing observations are the captured
+below the cap). R-ORDER's down state is the captured summary with the session's
+state rewritten to Active, and its frr cells run FRR's handler over the guest's
+bytes, because FRR's summary JSON carries no peerName either. R-ROUTE and R-ORDER
+run lab-free; the up state was read once in both orders, on a guest and on frr
+nodes, before this landed (§4.5-g lab probe record 10). The advertised pair's
+failing observations are the captured
 reads in which each kind fails -- BEFORE (test prefix not yet advertised) for
 route_advertised_to, AFTER (advertised) for route_not_advertised_to -- from
 tests/fixtures/sonic-4_5d-h1b2/, values citing capture procedure rev 2 §1. The
@@ -98,6 +114,7 @@ _SRC = os.path.join(_HERE, "..", "src")
 sys.path.insert(0, _SRC)
 
 import cassian_nos_frr as FRR  # noqa: E402
+import cassian_model as M  # noqa: E402
 import cassian_nos_sonic as S  # noqa: E402
 import cassian_tests as T  # noqa: E402
 from cassian_nos_types import ObservationRequest  # noqa: E402
@@ -655,8 +672,8 @@ for _k in EVPN_CASES:
 # ---------------------------------------------------------------- R-SESS
 # §4.5-e addendum 01, rule B27 (row 85; REQ-45E-85, S2-5; rulings 45E-S21-R6, 45E-S23-R2 and -R4): the engine's own
 # run_invariant_test (cmd_test's nested functions, as R-EVPN extracts them) evaluates evpn_bgp_session_up on an frr
-# vantage s1 toward l2, over summary and neighbour reads in FRR's form. The link lists l2 first, as live fixtures list
-# the vantage second, so the request's peer_ips hold l2's address, 10.0.0.0 (Correction 1).
+# vantage s1 toward l2, over summary and neighbour reads in FRR's form. The request's peer_ips hold l2's address,
+# 10.0.0.0, whichever endpoint the link lists first (R-ORDER, below).
 # COVERAGE LIMIT (PBE-P2-8): synthetic JSON in FRR's documented form, not a capture (45E-S21-R7; the not-negotiated
 # neighbour JSON was not captured from a node, D31); the frr vantage only -- the payload's lookup is engine-side and the
 # same for both providers (B27), and the providers' entries are EM's, COLL's and KINDS'.
@@ -722,8 +739,9 @@ SESS_CASES = {
         (sess_summary({}), None, SESS_LINK, "Unknown", False),
     "another peer only, Established":
         (sess_summary({"192.0.2.250": {"remoteAs": 65009, "state": "Established"}}), None, SESS_LINK, "Unknown", False),
-    "a peer neither match arm finds (the link lists the vantage first)":
-        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK_VANTAGE_FIRST, "Unknown",
+    # §4.5-g WI-16 (row BL-P2-S1D2-38): this case expected Unknown, the defect's own result. The peer is Idle.
+    "an Idle peer found by its neighbor on a link that lists the vantage first":
+        (sess_summary({SESS_IP: {"remoteAs": 65002, "state": "Idle"}}), None, SESS_LINK_VANTAGE_FIRST, "Idle",
          False),
 }
 
@@ -778,6 +796,216 @@ for _lbl, _old, _new, _case in _SESS_MUTANTS:
         print("MUTATION-FAIL: R-SESS %s" % _lbl)
     _snv.append(_hit)
 check("R-NV R-SESS: the payload's second arm removed and the NoNeg line removed are each detected", all(_snv))
+
+# ---------------------------------------------------------------- R-ROUTE
+# §4.5-g WI-16 (C4-F1; DC v2.1 §13(c); schema v1.5 §4.3): a failed must-not on route_present recorded `routes: []`
+# although the route was there. The engine's own run_invariant_test, on both vantages, over the captured RIB read.
+
+
+class RibRt:
+    """Answers every read with the captured RIB; records (node, argv)."""
+
+    def __init__(self):
+        self.calls = []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        self.calls.append((node, list(argv)))
+        return SimpleNamespace(returncode=0, stdout=RIB_AFTER, stderr="banner")
+
+
+def engine_children(children):
+    ns = dict(E.__dict__)
+    for name, seg in (_CT_CHILDREN if children is None else children).items():
+        try:
+            exec(compile(seg, "<R-WI16:%s>" % name, "exec"), ns)
+        except Exception:  # noqa: BLE001 -- a child the harness does not need
+            pass
+    return ns
+
+
+def engine_route(kind, ntype, prefix, expect, children=None):
+    rt, cap = RibRt(), {}
+    ns = engine_children(children)
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw),
+              topo={"name": "r-route", "nodes": [{"name": "s1", "type": ntype}], "links": []},
+              retry_until=lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn()))
+    t = {"name": "r-route", "kind": "invariant", "type": kind, "src": "s1", "node": "s1", "prefix": prefix,
+         "expect": expect, "timeout_s": 0}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-route", src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return cap
+
+
+def routes_shown(cap):
+    """What the rendered block gives under `routes`: the text after its key, joined to the list lines below it."""
+    block = evpn_render(cap)[1]
+    at = [i for i, ln in enumerate(block) if ln.strip().startswith("routes:")]
+    if len(at) != 1:
+        return None
+    ind = len(block[at[0]]) - len(block[at[0]].lstrip())
+    tail = []
+    for ln in block[at[0] + 1:]:
+        if len(ln) - len(ln.lstrip()) <= ind:
+            break
+        tail.append(ln.strip())
+    return " ".join([block[at[0]].strip()] + tail)
+
+
+def route_ok(kind, prefix, expect, cap):
+    """The four-quadrant verdict, and, on a failure, `routes` holding the prefix exactly when it was found."""
+    found = prefix == RIB_STATIC
+    holds = found if kind == "route_present" else not found
+    if "_raised" in cap or cap.get("verdict") != ("pass" if holds == (expect == "pass") else "fail"):
+        return False
+    if (cap.get("meta") or {}).get("present") is not found:
+        return False
+    os_ = cap.get("observed_state")
+    if cap["verdict"] == "pass":
+        return os_ is None
+    routes = (os_ or {}).get("routes")
+    shown = routes_shown(cap)
+    return (isinstance(routes, list) and [r.get("prefix") for r in routes] == ([prefix] if found else [])
+            and os_.get("prefix") == prefix and shown is not None
+            and (prefix in shown if found else shown == "routes: []"))
+
+
+for _k in RIB_KINDS:
+    for _p in (RIB_STATIC, RIB_ABSENT):
+        check("R-ROUTE %s, the route %s: on frr and on sonic-vm, under both expects, the verdict is right and a failed "
+              "record shows the route exactly when it was found" % (_k, "there" if _p == RIB_STATIC else "not there"),
+              all(route_ok(_k, _p, _e, engine_route(_k, _n, _p, _e)) for _n in ("frr", "sonic-vm")
+                  for _e in ("pass", "fail")))
+
+# ---------------------------------------------------------------- R-ORDER
+# §4.5-g WI-16 (row BL-P2-S1D2-38; REQ-45E-85's peer_ips): the peer's address is the one at the peer's own position in
+# the link. One network, its link written both ways round, `ipv4` turned round with `endpoints` as
+# cassian_model.build_node_links pairs them.
+ORDER_PEER_IP = "198.51.100.60"      # the captured session's peer (tests/fixtures/sonic-4_5e-add01)
+ORDER_OWN_IP = "198.51.100.61"
+_PEER_END, _OWN_END = ("l2:eth1", ORDER_PEER_IP + "/31"), ("s1:eth1", ORDER_OWN_IP + "/31")
+ORDER_LINKS = {
+    label: [{"endpoints": [a[0], b[0]], "ipv4": [a[1], b[1]]}]
+    for label, a, b in (("the peer first", _PEER_END, _OWN_END), ("the node first", _OWN_END, _PEER_END))
+}
+
+
+def _order_down():
+    doc = json.loads(load4("evpn_summary_negotiated.out"))
+    doc["peers"][ORDER_PEER_IP]["state"] = "Active"
+    return json.dumps(doc)
+
+
+# state -> (summary, neighbour read, whether the session is up with the family, the state a failed check shows)
+ORDER_STATES = {
+    "up": (load4("evpn_summary_negotiated.out"), load4("evpn_neighbor_negotiated.out"), True, "Established"),
+    "up without the EVPN family": (load4("evpn_summary_not_negotiated.out"),
+                                   load4("evpn_neighbor_not_negotiated.out"), False, "NoNeg"),
+    "down": (_order_down(), "{}", False, "Active"),
+}
+
+
+class OrderRt:
+    """Answers by argv: the guest's running configuration, the EVPN summary, the neighbour read; records the calls."""
+
+    def __init__(self, state):
+        self.summary, self.neighbour, self.calls = ORDER_STATES[state][0], ORDER_STATES[state][1], []
+
+    def exec(self, lab, node, argv, check=False, **_kw):
+        cmd = " ".join(argv)
+        self.calls.append((node, cmd))
+        out = (EVPN_RUNCFG if "running-config" in cmd else self.summary if "summary" in cmd
+               else self.neighbour if "neighbor" in cmd else "")
+        return SimpleNamespace(returncode=0, stdout=out, stderr="")
+
+
+def _order_ns(ntype, order, rt, cap, children):
+    ns = engine_children(children)
+    topo = {"name": "r-order", "nodes": [{"name": "s1", "type": ntype}, {"name": "l2", "type": "frr"}],
+            "links": json.loads(json.dumps(ORDER_LINKS[order]))}
+    ns.update(rt=rt, lab="lab", record_test=lambda **kw: cap.update(kw), topo=topo)
+    return ns
+
+
+def order_check(ntype, order, state, expect, children=None):
+    """(record without its duration, calls) of the engine's own evpn_bgp_session_up on s1 toward l2."""
+    rt, cap = OrderRt(state), {}
+    ns = _order_ns(ntype, order, rt, cap, children)
+    ns["retry_until"] = lambda to, iv, fn: (lambda r: (r[0], r[1], 1, 0))(fn())
+    t = {"name": "r-order", "kind": "invariant", "type": "evpn_bgp_session_up", "src": "s1", "peer": "l2",
+         "expect": expect, "timeout_s": 0}
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            ns["run_invariant_test"](test_name="r-order", src="s1", t=t, record_fn=lambda **kw: cap.update(kw))
+    except BaseException as exc:  # noqa: BLE001 -- recorded, the leg fails
+        cap["_raised"] = repr(exc)
+    return {k: v for k, v in cap.items() if k != "duration_ms"}, rt.calls
+
+
+def order_wait(ntype, order, state, expect, children=None):
+    """The verdict of a scenario's wait_for on the same check, or RAISE when the step stops on its read."""
+    rt = OrderRt(state)
+    ns = _order_ns(ntype, order, rt, {}, children)
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            return ns["wait_for_predicate"]({"type": "evpn_bgp_session_up", "from": "s1", "peer": "l2",
+                                             "expect": expect, "timeout": 1, "interval_s": 0.2})[5]
+    except Exception:  # noqa: BLE001 -- the scenario runner records a raised wait as a failed step
+        return "RAISE"
+
+
+def order_cell(ntype, state, expect, children=None):
+    """Both orders right, equal, and, on a failure, showing the peer's own state."""
+    _s, _n, holds, shown = ORDER_STATES[state]
+    want = "pass" if holds == (expect == "pass") else "fail"
+    got = {o: order_check(ntype, o, state, expect, children) for o in ORDER_LINKS}
+    recs = [r for r, _c in got.values()]
+    if any("_raised" in r or r.get("verdict") != want for r in recs) or got["the peer first"] != got["the node first"]:
+        return False
+    if want == "pass":
+        return all(r.get("observed_state") is None for r in recs)
+    return all((r.get("observed_state") or {}).get("state") == shown
+               and ("      state: %s" % shown) in evpn_render(r)[1] for r in recs)
+
+
+def order_wait_cell(ntype, state, expect, children=None):
+    want = "pass" if ORDER_STATES[state][2] == (expect == "pass") else "fail"
+    return [order_wait(ntype, o, state, expect, children) for o in ORDER_LINKS] == [want, want]
+
+
+_ol = [M.build_node_links({"nodes": [{"name": "s1"}, {"name": "l2"}], "links": ORDER_LINKS[o]})["s1"][0]
+       for o in ORDER_LINKS]
+check("R-ORDER the two links describe one network: s1 holds %s and faces %s in both (cassian_model.build_node_links)"
+      % (ORDER_OWN_IP, ORDER_PEER_IP), all((x["ip"], x["peer_ip"]) == (ORDER_OWN_IP + "/31", ORDER_PEER_IP) for x in _ol))
+for _n in ("frr", "sonic-vm"):
+    for _st in ORDER_STATES:
+        check("R-ORDER %s, the session %s: evpn_bgp_session_up gives the right verdict, and one and the same record in "
+              "both orders of the link's endpoints, under both expects; a failure shows %s"
+              % (_n, _st, ORDER_STATES[_st][3]), all(order_cell(_n, _st, _e) for _e in ("pass", "fail")))
+        check("R-ORDER %s, the session %s: a scenario's wait_for gives the right result in both orders, under both "
+              "expects" % (_n, _st), all(order_wait_cell(_n, _st, _e) for _e in ("pass", "fail")))
+
+# R-NV for R-ROUTE and R-ORDER: the shipped engine source with each repair undone, its cmd_test children rebuilt.
+_i = _ENG_SRC_R.find("def _evpn_session_peer_ips")
+_j = _ENG_SRC_R.find("return peer_ips", _i)
+_peer_seg = _ENG_SRC_R[_i:_j]
+_undo_order = (_ENG_SRC_R[:_i] + _peer_seg.replace("ip_interface(ips[1])", "ip_interface(ips[0])") + _ENG_SRC_R[_j:]
+               if _peer_seg.count("ip_interface(ips[1])") == 1 else None)
+_ROUTES_LINE = "                routes_value: list = [\n"
+_undo_route = (_ENG_SRC_R.replace(_ROUTES_LINE, '                routes_value: list = [] if inv_type == "route_present" '
+                                  "else [\n") if _ENG_SRC_R.count(_ROUTES_LINE) == 1 else None)
+_det_r = _undo_route is not None and not route_ok("route_present", RIB_STATIC, "fail", engine_route(
+    "route_present", "sonic-vm", RIB_STATIC, "fail", _ct_children(_undo_route)))
+_oc = _ct_children(_undo_order) if _undo_order else None
+_det_o = (_oc is not None and not order_cell("frr", "up", "fail", _oc)
+          and not order_wait_cell("sonic-vm", "up", "pass", _oc))
+for _lbl, _d in (("R-ROUTE route_present's routes empty in every failure", _det_r),
+                 ("R-ORDER the first branch reading the link's first address", _det_o)):
+    if _d:
+        print("MUTATION-FAIL: %s" % _lbl)
+check("R-NV R-ROUTE, R-ORDER: each repair undone in the engine's source is detected", _det_r and _det_o)
 
 # ---------------------------------------------------------------- summary
 for name, ok in checks:

@@ -1531,7 +1531,7 @@ Required fields:
 
 | Field  | Description                                                         |
 | ------ | ------------------------------------------------------------------- |
-| node   | Node where the BGP session is checked (FRR-typed)                   |
+| node   | Node where the BGP session is checked (an `frr` or `sonic-vm` node) |
 | neighbor | IPv4 literal of the BGP neighbor on that node (canonical alias `dst` accepted) |
 
 Example:
@@ -1866,7 +1866,7 @@ Required fields:
 
 | Field   | Description                                                       |
 | ------- | ----------------------------------------------------------------- |
-| node    | FRR node (`type: frr`) where the route must be observed           |
+| node    | `frr` or `sonic-vm` node where the route must be observed         |
 | prefix  | Prefix being validated (CIDR)                                     |
 | as_path | A regular expression matched against the route's AS-path          |
 
@@ -1903,7 +1903,7 @@ Behavior:
 - The invariant inspects the BGP route entry on the specified node and extracts its AS-path, normalised to a space-separated string of AS numbers **in path order** (never sorted -- path order is significant).
 - The declared `as_path` regex is matched against that string with `re.search`; the FRR-native `_` idiom is translated to a delimiter alternation before compilation.
 - If the route is absent, the invariant fails gracefully (`route_present: false` in the failure record), never a silent pass.
-- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a non-`frr` / unknown `node`) are rejected at `cassian validate` time with a corrective error.
+- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a `node` that is unknown or neither `frr` nor `sonic-vm`) are rejected at `cassian validate` time with a corrective error.
 - BGP AS-confederation handling and 4-byte AS distinctions beyond FRR's native parsing are out of scope.
 
 Artifacts produced:

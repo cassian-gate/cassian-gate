@@ -6122,8 +6122,9 @@ def cmd_test(args: argparse.Namespace) -> None:
     def _evpn_session_peer_ips(src: str, peer: str) -> set:
         # §4.5-e addendum 01, rule B27 (REQ-45E-85; ruling 45E-S23-R2): the request's peer_ips for an
         # evpn_bgp_session_up check, derived once. _evaluate_invariant_attempt passes them in the request,
-        # and run_invariant_test's failed-check payload reads them for its second match arm. The loop below
-        # is the EVPN branch's own, moved byte for byte (its indentation included).
+        # and run_invariant_test's failed-check payload reads them for its second match arm. `ipv4` follows
+        # `endpoints` (cassian_model.build_node_links), so the peer's address is the one at the peer's own
+        # position, whichever endpoint the link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38).
             peer_ips: set = set()
             for link in (topo.get("links") or []):
                 endpoints = list(link.get("endpoints") or [])
@@ -6138,7 +6139,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                     ips = list(link.get("ipv4") or [])
                     if len(ips) >= 2:
                         try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
+                            peer_ips.add(str(ipaddress.ip_interface(ips[1]).ip))
                         except Exception:
                             pass
                 elif b_node == src and a_node == peer:
@@ -6791,6 +6792,37 @@ def cmd_test(args: argparse.Namespace) -> None:
 
         start = time.time()
 
+        # §4.5-g WI-16 (REQ-45G-61; BR-32; rows BL-P2-4.5c-248, -251's IPv6 half and -252): these six types read
+        # IPv4 BGP only. An IPv6 prefix is a collection failure that names IPv6 as unsupported, whatever `expect`
+        # says, as route_present's is. It is decided here, before any read, so that no answer is read for it.
+        if inv_type in ("route_advertised_to", "route_not_advertised_to", "bgp_community", "bgp_as_path",
+                        "bgp_med_equals", "bgp_localpref_equals"):
+            _raw_prefix = str(t.get("prefix") or "").strip()
+            try:
+                _is_v6 = ipaddress.ip_network(_raw_prefix, strict=False).version == 6
+            except ValueError:
+                _is_v6 = False
+            if _is_v6:
+                _reason = f"IPv6 prefix unsupported on {_nos_ntype(topo, src)} (IPv4 BGP read only)"
+                _v6_meta = {"type": inv_type, "prefix": _raw_prefix}
+                if inv_type in ("route_advertised_to", "route_not_advertised_to"):
+                    _v6_meta["peer"] = str(t.get("peer") or "").strip()
+                _v6_error = f"{inv_type} collection failed on '{src}': {_reason}"
+                record_fn(
+                    name=test_name,
+                    kind="invariant",
+                    src=src,
+                    dst="",
+                    expected=expected,
+                    observed="fail",
+                    verdict="fail",
+                    duration_ms=int((time.time() - start) * 1000),
+                    error=_v6_error,
+                    evidence={"cmd": "", "rc": None, "parse_error": _reason, "read_unusable": _reason},
+                    meta=_v6_meta,
+                )
+                return "fail"
+
         if inv_type == "evpn_bgp_session_up":
             peer = str(t.get("peer") or "").strip()
             if not peer:
@@ -7203,18 +7235,17 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             observed_state_payload = None
             if verdict == "fail":
-                if inv_type == "route_present":
-                    routes_value: list = []
-                else:
-                    routes_value = [
-                        {
-                            "prefix": norm_prefix,
-                            "next_hop": "",
-                            "protocol": "",
-                            "metric": None,
-                            "as_path": "",
-                        }
-                    ] if present else []
+                # §4.5-g WI-16 (REQ-45G-59): `routes` holds the prefix exactly when the read found it, for both
+                # types and under either `expect`: a failed must-not on route_present shows the route it found.
+                routes_value: list = [
+                    {
+                        "prefix": norm_prefix,
+                        "next_hop": "",
+                        "protocol": "",
+                        "metric": None,
+                        "as_path": "",
+                    }
+                ] if present else []
                 observed_state_payload = {
                     "type": inv_type,
                     "prefix": norm_prefix,

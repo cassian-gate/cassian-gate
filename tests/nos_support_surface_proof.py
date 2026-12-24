@@ -35,6 +35,10 @@ LEGS (from §4.5-g WI-10)
              texts state are PO-21's, in tests/vm_runtime_validate_rejection_proof.py.
   P8-W15     REQ-45G-58 (T-25 to T-27; S-22; 45G-S15-R3, -R8, -R11): the page, the CLI reference and the cheatsheet state
              amendment 02's texts, each once. The refusals they state are PO-23's, in the same script as PO-21's.
+  P8-W16     REQ-45G-62 (T-29 to T-34; S-23, S-24): the page, the topology schema and the cheatsheet state amendment 03's
+             texts, each once, and the sentences they replace are gone. What the page's two sentences say is held by
+             legs V6 and X2 of tests/unusable_read_sweep_proof.py; that validate admits `bgp_as_path` on exactly the
+             `frr` and `sonic-vm` types is checked here.
   P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
              router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
@@ -92,7 +96,8 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
     cmd_replay) are read from the code, not run here.
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
-  - The sentence legs pin S-11's text, T-19 to T-21 and T-25 to T-27; a sentence restated elsewhere is not read.
+  - The sentence legs pin S-11's text, T-19 to T-21, T-25 to T-27 and T-29 to T-34; a sentence restated elsewhere is
+    not read.
   - P8-ROUTES reads the derivation. That `status --routes` prints no ROUTES line for a `sonic-vm` node, and that
     `--strict` exits 2 on a missing route of an `frr` node, is on record from a real guest (§4.5-g lab probe record 08 §6).
   - P22-SKIP's runtime is a stand-in that answers every read; no lab runs. One run on a real guest is on record
@@ -146,6 +151,7 @@ from cassian_tests import derive_expected_routes_for_frr  # noqa: E402
 PAGE = REPO / "docs" / "vm-runtime-capabilities.md"
 CLI_REF = REPO / "docs" / "cli-reference-v1.md"
 CHEAT = REPO / "docs" / "cheatsheet.md"
+SCHEMA = REPO / "docs" / "topology-schema-v1.5.md"
 README = REPO / "README.md"
 CATALOGUE_PAGE = REPO / "docs" / "capability-catalogue.md"
 NTYPE = "sonic-vm"
@@ -226,6 +232,30 @@ W15_TEXTS = (
     ("cheat", "T-27, the rule", "\n- a `sonic-vm` leaf must not declare `bgp.neighbors`, nor an `asn` other than "
      "`fabric.evpn.asn` (exit code `2`): its BGP is built from the fabric alone\n"),
 )
+# T-29 to T-34 (§4.5-g WI-16; amendment 03 §6).
+W16_TEXTS = (
+    ("page", "T-29, S-23", "\n- **IPv6 prefixes:** a test on the node with an IPv6 `prefix` fails when it runs, whatever `expect` "
+     "says, and names IPv6 as unsupported; a `wait_for` with one is rejected at validation time.\n"),
+    ("page", "T-30, S-24", "\n- **Stops without a record:** the run stops at exit `2`, with no failed record, when "
+     "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value, and when "
+     "`route_advertised_to` or `route_not_advertised_to` gets a JSON reply without a list of advertised routes, as it does "
+     "for a peer that is not a BGP neighbour of the node.\n"),
+    ("schema", "T-31, the IPv6 rule", "An IPv6 prefix (e.g. `2001:db8::/32`) validates. Every invariant type that takes a "
+     "`prefix` (`route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_med_equals`, "
+     "`bgp_localpref_equals`, `bgp_community` and `bgp_as_path`) then fails it explicitly on `frr` and on `sonic-vm`, "
+     "whatever `expect` says, as a collection failure naming IPv6 as unsupported (the reads are IPv4 only), never a pass\n"),
+    ("schema", "T-32, the bgp_as_path row", "| `bgp_as_path` | BGP policy | `node` (an `frr` or `sonic-vm` node), "),
+    ("schema", "T-32, the bgp_as_path rule", "The `node` MUST reference a node of `type: frr` or `type: sonic-vm` (a node of any "
+     "other type, or an unknown `node`, is rejected at validation)."),
+    ("cheat", "T-33, bgp_as_path's node", "| node    | `frr` or `sonic-vm` node where the route must be observed         |\n"),
+    ("cheat", "T-33, bgp_as_path's refusals", "or a `node` that is unknown or neither `frr` nor `sonic-vm`) are rejected at "
+     "`cassian validate` time"),
+    ("cheat", "T-34, bgp_session_up's node", "| node   | Node where the BGP session is checked (an `frr` or `sonic-vm` node) |\n"),
+)
+W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknown `node` is rejected at validation)"),
+            ("schema", "For `route_present` and `route_absent`, collection on"),
+            ("cheat", "FRR node (`type: frr`) where the route must be observed"), ("cheat", "a non-`frr` / unknown `node`"),
+            ("cheat", "(FRR-typed)"))
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
 
@@ -651,6 +681,25 @@ def text_problems(docs, texts=W14_TEXTS):
     return bad
 
 
+def w16_problems(docs):
+    return text_problems(docs, W16_TEXTS) + ["%s still says %r" % (d, t) for d, t in W16_GONE if t in docs[d]]
+
+
+def as_path_types():
+    """The declared node types on which validate admits a minimal bgp_as_path check."""
+    extra = {NTYPE: {"runtime": "vm", "image": "local/sonic-vm:202405"}}
+    out = set()
+    for ntype in ("frr", NTYPE, "nft-fw", "host", "linux"):
+        ok, _msg, _res = validate({
+            "name": "w16", "nodes": [dict({"name": "n1", "type": ntype}, **extra.get(ntype, {})), {"name": "n2", "type": "frr"}],
+            "links": [{"endpoints": ["n1:eth1", "n2:eth1"]}],
+            "tests": [{"name": "t", "kind": "invariant", "type": "bgp_as_path", "node": "n1", "prefix": "10.0.0.0/24",
+                       "as_path": "^65001$", "expect": "pass"}]})
+        if ok:
+            out.add(ntype)
+    return out
+
+
 class Answering:
     """A stand-in runtime: every exec exits 0 with one line (P22-SKIP)."""
 
@@ -882,13 +931,19 @@ def main():
     check("P8-S13 the configuration generated with it equals the one without it", with_own == without,
           "with %s / without %s" % (json.dumps(with_own, sort_keys=True)[:160],
                                     json.dumps(without, sort_keys=True)[:160]))
-    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme}
+    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme, "schema": SCHEMA.read_text(encoding="utf-8")}
     bad = text_problems(docs)
     check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
           not bad, "; ".join(bad))
     bad = text_problems(docs, W15_TEXTS)
     check("P8-W15 the page, the CLI reference and the cheatsheet state amendment 02's texts, each once (REQ-45G-58)",
           not bad, "; ".join(bad))
+    bad = w16_problems(docs)
+    check("P8-W16 the page, the topology schema and the cheatsheet state amendment 03's texts, each once, and the sentences "
+          "they replace are gone (REQ-45G-62)", not bad, "; ".join(bad))
+    admits = as_path_types()
+    check("P8-W16 validate admits bgp_as_path on an frr and on a sonic-vm node, and on no other declared type (T-32, T-33)",
+          admits == {"frr", NTYPE}, "admits %s" % sorted(admits))
     check("P8-ROUTES an frr node with a router_id is expected to hold its loopback, a sonic-vm node nothing (REQ-45G-58)",
           "192.0.2.72/32" in expected_routes("frr") and expected_routes(NTYPE) == set(),
           "frr %s, sonic-vm %s" % (sorted(expected_routes("frr")), sorted(expected_routes(NTYPE))))
@@ -960,6 +1015,12 @@ def main():
     for doc, what, text in W15_TEXTS:
         check("N P8-W15 the %s without %s is reported" % (doc, what),
               bool(text_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}), W15_TEXTS)))
+    for doc, what, text in W16_TEXTS:
+        check("N P8-W16 the %s without %s is reported" % (doc, what),
+              bool(w16_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    for doc, text in W16_GONE:
+        check("N P8-W16 the %s with %r back is reported" % (doc, text),
+              bool(w16_problems(dict(docs, **{doc: docs[doc] + text}))))
     check("N P8-W14 the page with the earlier sentence back is reported",
           bool(text_problems(dict(docs, page=page + S13_OLD))))
     check("N P9-TITLE the old title is reported",
