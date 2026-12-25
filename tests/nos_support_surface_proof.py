@@ -39,6 +39,26 @@ LEGS (from §4.5-g WI-10)
              texts, each once, and the sentences they replace are gone. What the page's two sentences say is held by
              legs V6 and X2 of tests/unusable_read_sweep_proof.py; that validate admits `bgp_as_path` on exactly the
              `frr` and `sonic-vm` types is checked here.
+  P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
+             texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
+             T-37, T-39, T-41's prefix), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
+  P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
+             contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
+             "sonic". Both run whole, on stand-ins for docker, git, make and containerlab (row BL-P2-4.5c-22).
+  P17-IMAGE  T-40: the captured reads of a provisioned guest hold the image's addresses, its BGP neighbours and its AS
+             number beside the declared ones; the configuration Cassian Gate generates removes nothing, and sets no AS
+             number when `asn` is not declared; a link of a sonic-vm node without `ipv4` gets one from 10.0.0.0/16, from
+             10.0.0.0 on, which validate passes; the smoke example's link is in that range; and validate refuses
+             `route_absent` on each prefix of the image on a preconfigured node too (rows BL-P2-4.5c-9, BL-P2-S1D2-15).
+  P17-CHECK  T-41: validate admits a malformed `router_id` on a sonic-vm node outside `fabric.evpn`, and refuses it on a
+             SONiC leaf inside; it admits a `prefix` without a mask in every check that takes one (row BL-P2-4.5c-249);
+             and no topology file git tracks runs a test with `src_if` from a sonic-vm node.
+  P17-POINT  T-42: the two documents state what the page points to.
+  P17-WINDOW T-43: the readiness window has one value, written once in src/, and one reader, which takes it from no
+             argument.
+             P17-TAG, P17-CHECK and part of P17-IMAGE hold known defects or gaps, as the page states them. When one is
+             repaired its leg turns red, and the page's sentence changes with it. A row stays OPEN until then.
   P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
              router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
@@ -96,8 +116,11 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
     cmd_replay) are read from the code, not run here.
   - P8-S13 renders a node that is not an EVPN participant, in generated mode. The participant's render is not run
     here.
-  - The sentence legs pin S-11's text, T-19 to T-21, T-25 to T-27 and T-29 to T-34; a sentence restated elsewhere is
-    not read.
+  - The sentence legs pin S-11's text, T-19 to T-21, T-25 to T-27, T-29 to T-34 and T-35 to T-43; a sentence restated
+    elsewhere is not read, nor is an opposite one.
+  - P17-TAG's tools are stand-ins: that no other part of the product reads the image's version is not shown.
+  - P17-IMAGE's captures are of one image and two boots (their folders' capture procedures); no guest is read here.
+  - P17-CHECK reads `src_if` in topology files only, and not on a guest. P17-POINT reads that a sentence is there.
   - P8-ROUTES reads the derivation. That `status --routes` prints no ROUTES line for a `sonic-vm` node, and that
     `--strict` exits 2 on a missing route of an `frr` node, is on record from a real guest (§4.5-g lab probe record 08 §6).
   - P22-SKIP's runtime is a stand-in that answers every read; no lab runs. One run on a real guest is on record
@@ -123,12 +146,14 @@ Exit 0 when every leg passes; 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import ast
 import contextlib
 import copy
 import dataclasses
 import functools
 import io
 import json
+import os
 import re
 import subprocess
 import sys
@@ -256,6 +281,51 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             ("schema", "For `route_present` and `route_absent`, collection on"),
             ("cheat", "FRR node (`type: frr`) where the route must be observed"), ("cheat", "a non-`frr` / unknown `node`"),
             ("cheat", "(FRR-typed)"))
+# T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
+W17_TEXTS = (
+    ("page", "T-36, S-25, the other stops",
+     "\n- **Other stops of that kind:** the ones above are not all. For the same four types, and for `bgp_community` and "
+     "`bgp_as_path`, a command that fails stops the run in the same way. So does a reply that cannot be read, for the "
+     "first four, and a `peer` that shares no addressed link with the node, for `route_advertised_to` and "
+     "`route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
+     "the run too. None of these stops, here or above, prints a reason or writes a `results.json`.\n"),
+    ("page", "T-37, S-26, the known limits",
+     "\n- **Known limits:** `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link "
+     "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
+     "`expect: fail` can pass while the session is up. A `wait_for` of type `bgp_session_up` or `route_advertised_to`, "
+     "run straight after `cassian up`, can fail on a healthy network: it ends at the first read that gets no answer, "
+     "where `wait_for_bgp` keeps polling. A `wait_for` on `route_advertised_to` with `expect: fail` passes when the JSON "
+     "reply has no list of advertised routes.\n"),
+    ("page", "T-38, S-27, the image's version",
+     " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
+    ("schema", "T-39, the session's address",
+     "\n* `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
+     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
+     "pass while the session is up\n"),
+    ("cheat", "T-39, the session's address",
+     "\n\n`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
+     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
+     "pass while the session is up.\n"),
+    ("page", "T-40, S-28, what the image brings",
+     "\n- **What the image brings:** a generated node keeps the image's own addresses (`10.0.0.0/31` to `10.0.0.62/31` "
+     "on its ports, `10.1.0.1/32` on its loopback) and its own BGP neighbours beside yours. If a link of the node has no "
+     "`ipv4`, it gets one from `10.0.0.0/16`, starting at `10.0.0.0`, which the image uses too. The shipped smoke "
+     "example, `topologies/vm-assertion-smoke.yaml`, uses that range. *Operator instruction, not checked by Cassian:* "
+     "declare `ipv4` on every link of a `sonic-vm` node, outside `10.0.0.0/24`, and do not copy the smoke example's "
+     "addresses. A node with `bgp.neighbors` and no `asn` keeps the image's AS number, `65100`. In either `sonic_mode`, "
+     "`route_absent` on a prefix the image installs is rejected at validation time with exit code `2`.\n"),
+    ("page", "T-41, S-29, not checked or not proven",
+     "\n- **Not checked, or not proven:** outside `fabric.evpn`, `validate` does not check the form of a `sonic-vm` "
+     "node's `router_id`. A test's `src_if` is not proven on a `sonic-vm` node. `validate` accepts a `prefix` without a "
+     "mask and reads it as a `/32`: a must-not on `192.0.2.0` can pass while `192.0.2.0/24` is there.\n"),
+    ("page", "T-42, S-30, stated elsewhere",
+     "\n- **Stated elsewhere:** the limits of `cassian status` on a `sonic-vm` node, and the `show` commands an `exec` "
+     "test refuses, are in the [CLI reference](cli-reference-v1.md). What a candidate must restate, and may not carry, "
+     'is in the [cheatsheet](cheatsheet.md), under "SONiC (`sonic-vm`) candidates".\n'),
+    ("page", "T-43, S-31, the readiness window",
+     " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
+     "classes are:\n"),
+)
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
 
@@ -264,8 +334,8 @@ DECLARATION = ("SONiC is a "  # written over several lines: see P9-DECL's covera
                "supported "
                "NOS in this release on `sonic-vm` nodes, with an image of SONiC 202405 built by "
                "`contrib/sonic-image-build/`. Supported means that every item of the checklist below is implemented and "
-               "proven, or declared unsupported with a clear message. It does not mean parity with FRR, and no other SONiC "
-               "version is proven.")
+               "proven within the limits this page states, or declared unsupported with a clear message. It does not mean "
+               "parity with FRR, and no other SONiC version is proven.")
 CHECKLIST_HEAD = '## What "supported" means'
 CHECKLIST = (  # v8's five headings, in its order, and what "supported" requires under each
     ("Lifecycle", "the topology schema recognizes the node type; the lab deploys, is destroyed, and starts clean; "
@@ -286,7 +356,7 @@ CLI_HEAD = "## 7) VM-runtime behaviour"
 W11_TEXTS = (
     ("page", "R1, the declaration", "\n\n" + DECLARATION + "\n\n"),
     ("page", "R2, what supported means", "\n\n" + CHECKLIST_HEAD + "\n\nA NOS is supported when every item below is implemented "
-     "and proven, or declared unsupported with a clear message.\n\n"
+     "and proven within the limits this page states, or declared unsupported with a clear message.\n\n"
      + "".join("- **%s:** %s\n" % row for row in CHECKLIST) + "\n"),
     ("page", "R6, the spine", "\n- A `sonic-vm` node cannot be an EVPN spine: `role: spine` on one is rejected at validation "
      "time with exit code `2`.\n"),
@@ -308,6 +378,25 @@ DISCLAIMER_2 = ("A status says what this release's code can run. It is not a NOS
                 "claim: it does not say that a network operating system is fit for any purpose, and it promises nothing about "
                 "later releases.")
 REGISTRY_IMAGE = "ghcr.io/cassian-gate/sonic-vm"
+
+# WI-17's behaviour legs (amendment 04, BR-33): what keeps T-38 and T-40 to T-43 true.
+SMOKE = REPO / "topologies" / "vm-assertion-smoke.yaml"
+LEAF_FX = REPO / "tests" / "fixtures" / "sonic-4_5e-add01" / "live-ld1.yaml"
+RIB_CAPTURE = REPO / "tests" / "fixtures" / "sonic-4_5d-h1b3" / "h1b3_rib_table_before.out"
+BGP_CAPTURE = REPO / "tests" / "fixtures" / "sonic-4_5e-add01" / "evpn_running_config_block.out"
+IMAGE_PORTS = {"10.0.0.%d/31" % (2 * i): "Ethernet%d" % (4 * i) for i in range(32)}  # 10.0.0.0/31 to 10.0.0.62/31
+IMAGE_LOOPBACK, IMAGE_AS = "10.1.0.1/32", "65100"
+AUTO_NET = "10.0.0.0/16"
+POINTS = (  # T-42: (document, what the page says is there)
+    ("cli", "Expected peers are derived only from links between two `frr` nodes, so a `sonic-vm` node prints `BGP (none)`"),
+    ("cli", "Expected routes are derived for `frr` nodes only, so a `sonic-vm` node prints no ROUTES line"),
+    ("cli", "refused: show followed by any leading part of \"techsupport\""),
+    ("cheat", "\n## SONiC (`sonic-vm`) candidates\n"),
+    ("cheat", "Restate in the candidate every field you need."),
+    ("cheat", "or `hwsku`, `platform` or `mac` under `DEVICE_METADATA.localhost`, is refused before any lab"),
+    ("cheat", "a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under "
+              "`DEVICE_METADATA.localhost` is refused before any lab"))
+WINDOW, WINDOW_READER = "VM_GUEST_READY_TIMEOUT_S", "verify_sonic_vm_ready"
 
 # One valid value per type token for the minimal instances, as P10 of tests/checks_catalogue_coherence_proof.py.
 VALUES = {
@@ -685,6 +774,174 @@ def w16_problems(docs):
     return text_problems(docs, W16_TEXTS) + ["%s still says %r" % (d, t) for d, t in W16_GONE if t in docs[d]]
 
 
+def w17_problems(docs):
+    return text_problems(docs, W17_TEXTS)
+
+
+STAND_INS = {  # another version, 201911, is listed first and sits behind the tag
+    "docker": 'echo "docker $*" >> "$P17_LOG"\ncase "$1" in\n  images) echo vrnetlab/sonic_sonic-vs:201911; '
+              'echo vrnetlab/sonic_sonic-vs:202405;;\n  image) echo \'[{"Config": {"Labels": {"version": "201911"}}}]\';;\nesac',
+    "git": 'mkdir -p "${@: -1}/sonic"', "make": ":", "containerlab": ":"}
+
+
+def tag_run():
+    """P17-TAG: (doctor's sonic-vm line, build.sh's `docker tag` calls), each run whole on the stand-ins."""
+    with tempfile.TemporaryDirectory(prefix="p17-") as d:
+        log, qcow2 = Path(d) / "log", Path(d) / "sonic-201911.qcow2"
+        qcow2.write_text("x", encoding="utf-8")
+        (Path(d) / "bin").mkdir()
+        for name, body in STAND_INS.items():
+            f = Path(d) / "bin" / name
+            f.write_text("#!/usr/bin/env bash\n%s\nexit 0\n" % body, encoding="utf-8")
+            f.chmod(0o755)
+        env = dict(os.environ, P17_LOG=str(log), PATH="%s%s%s" % (Path(d) / "bin", os.pathsep, os.environ.get("PATH", "")))
+        out = []
+        for argv in ([sys.executable, "-B", str(SRC / "cassian.py"), "doctor"],
+                     ["bash", str(REPO / "contrib" / "sonic-image-build" / "build.sh"), str(qcow2)]):
+            log.write_text("", encoding="utf-8")
+            r = subprocess.run(argv, cwd=str(REPO), env=env, capture_output=True, text=True, timeout=300)
+            out.append((r.returncode, r.stdout, log.read_text(encoding="utf-8").splitlines()))
+    (rc1, text, asked), (rc2, _t, built) = out
+    return (rc1, [ln.strip() for ln in text.splitlines() if "sonic-vm" in ln], [c for c in asked if "sonic-vm" in c],
+            rc2, [c for c in built if c.startswith("docker tag ")])
+
+
+def captured_problems(rib, cfg):
+    """P17-IMAGE: what two provisioned guests held, as the captures of §4.5-d and §4.5-e have it."""
+    def on(prefix):
+        return {h.get("interfaceName") for e in rib.get(prefix, []) if e.get("protocol") == "connected"
+                for h in e.get("nexthops", [])}
+    bad = ["%s is on %s" % (p, sorted(on(p))) for p, port in sorted(IMAGE_PORTS.items()) if on(p) != {port}]
+    if on(IMAGE_LOOPBACK) != {"Loopback0"}:
+        bad.append("the image's loopback is not on Loopback0")
+    if on("198.51.100.0/31") != {"Ethernet0"} or on("192.0.2.11/32") != {"Loopback0"}:
+        bad.append("the declared addresses are not beside the image's")
+    peers = re.findall(r"^ neighbor (\S+) remote-as \d+$", cfg, flags=re.M)
+    own = [p for p in peers if p.startswith("10.0.0.")]
+    if len(own) != 31 or len(peers) != 32:
+        bad.append("%d neighbours of the image's and %d in all, want 31 and the declared one" % (len(own), len(peers)))
+    if re.findall(r"^router bgp (\d+)$", cfg, flags=re.M) != [IMAGE_AS]:
+        bad.append("the captured AS number is not %s" % IMAGE_AS)
+    return bad
+
+
+def overlay_problems(base):
+    """P17-IMAGE: the generated configuration of a node with a neighbour, with and without `asn`."""
+    bad = []
+    for what, topo, want in (("asn declared", base, str(next(n for n in base["nodes"] if n["name"] == VANTAGE)["asn"])),
+                             ("no asn", s1_with(base, lambda n: n.pop("asn")), None)):
+        ok, msg, _r = validate(topo)
+        doc = (render(topo) if ok else {}).get("config_db.json") or {}
+        if not ok or not doc.get("BGP_NEIGHBOR"):
+            bad.append("%s: validate %s, neighbours %s" % (what, ok, doc.get("BGP_NEIGHBOR")))
+        if doc.get("DEVICE_METADATA", {}).get("localhost", {}).get("bgp_asn") != want:
+            bad.append("%s: bgp_asn is %r, want %r" % (what, doc.get("DEVICE_METADATA"), want))
+        if "null" in json.dumps(doc) or any(k.split("|")[-1] in IMAGE_PORTS or k.split("|")[-1] == IMAGE_LOOPBACK
+                                            for t in doc.values() for k in t):
+            bad.append("%s: the overlay touches an address of the image" % what)
+    return bad
+
+
+def auto_problems(want="10.0.0.%d/31"):
+    """P17-IMAGE: links without `ipv4`, the sonic-vm node on either end, one of them to a host with its own address; and a
+    SONiC leaf's link in `fabric.evpn`."""
+    vm = {"name": "s1", "type": NTYPE, "runtime": "vm", "image": S.SONIC_DEFAULT_IMAGE}
+    topo = {"name": "p17", "tests": [], "nodes": [vm, {"name": "r1", "type": "frr"},
+                                                  {"name": "h1", "type": "host", "ip": "192.168.9.10/24", "gw": "192.168.9.1"}],
+            "links": [{"endpoints": ["r1:eth1", "s1:eth1"]}, {"endpoints": ["s1:eth2", "h1:eth1"]}]}
+    ok, msg, res = validate(topo)
+    got = [link.get("ipv4") for link in (res or {}).get("links", [])]
+    bad = [] if ok and got == [[want % 0, want % 1], [want % 2, want % 3]] else ["links without ipv4 get %s (%s)" % (got, msg[:80])]
+    leaf = copy.deepcopy(dict(load(LEAF_FX), tests=[]))
+    leaf.pop("scenarios", None)
+    for link in leaf["links"]:
+        link.pop("ipv4", None)
+    ok, msg, res = validate(leaf)
+    if not ok or res["links"][0]["ipv4"] != [want % 0, want % 1]:
+        bad.append("a fabric link without ipv4 gets another range (%s)" % msg[:80])
+    topo["links"][0]["ipv4"] = ["10.0.0.4/31", "10.0.0.5/31"]
+    if not validate(topo)[0]:
+        bad.append("validate refuses a link inside the image's range")
+    smoke = load(SMOKE)
+    at = [link["ipv4"] for link in smoke["links"] if any(e.startswith("s1:") for e in link["endpoints"])]
+    if at != [["10.0.0.0/31", "10.0.0.1/31"]] or not {i.split("/")[0] + "/31" for i in at[0]} & set(IMAGE_PORTS):
+        bad.append("the smoke example's SONiC link is %s" % at)
+    return bad
+
+
+def preconfigured_absent(prefixes):
+    """P17-IMAGE: the prefixes on which validate does not refuse `route_absent` as the image's own, on a preconfigured node."""
+    node, left = preconfigured_paths()[0][0], []
+    for p in sorted(prefixes):
+        topo = dict(load(PRE_FX), tests=[{"name": "t", "kind": "invariant", "type": "route_absent", "node": node, "prefix": p}])
+        topo.pop("scenarios", None)
+        for n in topo["nodes"]:
+            if n.get("sonic_config_db"):
+                n["sonic_config_db"] = str(PRE_FX.parent / PRE_FILE)
+        ok, msg, _r = validate(topo)
+        if ok or ("route_absent.prefix %r is a stock route of node %r" % (p, node)) not in msg:
+            left.append(p)
+    return left
+
+
+BAD_IDS = ("not-an-address", "300.1.1.1", "192.0.2.1/32", 17)
+
+
+def unchecked_ids():
+    """P17-CHECK: per malformed router_id, whether validate admits it on (a sonic-vm node outside a fabric, an SONiC leaf)."""
+    leaf, out = dict(load(LEAF_FX), tests=[]), {}
+    leaf.pop("scenarios", None)
+    for rid in BAD_IDS:
+        inside = copy.deepcopy(leaf)
+        next(n for n in inside["nodes"] if n.get("type") == NTYPE)["router_id"] = rid
+        out[rid] = (validate(s1_with(base_topology(), lambda n: n.update(router_id=rid)))[0], validate(inside)[0])
+    return out if validate(leaf)[0] else {}
+
+
+def maskless(cat, prefix="192.0.2.0"):
+    """P17-CHECK: (checks that take a prefix, those on which validate admits one without a mask)."""
+    takes = [c for c in cat["checks"] if (c["status"].get(NTYPE) or {}).get("state") == "implemented"
+             and any(p["name"] == "prefix" for p in c["parameters"]["params"])]
+    return ({c["id"] for c in takes},
+            {c["id"] for c in takes if validate(dict(base_topology(), tests=[dict(minimal_test(c), prefix=prefix)]))[0]})
+
+
+def src_if_from_vm(tree):
+    """P17-CHECK: the tracked topology files in which a test or a wait names `src_if` and starts on a sonic-vm node."""
+    hits = []
+    for path in sorted(p for p in tree if p.endswith((".yaml", ".yml")) and "src_if" in tree[p]):
+        doc = yaml.safe_load(tree[path])
+        vms = {n.get("name") for n in doc.get("nodes") or [] if isinstance(n, dict) and n.get("type") == NTYPE}
+        todo = [doc]
+        while todo:
+            x = todo.pop()
+            if isinstance(x, dict) and "src_if" in x and (x.get("src") or x.get("from")) in vms:
+                hits.append(path)
+            todo.extend(x.values() if isinstance(x, dict) else x if isinstance(x, list) else ())
+    return hits
+
+
+def window_problems(sources):
+    """P17-WINDOW: `sources` is {file name: text} of src/. One literal assignment, one reader, and no argument for it."""
+    sets, reads, args = [], set(), []
+    for name, text in sources.items():
+        for fn in ast.walk(ast.parse(text)):
+            if isinstance(fn, ast.FunctionDef):
+                if any(isinstance(n, ast.Name) and n.id == WINDOW and isinstance(n.ctx, ast.Load) for n in ast.walk(fn)):
+                    reads.add(fn.name)
+                if fn.name == WINDOW_READER:
+                    a = fn.args
+                    args.append([x.arg for x in a.posonlyargs + a.args + a.kwonlyargs] + [x.arg for x in (a.vararg, a.kwarg) if x])
+            elif isinstance(fn, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
+                for t in fn.targets if isinstance(fn, ast.Assign) else [fn.target]:
+                    if (t.id if isinstance(t, ast.Name) else getattr(t, "attr", "")) == WINDOW:
+                        sets.append(ast.unparse(fn.value) if fn.value is not None else None)
+    bad = [] if sets == ["300"] else ["%s is set to %s" % (WINDOW, sets)]
+    if reads != {WINDOW_READER} or args != [["rt", "lab", "node"]]:
+        bad.append("it is read by %s, whose arguments are %s" % (sorted(reads), args))
+    return bad
+
+
 def as_path_types():
     """The declared node types on which validate admits a minimal bgp_as_path check."""
     extra = {NTYPE: {"runtime": "vm", "image": "local/sonic-vm:202405"}}
@@ -944,6 +1201,40 @@ def main():
     admits = as_path_types()
     check("P8-W16 validate admits bgp_as_path on an frr and on a sonic-vm node, and on no other declared type (T-32, T-33)",
           admits == {"frr", NTYPE}, "admits %s" % sorted(admits))
+    bad = w17_problems(docs)
+    check("P8-W17 the page, the topology schema and the cheatsheet state amendment 04's texts, each once (REQ-45G-63)",
+          not bad, "; ".join(bad))
+    present = "\u2714 sonic-vm image present (%s)" % S.SONIC_DEFAULT_IMAGE
+    want = (0, [present], ["docker image inspect " + S.SONIC_DEFAULT_IMAGE], 0,
+            ["docker tag vrnetlab/sonic_sonic-vs:201911 " + S.SONIC_DEFAULT_IMAGE])
+    got = tag_run()
+    check("P17-TAG with another version behind it, doctor reports the image present and build.sh gives it the tag (T-38)",
+          got == want, got)
+    rib, cfg = json.loads(RIB_CAPTURE.read_text(encoding="utf-8")), BGP_CAPTURE.read_text(encoding="utf-8")
+    bad = captured_problems(rib, cfg)
+    check("P17-IMAGE two provisioned guests held the image's addresses, neighbours and AS number beside the declared ones "
+          "(T-40)", not bad, "; ".join(bad))
+    bad = overlay_problems(base)
+    check("P17-IMAGE the generated configuration touches none of them, and sets no AS number without `asn` (T-40)", not bad,
+          "; ".join(bad))
+    bad = auto_problems()
+    check("P17-IMAGE a sonic-vm node's link without `ipv4` gets one from %s, from 10.0.0.0 on; validate passes it, and one "
+          "declared there; the smoke example's link is there (T-40)" % AUTO_NET, not bad, "; ".join(bad))
+    left = preconfigured_absent(S.SONIC_STOCK_PREFIXES)
+    check("P17-IMAGE validate refuses route_absent on each prefix of the image on a preconfigured node (%d; T-40)"
+          % len(S.SONIC_STOCK_PREFIXES), set(IMAGE_PORTS) | {IMAGE_LOOPBACK} <= S.SONIC_STOCK_PREFIXES and not left, left)
+    ids = unchecked_ids()
+    check("P17-CHECK validate admits a malformed router_id on a sonic-vm node outside a fabric, and refuses it on a SONiC leaf "
+          "(%d forms; T-41)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(True, False)}, ids)
+    takes, admitted_bare = maskless(cat)
+    check("P17-CHECK validate admits a prefix without a mask in every check that takes one (%d; T-41; row BL-P2-4.5c-249)"
+          % len(takes), len(takes) == 9 and admitted_bare == takes, sorted(takes - admitted_bare))
+    bad = ["the %s does not state %r once" % (d, t) for d, t in POINTS if docs[d].count(t) != 1]
+    check("P17-POINT the CLI reference and the cheatsheet state what the page points to (T-42)", not bad, "; ".join(bad))
+    sources = {p.name: p.read_text(encoding="utf-8") for p in sorted(SRC.glob("*.py"))}
+    bad = window_problems(sources)
+    check("P17-WINDOW the readiness window is one literal, 300, with one reader that takes it from no argument (T-43)",
+          not bad, "; ".join(bad))
     check("P8-ROUTES an frr node with a router_id is expected to hold its loopback, a sonic-vm node nothing (REQ-45G-58)",
           "192.0.2.72/32" in expected_routes("frr") and expected_routes(NTYPE) == set(),
           "frr %s, sonic-vm %s" % (sorted(expected_routes("frr")), sorted(expected_routes(NTYPE))))
@@ -964,6 +1255,9 @@ def main():
     check("P9-TEXTS the page, the CLI reference and the README state the texts ratified for the declaration, each once "
           "(REQ-45G-11, -16, -18, -32, -36)", not bad, "; ".join(bad))
     git_rc, tree = tracked_tree()
+    bad = src_if_from_vm(tree)
+    check("P17-CHECK no tracked topology file runs a test with src_if from a sonic-vm node (T-41; row BL-P2-4.5c-343)",
+          not bad, bad)
     bad = declaration_problems(tree)
     check("P9-DECL exactly one line of the tracked tree declares SONiC supported: the ratified one, first on the page "
           "(REQ-45G-36; %d files read)" % len(tree), git_rc == 0 and not bad, "git exit %s; %s" % (git_rc, "; ".join(bad)))
@@ -1021,6 +1315,27 @@ def main():
     for doc, text in W16_GONE:
         check("N P8-W16 the %s with %r back is reported" % (doc, text),
               bool(w16_problems(dict(docs, **{doc: docs[doc] + text}))))
+    for doc, what, text in W17_TEXTS:
+        check("N P8-W17 the %s without %s is reported" % (doc, what),
+              bool(w17_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    check("N P17-IMAGE a capture without a neighbour of the image's, or on another port, is reported",
+          bool(captured_problems(rib, cfg.replace(" neighbor 10.0.0.1 remote-as 65200\n", "", 1)))
+          and bool(captured_problems(dict(rib, **{"10.0.0.0/31": rib["10.0.0.2/31"]}), cfg)))
+    check("N P17-IMAGE a range other than the one stated is reported", bool(auto_problems("10.1.0.%d/31")))
+    check("N P17-IMAGE a prefix that is not the image's is reported", preconfigured_absent({"198.18.1.0/24"}) == ["198.18.1.0/24"])
+    vm_src_if = "nodes: [{name: s1, type: %s}]\ntests: [{name: t, kind: ping, src: s1, src_if: eth1}]\n" % NTYPE
+    check("N P17-CHECK a tracked topology with src_if from a sonic-vm node is reported",
+          src_if_from_vm(dict(tree, **{"topologies/x.yaml": vm_src_if})) == ["topologies/x.yaml"])
+    for what, old, new in (
+            ("another value", WINDOW + " = 300", WINDOW + " = 600"),
+            ("a value from the environment", WINDOW + " = 300", 'import os\n%s = int(os.environ.get("W", 300))' % WINDOW)):
+        planted = dict(sources, **{"cassian_runtime_vm.py": sources["cassian_runtime_vm.py"].replace(old, new, 1)})
+        check("N P17-WINDOW %s is reported" % what, planted != sources and bool(window_problems(planted)))
+    reader = "def %s(rt: Runtime, lab: str, node: str" % WINDOW_READER
+    planted = dict(sources, **{"cassian_runtime_container.py":
+                               sources["cassian_runtime_container.py"].replace(reader, reader + ", timeout_s=None", 1)})
+    check("N P17-WINDOW a reader that takes the window as an argument is reported",
+          planted != sources and bool(window_problems(planted)))
     check("N P8-W14 the page with the earlier sentence back is reported",
           bool(text_problems(dict(docs, page=page + S13_OLD))))
     check("N P9-TITLE the old title is reported",

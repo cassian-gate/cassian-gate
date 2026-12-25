@@ -2276,6 +2276,8 @@ Required fields:
 - `node`
 - `peer`
 
+`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up.
+
 ### Expected outcomes
 
 These invariants behave like other authoritative test results:
