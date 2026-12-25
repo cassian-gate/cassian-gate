@@ -1331,6 +1331,74 @@ jobs:
           test "$rc" -eq 1
           python tests/two_run_baseline_topology_proof.py --vm-bundles "$EQ" "$RUN1" "$PL"
 
+      # §4.5-g WI-8 (handover §14.1 CI, §15.1 PO-10 to PO-13; REQ-45G-1 to -5, -50; G-LD-3; LD-5): the SONiC proof
+      # pair, in two steps added after §4.4b's (additions only, REQ-45G-39). The first runs script 3's lab-free legs.
+      # The second validates the pair by path, runs the passing half with the three SONiC profiles captured, reads
+      # the guest's bgp start limit (PO-13), brings that lab down, replays the run and verifies it, then runs the
+      # failing half, which exits 1 on its declared test (any other code fails the step), and reads both runs.
+      # One SONiC guest up at a time; the trap brings the three labs down on every exit, so the sweep below is not
+      # edited.
+      - name: SONiC contrib proof pair, lab-free — contrib_sonic_proof.py (§4.5-g WI-8, PO-10 to PO-12)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/contrib_sonic_proof.py --lab-free
+
+      - name: SONiC contrib proof pair (VM) — contrib_sonic_proof.py, cassian replay --gate --verify-results (§4.5-g WI-8, PO-10 to PO-13)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          set -euo pipefail
+          trap './src/cassian.py down sonic-proof-passing || true; ./src/cassian.py down sonic-proof-failing || true; if [ -n "${RL:-}" ]; then ./src/cassian.py down "$RL" || true; fi' EXIT
+          P=contrib/topologies/sonic-proof
+          PR=labs/clab-sonic-proof-passing
+          ./src/cassian.py validate-contrib "$P"
+          ./src/cassian.py up "$P/passing/topology.yaml" --reconfigure
+          # PO-18 m (§4.5-g WI-12 order (4); 45G-S11-R1): the scenario runs alone, first, on the live passing lab; the
+          # files that run writes there are moved aside, so the declared run, its replay and --vm-runs read their own.
+          SC="${RUNNER_TEMP:-/tmp}/sonic-proof-scenario"; rm -rf "$SC"; mkdir -p "$SC"
+          ./src/cassian.py test sonic-proof-passing --scenario s1_reaches_r1_bgp_port
+          mv "$PR/results.json" "$SC/results.json"
+          mv "$PR/results.summary.txt" "$SC/results.summary.txt"
+          mv "$PR/artifacts/blast-radius/blast_radius.json" "$SC/blast_radius.json"
+          ./src/cassian.py test sonic-proof-passing --state-capture post --state-profile sonic-routing-basic --state-profile sonic-bgp-basic --state-profile sonic-interfaces-basic
+          python tests/contrib_sonic_proof.py --vm-live sonic-proof-passing
+          ./src/cassian.py down sonic-proof-passing
+          RL="sonic-proof-passing-replay-$(sha256sum "$PR/topology.resolved.yaml" | cut -c1-8)"
+          ./src/cassian.py replay "$PR" --gate --verify-results
+          ./src/cassian.py up "$P/failing/topology.yaml" --reconfigure
+          rc=0; ./src/cassian.py test sonic-proof-failing || rc=$?
+          test "$rc" -eq 1
+          python tests/contrib_sonic_proof.py --vm-runs "$PR" labs/clab-sonic-proof-failing "$SC/results.json"
+
+      # §4.5-g WI-10 (handover §14.1 CI, §15.1 PO-5, PO-8 and PO-9; REQ-45G-24, -37 to -39): two lab-free steps
+      # added after WI-8's (additions only, REQ-45G-39). The first runs PO-5's proof of the summary's two failed
+      # lists, which WI-3 landed; the second runs script 2, the NOS support surface (PO-8, and PO-9's legs as
+      # they land).
+      - name: Summary failed lists, lab-free — summary_failed_list_proof.py (§4.5-g WI-10, PO-5)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/summary_failed_list_proof.py
+
+      - name: NOS support surface, lab-free — nos_support_surface_proof.py (§4.5-g WI-10, PO-8, PO-9)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/nos_support_surface_proof.py
+
       - name: SONiC (VM) teardown sweep (§4.5-c WI-3)
         if: always()
         env:

@@ -30,7 +30,7 @@ SRC = pathlib.Path("src/cassian_tests.py")
 SEAM_PINS = {
     "_format_observed_state_block":         "4b0f0ac4afbe0015675c0598753eadf740ebcd7b60e5944e701ae68f4682d417",
     "_format_observed_state_absence_block": "5734fdc0b1f6eeb20b80ac182bb21de08e9494db9b75cf72b52ffd782d39200d",
-    "_format_test_summary":                 "438a0dd25f42babcd8695e9ca131c5aea5240da1e802fc190e00f41cb7db2bda",
+    "_format_test_summary":                 "85ecf82cedd12a37e27a6fd04e1f8a8ac9e170224ac52a4a9fee1609c7c9d591",  # re-baselined from 438a0dd2 (phase2 §4.5-g WI-3, T-9: the two failed lists of results.summary.txt name every entry, with no cap and no over-cap line (REQ-45G-24; G-LD-6); founder ruling 45G-S2-R1, touched function _format_test_summary of src/cassian_tests.py; named check DC v2.1 §14 item 8: No silent mutation introduced)
 }
 
 # FAIL-branch fail_meaning_block string anchors (must remain byte-exact).

@@ -87,7 +87,7 @@ v2 includes the deterministic gate engine, FRR-based validation, named routing a
 
 ## Future direction
 
-Post-v2 expansion deepens FRR first, then adds SONiC as the next open NOS and Arista as the first commercial NOS, without weakening deterministic gate authority.
+Post-v2 expansion deepened FRR first, then added SONiC as the next open NOS; its support status and its limits are stated in [VM Runtime Capabilities](docs/vm-runtime-capabilities.md). Arista follows as the first commercial NOS, without weakening deterministic gate authority.
 
 ## License
 

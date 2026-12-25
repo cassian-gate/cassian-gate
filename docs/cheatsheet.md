@@ -96,8 +96,15 @@ cassian vty <lab> <node> "<command>"
 cassian collect <lab>
 ```
 
-`cassian vty` is FRR-only. On a non-FRR node it exits `2` and redirects you to
-`cassian exec` (NOS-agnostic, allow-listed).
+`cassian vty` is FRR-only. On a non-FRR node it exits `2` before running anything.
+On a container node it redirects you to `cassian exec` (NOS-agnostic, allow-listed).
+On a vm-runtime node it does not offer `cassian exec`, which reaches the node's
+launcher container, not the NOS; its `Next:` lines read:
+
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
+```
 
 ### DevOps Integration
 
@@ -413,7 +420,7 @@ cassian test <topology.yaml>
 ```bash
 cassian status <lab>
 cassian exec <lab> <node>
-cassian vty <lab> <node>          # FRR-only; non-FRR redirects to cassian exec
+cassian vty <lab> <node>          # FRR-only; another node type exits 2 and prints its next step
 cassian collect <lab>
 cassian down <lab>
 ```
@@ -536,6 +543,7 @@ Rules:
 
 ```text
 datacenter-bgp-safety
+sonic-bgp-base
 ```
 
 Typical behavior for supported pack usage:
@@ -665,15 +673,29 @@ Supported node types:
 | nft-fw   | nftables firewall |
 | sonic-vm | SONiC VM runtime  |
 
+Routing config on `frr` nodes — two modes, `frr_mode`:
+
+```yaml
+nodes:
+  - name: r1
+    type: frr
+    frr_mode: preconfigured        # or: generated (the default)
+```
+
+- `generated` (default): Cassian Gate generates a minimal FRR configuration
+- `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or overwrite it
+- full field reference: `topology-schema-v1.md` §3.1
+
 Important current boundary for vendor NOS VM nodes:
 
 - **ping tests are supported** on `sonic-vm` / NOS VM nodes: a ping with `src:` the guest runs against the guest NOS and produces an authoritative verdict
-- **`tcp` tests, and every invariant type the node's NOS provider does not declare implemented, are not supported** on vm-runtime nodes (deferred, DC v2.1 §10) and are rejected explicitly at validation time; the deferred list is **derived** from the provider's capability declarations (see below)
+- **a `tcp` test runs from a `sonic-vm` node** (the node as `src`: the connection is attempted from the guest NOS); a `tcp` test whose `dst` is the node is rejected at validation time
+- **an invariant type the node's NOS provider does not declare implemented is not supported** on the node (DC v2.1 §10) and is rejected at validation time; the refused list is **derived** from the provider's capability declarations (see below)
 - current truthful behavior for an unsupported NOS VM test kind is:
   - misuse / unsupported test surface
   - exit code `2`
 
-Substrate vs NOS (exec target): bare `exec` / `sh` / `copy_*` reach the **guest NOS**; `substrate_exec` / `substrate_sh` / `substrate_copy_from` reach the **vrnetlab substrate** (the wrapper). Default is bare = NOS.
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS. *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
 Routing config on `sonic-vm` nodes — two modes, `sonic_mode`:
 
@@ -694,39 +716,41 @@ nodes:
 
 File copy on vm nodes: guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
 
-Example of an unsupported test kind (tcp on a vm node):
+Example of a refused reference (a tcp test whose destination is a vm node; handover E-1):
 
 ```yaml
+name: tcp-to-vm
+
 nodes:
+  - name: r1
+    type: frr
   - name: s1
     type: sonic-vm
     runtime: vm
-    image: <vrnetlab-built image>
+    image: local/sonic-vm:202405
+
+links:
+  - endpoints: ["r1:eth1", "s1:eth1"]
 
 tests:
-  - name: reach
+  - name: tcp_to_s1
     kind: tcp
-    src: s1
-    to: 10.0.0.1
+    src: r1
+    dst: s1
     port: 179
 ```
 
-Expected outcome (message abridged):
+Expected outcome (`cassian validate`, measured):
 
 ```text
-ERROR: tests[1] (reach): tcp test references src node 's1', whose resolved runtime
-is 'vm'; running a tcp test against a vm-runtime node is NOT SUPPORTED in this
-release. ... Valid: give src a node whose resolved runtime is 'container'. vm-runtime
-nodes support lifecycle (up/status/down), node readiness, ping tests (executed against
-the guest), and each test kind and invariant type their NOS provider declares
-implemented; on node type 'sonic-vm' the deferred ones, derived from its provider's
-capability declarations, are: tests tcp; invariant types ... (DC v2.1 §10, ...).
+ERROR: tests[1] (tcp_to_s1): a tcp test has 'dst: s1', and 's1' is a vm-runtime node of type 'sonic-vm'; this is refused. Why: a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's listener with nc on the destination node, and the SONiC guest has no nc. Valid: give 'dst' a node whose resolved runtime is 'container'; a 'sonic-vm' node may be the test's src. Node type 'sonic-vm' refuses, per its provider's declarations: tests tcp to a node of this type; invariant types evpn_mac_route_valid, ospf_neighbor_up, interface_state (DC v2.1 §10, 'Model vs runtime backend').
 exit code: 2
 ```
 
-The deferred list is **derived** from the node's provider capability declarations,
-not maintained by hand. For `sonic-vm` the implemented set is currently `bgp_neighbor`
-and `route_prefix` tests and the invariant types `bgp_session_up`,
+The list of what a node type refuses is **derived** from its provider's capability
+declarations, not maintained by hand. For `sonic-vm` the implemented set is currently
+`bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node, and the
+invariant types `bgp_session_up`,
 `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`,
 `route_present`, `route_absent`, `route_advertised_to`,
 `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`,
@@ -734,11 +758,12 @@ and `route_prefix` tests and the invariant types `bgp_session_up`,
 explicit `runtime: container` is rejected at validation (exit 2): set `runtime: vm`,
 or omit it.
 
-Meaning: for the gated kinds, container exec would reach the vrnetlab launcher container, not the guest NOS, so a verdict from it would describe the wrong entity. A ping does not have this problem -- it is executed against the guest and is supported.
+Meaning: the node's provider does not declare the check in that place, and the message gives the provider's own reason: here, Cassian starts a `tcp` test's listener with `nc` on the destination node, and the SONiC guest has no `nc`. A `tcp` test or a ping whose `src` is a `sonic-vm` node runs: it is executed against the guest.
 
-Which references are rejected:
+Which references to a `sonic-vm` node are rejected:
 
-- rejected: `src` (or `from`) on `tcp`, `bgp_neighbor`, and every invariant type, and `dst` (or `to`) on `tcp`
+- rejected: `dst` (or `to`) on `tcp`, and `node` on the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up`
+- not rejected: `src` on `tcp`, `bgp_neighbor` and `route_prefix`, and `node` on every invariant type in the implemented set above
 - not rejected: `src` on `ping` -- ping is supported on vm nodes and runs against the guest
 - not rejected: `dst` / `to` / `to_ip` on `ping` -- addressing only, not a node the framework execs into
 - not rejected: IP literals -- only node names resolve to a runtime
@@ -746,7 +771,7 @@ Which references are rejected:
 Support boundary:
 
 - supported current surfaces for `sonic-vm`: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only `show …` (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case) or `vtysh -c "show …"` command on the guest, and the test kinds and invariant types in the implemented set above. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it. **Candidate-config input** is supported too (`sonic/<node>.json`; see Candidate Configuration).
-- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type
+- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type; the fault `prefix_blackhole` and packet capture on the node; on a generated node, the keys `bgp.route_maps`, `ipv4_unicast.route_map_in`, `ospf` and `static_routes`, and any `networks` entry other than the node's own loopback; `cassian run --capture-config`
 
 Scope boundary:
 
@@ -849,6 +874,7 @@ Rules:
 - leaf nodes must not declare `evpn_rr: true`
 - EVPN participant nodes require `router_id`
 - leaves must have an explicit direct link to at least one RR spine
+- a `sonic-vm` leaf must not declare `bgp.neighbors`, nor an `asn` other than `fabric.evpn.asn` (exit code `2`): its BGP is built from the fabric alone
 
 ---
 
@@ -1505,7 +1531,7 @@ Required fields:
 
 | Field  | Description                                                         |
 | ------ | ------------------------------------------------------------------- |
-| node   | Node where the BGP session is checked (FRR-typed)                   |
+| node   | Node where the BGP session is checked (an `frr` or `sonic-vm` node) |
 | neighbor | IPv4 literal of the BGP neighbor on that node (canonical alias `dst` accepted) |
 
 Example:
@@ -1840,7 +1866,7 @@ Required fields:
 
 | Field   | Description                                                       |
 | ------- | ----------------------------------------------------------------- |
-| node    | FRR node (`type: frr`) where the route must be observed           |
+| node    | `frr` or `sonic-vm` node where the route must be observed         |
 | prefix  | Prefix being validated (CIDR)                                     |
 | as_path | A regular expression matched against the route's AS-path          |
 
@@ -1877,7 +1903,7 @@ Behavior:
 - The invariant inspects the BGP route entry on the specified node and extracts its AS-path, normalised to a space-separated string of AS numbers **in path order** (never sorted -- path order is significant).
 - The declared `as_path` regex is matched against that string with `re.search`; the FRR-native `_` idiom is translated to a delimiter alternation before compilation.
 - If the route is absent, the invariant fails gracefully (`route_present: false` in the failure record), never a silent pass.
-- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a non-`frr` / unknown `node`) are rejected at `cassian validate` time with a corrective error.
+- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a `node` that is unknown or neither `frr` nor `sonic-vm`) are rejected at `cassian validate` time with a corrective error.
 - BGP AS-confederation handling and 4-byte AS distinctions beyond FRR's native parsing are out of scope.
 
 Artifacts produced:
@@ -2250,6 +2276,8 @@ Required fields:
 - `node`
 - `peer`
 
+`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up.
+
 ### Expected outcomes
 
 These invariants behave like other authoritative test results:
@@ -2360,7 +2388,9 @@ Example failed-invariant record shape in `results.json`:
 
 Summary rendering in `results.summary.txt`:
 
-Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
+The `failed_tests:` and `failed_scenarios:` lists name every failed test and every failed scenario: neither list is capped, and neither ends in an over-cap line.
+
+Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values in an `observed:` block are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
 
 Example summary block:
 
@@ -2649,6 +2679,7 @@ If multiple links exist between the same nodes, explicit interfaces are required
 
 - `node`
 - `prefix`
+- refused on a `sonic-vm` node (exit code `2`)
 
 Invalid values fail fast with exit code `2`.
 
@@ -2713,7 +2744,7 @@ A file under any other subdirectory is refused before any lab (`Candidate config
 
 Rules:
 
-- atomic apply
+- every planned node is attempted, and one failed apply fails the run
 - failure aborts gate
 - candidate config is non-authoritative input only
 - verdicts still come only from tests / scenarios / invariants
@@ -2751,7 +2782,7 @@ Records, all evidence:
 
 Support boundary:
 
-- supported current surfaces: generated FRR, nft-fw and sonic-vm candidate files
+- supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, and for sonic-vm nodes in either mode
 - unsupported current surfaces: any other vendor NOS candidate-config input
 
 Scope boundary:

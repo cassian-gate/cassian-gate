@@ -336,6 +336,37 @@ for _p in ("two_run_baseline_topology_proof.py --lab-free",  # the lab-free step
     check(f"§4.4b WI-6 entry is CI-wired: {_p} present in the gate", _p in gate)
     LISTED.append(_p)
 
+# §4.5-g WI-8 (handover §6.7.2, §14.1 CI; REQ-45G-1 to -5, -50; PO-10 to PO-13): script 3, entered with the two
+# steps that run it (REQ-45E-15), each invocation listed whole, and the VM step's gate replay of the passing
+# half (REQ-45G-5). A gate without either step, or whose VM step no longer runs one of the three legs or the
+# replay, turns this check red.
+for _p in ("contrib_sonic_proof.py --lab-free",  # the lab-free step
+           "contrib_sonic_proof.py --vm-live",  # the VM step: PO-13 on the passing half's live guest
+           "contrib_sonic_proof.py --vm-runs",  # the VM step: PO-10 to PO-12 on both halves' runs
+           'replay "$PR" --gate --verify-results'):  # the VM step: the passing half's replay
+    check(f"§4.5-g WI-8 entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+
+# §4.5-g WI-12 order (4) (45G-S11-R1; PO-18 m; LD-3): the VM step runs the pair's scenario alone on the live passing
+# lab before the declared run, moves the files that run writes aside, and hands its results.json to --vm-runs. A
+# gate whose VM step no longer runs the scenario there, moves one of the three aside or hands the results on turns
+# this check red.
+for _p in ("test sonic-proof-passing --scenario s1_reaches_r1_bgp_port",  # the scenario alone, on the live lab
+           'mv "$PR/results.json" "$SC/results.json"',  # what the scenario's run writes, moved aside
+           'mv "$PR/results.summary.txt" "$SC/results.summary.txt"',
+           'mv "$PR/artifacts/blast-radius/blast_radius.json" "$SC/blast_radius.json"',
+           'contrib_sonic_proof.py --vm-runs "$PR" labs/clab-sonic-proof-failing "$SC/results.json"'):  # leg m
+    check(f"§4.5-g WI-12 order (4) entry is CI-wired: {_p} present in the gate", _p in gate)
+    LISTED.append(_p)
+
+# §4.5-g WI-10 (handover §6.7.2, §14.1 CI; REQ-45G-24, -37, -39; PO-5, PO-8): PO-5's proof, which WI-3 landed, and
+# script 2, entered with the two lab-free steps that run them (REQ-45E-15). Each is read as its invocation, since
+# the step's name also carries the file name. A gate that no longer runs either turns this check red.
+for _p in ("summary_failed_list_proof.py",  # PO-5, REQ-45G-24
+           "nos_support_surface_proof.py"):  # script 2: PO-8; PO-9's legs as they land
+    check(f"§4.5-g WI-10 entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
+    LISTED.append(_p)
+
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
 # gate's `python`, and the gate's setup-python steps are the two it had before §4.5-f. Coverage limit (PBE-P2-8):

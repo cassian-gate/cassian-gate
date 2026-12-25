@@ -113,6 +113,8 @@ Arguments:
 Behavior:
 
 * if no command is provided, opens an interactive shell
+* On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS.
+* *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
 ---
 
@@ -121,9 +123,16 @@ Behavior:
 **Purpose:** Run a vtysh command on an FRR node.
 
 **FRR-only.** `cassian vty` is a vtysh shortcut. If `<node>` resolves to any
-node type other than `frr`, the command exits `2` before running anything and
-redirects you to `cassian exec <lab> <node> "<command>"`, which is NOS-agnostic
-and allow-listed.
+node type other than `frr`, the command exits `2` before running anything. On a
+container node it redirects you to `cassian exec <lab> <node> "<command>"`, which
+is NOS-agnostic and allow-listed. On a vm-runtime node it does not offer
+`cassian exec`, which reaches the node's launcher container, not the NOS; its
+`Next:` lines read:
+
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
+```
 
 Arguments:
 
@@ -158,7 +167,7 @@ Flags:
   Emit machine-readable JSON (no command echo).
 
 * `--routes`  
-  Validate expected routes exist (read-only check).
+  Validate expected routes exist (read-only check). Expected routes are derived for `frr` nodes only, so a `sonic-vm` node prints no ROUTES line, and `--strict` cannot fail on its routes.
 
 * `--routes-verbose`  
   Include raw `show ip route` output (human mode).
@@ -218,7 +227,7 @@ Output flags:
 Candidate configuration:
 
 * `--candidate-config <dir>`  
-  Apply candidate operational configs from a directory before running tests (atomic; a failed apply fails the run). Directory contract: `frr/<node>.conf`, `nft/<node>.nft|.ruleset` and/or `sonic/<node>.json`. The rules, the two `sonic_mode` behaviours and their limits are in the operator cheat sheet's Candidate Configuration section.
+  Apply candidate operational configs from a directory before running tests. Every planned node is attempted, and one failed apply fails the run. Directory contract: `frr/<node>.conf`, `nft/<node>.nft|.ruleset` and/or `sonic/<node>.json`. The rules, the two `sonic_mode` behaviours and their limits are in the operator cheat sheet's Candidate Configuration section.
 
 Scenario flags:
 
@@ -342,6 +351,9 @@ Flags:
 * `--no-collect`  
   Skip collect (faster, but no artifacts).
 
+* `--capture-config`  
+  Write host-side and live configuration of `frr`, `nft-fw` and `host` nodes to `labs/<lab>/artifacts/capture_config/`, as evidence only. It prints one line for each node it skips, with the reason.
+
 ---
 
 ## 5) Assistive AI (Advisory Only)
@@ -379,18 +391,30 @@ Notes:
 
 ---
 
-## 7) VM-runtime behaviour (partial — completeness closes at §4.5-g)
+## 7) VM-runtime behaviour
 
-`sonic-vm` nodes run a SONiC guest inside a vrnetlab wrapper. Two exec-target verb families address the two layers:
+SONiC's support status, what "supported" means, and the limits are stated in [VM Runtime Capabilities](vm-runtime-capabilities.md).
 
-* bare `exec` / `sh` / `copy_*` reach the **guest NOS**
-* `substrate_exec` / `substrate_sh` / `substrate_copy_from` reach the **vrnetlab substrate** (the wrapper)
+`sonic-vm` nodes run a SONiC guest inside a vrnetlab wrapper, the node's launcher container.
 
-Default is bare = NOS.
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS. *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
-Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what is still deferred. For `sonic-vm` this is currently `bgp_neighbor` and `route_prefix` tests and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to` and `route_not_advertised_to`; `tcp` tests and every other invariant type are deferred (DC v2.1 §10) and are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what the node type refuses. For `sonic-vm` the provider declares implemented the `bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node (the connection is attempted from the guest), and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent`. It refuses `tcp` tests whose `dst` is the node and the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up` (DC v2.1 §10); they are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+
+On a `sonic-vm` node whose configuration Cassian Gate generates (`sonic_mode: generated`, the default), `bgp.route_maps`, a neighbour's `ipv4_unicast.route_map_in`, `ospf`, `static_routes`, and every `networks` entry other than the node's own loopback (`<router_id>/32`) are rejected at validation time with exit code `2`: Cassian Gate renders none of them on SONiC. The own-loopback entry is accepted, because the guest advertises it by itself. On a preconfigured node (`sonic_mode: preconfigured`) validation accepts these keys, and Cassian Gate generates nothing from them: the `config_db.json` file you supply is the node's configuration. The fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at validation time with exit code `2`.
+
+On a `sonic-vm` node that is a leaf of `fabric.evpn`, `bgp.neighbors`, and an `asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`: the leaf's BGP is built from the fabric alone. `sonic_mode: preconfigured` is rejected there too.
 
 Credentials are a boot-time launcher property (`admin` / `admin`; no schema key). See `docs/vm-runtime-capabilities.md` and `contrib/sonic-image-build/`.
+
+### Per-node mode keys
+
+Two node keys say who writes a node's routing configuration: Cassian Gate or you. The rules for each mode are in `docs/topology-schema-v1.md`, under the node type.
+
+| Key | Node type | Values | Default | What each value means |
+|---|---|---|---|---|
+| `frr_mode` | `frr` | `generated`, `preconfigured` | `generated` | `generated`: Cassian Gate generates a minimal FRR configuration. `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or overwrite it. |
+| `sonic_mode` | `sonic-vm` | `generated`, `preconfigured` | `generated` | `generated`: Cassian Gate generates a `config_db.json` overlay from the topology. `preconfigured`: you supply a complete `config_db.json`, which `sonic_config_db` names. |
 
 ## 8) Environment readiness
 
@@ -398,7 +422,7 @@ Credentials are a boot-time launcher property (`admin` / `admin`; no schema key)
 
 Read-only environment readiness checks. Reports gate-critical dependencies (docker, containerlab) and advisory checks. For the VM-runtime path it additionally reports, as advisory:
 
-* sonic-vm image present-or-pullable (`ghcr.io/cassian-gate/sonic-vm:202405`)
+* sonic-vm image present (`local/sonic-vm:202405`)
 * KVM available (`/dev/kvm`)
 * containerlab version
 

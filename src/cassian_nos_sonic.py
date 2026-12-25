@@ -55,6 +55,7 @@ from cassian_nos_types import (
     StatusObservation,
     deferred_leg,
     impl,
+    unsup,
 )
 from cassian_common import (
     _RE_IPV4_PREFIX,
@@ -143,15 +144,23 @@ _ETH_IFACE_RE = re.compile(r"^eth(\d+)$")
 
 def _fail(summary: str, node: str, reason: str, detail: str, required: str) -> None:
     """§13-grade loud failure, exit 2. Mirrors `deferred_leg`'s idiom so the
-    provider needs no core import to fail deterministically."""
-    sys.stderr.write(
+    provider needs no core import to fail deterministically.
+
+    REQ-45G-23 (G-LD-7 (a)): the exception carries the five lines as written, the
+    exit code and the candidate leg's own method (`candidate_apply`'s), so the
+    engine's candidate block records a refusal before the reload as its failure.
+    What is written to stderr is unchanged."""
+    text = (
         f"ERROR: {summary}\n"
         f"node: {node}\n"
         f"reason: {reason}\n"
         f"detail: {detail}\n"
         f"required: {required}\n"
     )
-    raise SystemExit(2)
+    sys.stderr.write(text)
+    exc = SystemExit(2)
+    exc.cassian_refusal = {"method": "sonic_config_reload", "exit_code": 2, "text": text}
+    raise exc
 
 
 def derive_port_order(port_table: dict, node: str) -> tuple[str, ...]:
@@ -308,6 +317,44 @@ _SONIC_CAPABILITIES: dict[str, CapabilityDisposition] = {
     "evpn_mac_route_present": impl(),
     "evpn_mac_route_absent": impl(),
     "evpn_mac_route_text": impl(),
+    # §4.5-g WI-12 (R-1, R-2, R-7, H-5; REQ-45G-42 to -44, -49; T-6): a tcp test runs from a sonic-vm node, by the
+    # engine's guest probe; the source-role token is read by the vm-node gate in cassian_model.py, and no collect
+    # handler reads it. A sonic-vm destination is refused, and so is interface_state; each message is the single
+    # source of validate's reason and of `cassian checks` (BR-17, BR-19).
+    "tcp": unsup(
+        "a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's "
+        "listener with nc on the destination node, and the SONiC guest has no nc"
+    ),
+    "tcp_src": impl(),
+    "interface_state": unsup(
+        "the check reads the guest kernel's link state, which does not reflect the port on a sonic-vm node"
+    ),
+    # §4.5-g WI-14 (amendment 01; 45G-S13-R2 to -R5, 45G-S14-R2; REQ-45G-51 to -54): what a sonic-vm node refuses outside
+    # the tests. None of these is a check. The model's one helper (nos_vm_node_refusal) reads them for the scenario steps,
+    # the routing keys of a generated node (`route_maps` also answers for a neighbour's route_map_in) and the skip line of
+    # `cassian run --capture-config`; each message is the single source of the reason the operator reads (BR-23).
+    "prefix_blackhole": unsup(
+        "the fault installs a kernel blackhole route on the node, and the SONiC guest does not permit that to the "
+        "account Cassian Gate uses"
+    ),
+    "packet_capture": unsup(
+        "Cassian Gate runs tcpdump in the node's launcher container, and the SONiC launcher has no tcpdump, so nothing "
+        "would be captured"
+    ),
+    "networks": unsup(
+        "Cassian Gate renders no networks entry on a SONiC node; the guest advertises the node's own loopback by itself, "
+        "so only that entry is accepted"
+    ),
+    "route_maps": unsup("Cassian Gate renders no route map on a SONiC node"),
+    "ospf": unsup("OSPF on SONiC is not supported in this release"),
+    "static_routes": unsup("Cassian Gate renders no static route on a SONiC node"),
+    "capture_config": unsup("the command reads only frr, nft-fw and host nodes"),
+    # §4.5-g WI-15 (amendment 02; 45G-S15-R1; REQ-45G-56; BR-27): an EVPN leaf's own `bgp.neighbors`, and an `asn` other
+    # than the fabric's, read by the same helper. One reason for both: `_render_evpn_participant` renders neither.
+    "fabric_leaf_bgp": unsup(
+        "Cassian Gate builds a fabric leaf's BGP from the fabric alone: the fabric's AS number, and a session with each "
+        "peer the fabric gives it"
+    ),
 }
 
 
@@ -406,7 +453,8 @@ def gen_node_config(
     receives. REQ-45C-2 core adds DEVICE_METADATA.localhost.bgp_asn and
     BGP_NEIGHBOR when the node declares `asn` / `bgp.neighbors`. REQ-45C-2's
     `networks` clause and REQ-45C-3 do NOT land here -- neither has a measured
-    rendering target on sonic-vm:202405.
+    rendering target on sonic-vm:202405. Validation refuses what is not rendered
+    on a generated node (§4.5-g WI-14; REQ-45G-53).
 
     Overlay discipline (REQ-45C-44a): carries ONLY Cassian-declared tables and
     NEVER authors `PORT`, `hwsku`, `platform` or `mac` -- those originate in the
@@ -472,7 +520,8 @@ def gen_node_config(
     # DEVICE_METADATA.localhost.bgp_asn and neighbours in BGP_NEIGHBOR keyed by
     # peer IP with string values. `networks` and `route_maps` are NOT rendered
     # here: neither has a measured target on this image, and both are carved to
-    # a founder-reserved question (route-maps: BL-P2-4.5c-55).
+    # a founder-reserved question (route-maps: BL-P2-4.5c-55). Validation refuses
+    # both on a generated node, the own loopback apart (§4.5-g WI-14; BR-24).
     asn_raw = node.get("asn")
     if asn_raw is not None:
         try:
@@ -3386,6 +3435,9 @@ def candidate_validate(file: "Path", node_d: dict) -> None:
             "on a generated node the platform owns the PORT table and "
             "DEVICE_METADATA.localhost hwsku, platform and mac; the guest's own "
             "values are kept",
+            # §4.5-g WI-15 (REQ-45G-57; T-24): an EVPN leaf cannot be preconfigured, so the text does not offer it. This
+            # leg is given the node alone, so it goes by the node's role (amendment 02 §3, row 6).
+            "remove it" if node_d.get("role") == "leaf" else
             "remove it, or set sonic_mode: preconfigured and supply a complete "
             "config_db.json",
         )

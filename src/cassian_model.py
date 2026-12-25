@@ -313,6 +313,30 @@ def nos_wait_for_bgp_rejection(ntype: str) -> "str | None":
     )
 
 
+def nos_vm_node_refusal(node: "dict[str, Any] | None", token: str) -> "str | None":
+    """Reason a vm-runtime node refuses `token`, or None (§4.5-g WI-14; REQ-45G-51 to -54; BR-23).
+
+    The answer is the node's provider's own declaration, read through
+    `capability_for`: None when it declares the token implemented, else its
+    message -- a generated one for a token it does not declare (deny-by-default).
+    A node whose resolved runtime is not `vm` is not asked: container providers do
+    not declare these tokens, so the same read would refuse them.
+
+    Returns the reason ONLY; the caller supplies its own context, as for
+    `nos_wait_for_bgp_rejection`.
+    """
+    if not isinstance(node, dict) or str(node.get("runtime") or "").strip().lower() != "vm":
+        return None
+    ntype = str(node.get("type") or "").strip().lower()
+    provider = NOS_PROVIDERS.get(ntype)
+    if provider is None:
+        return f"no NOS provider is registered for node type {ntype!r}"
+    declared = capability_for(provider, token)
+    if declared.state == CAP_IMPL:
+        return None
+    return declared.message or f"node type {ntype!r} does not implement {token}"
+
+
 # -------------------------
 # Input adapters (read-only, advisory-only)
 # -------------------------
@@ -2243,6 +2267,31 @@ builtin_invariant_packs = {
             }
         ],
     },
+    # §4.5-g WI-8 (REQ-45G-3; R-6; BR-20): the SONiC base pack, on the nodes of
+    # contrib/topologies/sonic-proof/ (lab probe record 01 §3.4, E-3).
+    "sonic-bgp-base": {
+        "pack_id": "sonic-bgp-base",
+        "invariants": [
+            {
+                "name": "s1_advertises_loopback_to_r1",
+                "kind": "invariant",
+                "type": "route_advertised_to",
+                "node": "s1",
+                "peer": "r1",
+                "prefix": "192.0.2.95/32",
+                "expect": "pass",
+            },
+            {
+                "name": "s1_not_advertising_unused",
+                "kind": "invariant",
+                "type": "route_not_advertised_to",
+                "node": "s1",
+                "peer": "r1",
+                "prefix": "203.0.113.95/32",
+                "expect": "pass",
+            },
+        ],
+    },
 }
 
 supported_pack_invariant_types = {
@@ -2267,6 +2316,13 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
     - fail fast if both kind and type are present in a test
     """
     resolved = yaml.safe_load(yaml.safe_dump(topo))  # simple deep copy
+
+    # §4.5-g WI-15 (REQ-45G-56, -57): the fabric as declared, for a SONiC leaf's checks in the node loop. Its shape is
+    # `_validate_fabric_evpn_presence_only`'s to refuse.
+    _fab = resolved.get("fabric")
+    _fab_evpn = _fab.get("evpn") if isinstance(_fab, dict) else None
+    if not isinstance(_fab_evpn, dict) or _fab_evpn.get("enabled", True) is not True:
+        _fab_evpn = None
 
     # ----------------------------
     # 0a) Normalize node runtime (resolved output must be explicit)
@@ -2310,10 +2366,14 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
         if ntype == "sonic-vm":
             _sm_raw = n.get("sonic_mode")
             sonic_mode = str(_sm_raw or "generated").strip().lower()
+            # §4.5-g WI-15 (45G-S15-R1; REQ-45G-57; BR-29; T-24): a SONiC leaf of `fabric.evpn` is generated only
+            # (§4.5-e rule B15), so no refusal below offers it the other mode.
+            _fabric_leaf = _fab_evpn is not None and n.get("role") == "leaf"
             if sonic_mode not in ("generated", "preconfigured"):
+                _modes = "'generated' on a leaf of 'fabric.evpn'" if _fabric_leaf else "'generated' or 'preconfigured'"
                 die(
                     f"Topology invalid: node '{n.get('name')}': "
-                    f"sonic_mode must be 'generated' or 'preconfigured' "
+                    f"sonic_mode must be {_modes} "
                     f"(got {_sm_raw!r})",
                     code=2,
                 )
@@ -2323,6 +2383,14 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
             _cfg_declared = _cfg_raw is not None and str(_cfg_raw).strip() != ""
 
             if sonic_mode != "preconfigured":
+                if _cfg_declared and _fabric_leaf:
+                    die(
+                        f"Topology invalid: node '{n.get('name')}': "
+                        f"sonic_config_db is declared on a leaf of "
+                        f"'fabric.evpn', whose configuration Cassian Gate "
+                        f"generates. Remove sonic_config_db.",
+                        code=2,
+                    )
                 if _cfg_declared:
                     die(
                         f"Topology invalid: node '{n.get('name')}': "
@@ -2331,6 +2399,71 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                         f"to supply that artifact, or remove sonic_config_db.",
                         code=2,
                     )
+
+                # §4.5-g WI-14 (amendment 01; 45G-S13-R4, 45G-S14-R2, -R3; REQ-45G-53; BR-23, BR-24; T-17): a routing key
+                # Cassian Gate does not render on this node is refused, never dropped in silence (v8 L203). The reason is
+                # the provider's, by the token. An absent or empty key declares nothing. A networks entry is admitted only
+                # as the node's own loopback, compared as a network. A preconfigured node is not read here: its file is the
+                # configuration. The first offender is named, in this order (D20).
+                _rk_bgp = n.get("bgp") if isinstance(n.get("bgp"), dict) else {}
+                if _fabric_leaf:
+                    # §4.5-g WI-15 (amendment 02; 45G-S15-R1, -R6; DC v2.1 §2; REQ-45G-56; BR-27, BR-28; T-22, T-23): a
+                    # fabric leaf's BGP is rendered from the fabric alone, so its own neighbours, and an asn that is not
+                    # the fabric's, are refused, never dropped in silence. Read before the keys below (D22).
+                    _fl_asn, _fl_own = _fab_evpn.get("asn"), n.get("asn")
+                    try:
+                        _fl_same = int(str(_fl_own).strip()) == int(str(_fl_asn).strip())
+                    except ValueError:
+                        _fl_same = False
+                    _fl_why = nos_vm_node_refusal(n, "fabric_leaf_bgp")
+                    for _fl_key, _fl_val, _fl_fix in (
+                        ("bgp.neighbors", _rk_bgp.get("neighbors"), "declare that session on a node outside the fabric"),
+                        (f"asn: {_fl_own}", None if _fl_same else _fl_own, f"give the fabric's, {_fl_asn}"),
+                    ):
+                        if _fl_why is None or _fl_val is None or str(_fl_val).strip() in ("", "[]", "{}"):
+                            continue
+                        die(
+                            f"Topology invalid: node '{n.get('name')}': '{_fl_key}' is refused on a '{ntype}' node that is "
+                            f"a leaf of 'fabric.evpn'. Why: {_fl_why}. Valid: remove it, or {_fl_fix}.",
+                            code=2,
+                        )
+                _rk_nbrs = _rk_bgp.get("neighbors") if isinstance(_rk_bgp.get("neighbors"), list) else []
+                _rk_nets = n.get("networks")
+                _rk_rid = str(n.get("router_id") or "").strip()
+                _rk_keys = [("bgp.route_maps", "route_maps", _rk_bgp.get("route_maps"))]
+                for _rk_i, _rk_nbr in enumerate(_rk_nbrs, start=1):
+                    _rk_af = _rk_nbr.get("ipv4_unicast") if isinstance(_rk_nbr, dict) else None
+                    if isinstance(_rk_af, dict):
+                        _rk_keys.append(
+                            (f"bgp.neighbors[{_rk_i}].ipv4_unicast.route_map_in", "route_maps", _rk_af.get("route_map_in"))
+                        )
+                _rk_keys += [(_rk_k, _rk_k, n.get(_rk_k)) for _rk_k in ("ospf", "static_routes")]
+                _rk_keys += [
+                    (f"networks: {_rk_net}", "networks", _rk_net)
+                    for _rk_net in (_rk_nets if isinstance(_rk_nets, list) else [_rk_nets])
+                ]
+                for _rk_key, _rk_token, _rk_val in _rk_keys:
+                    if _rk_val is None or str(_rk_val).strip() in ("", "[]", "{}"):
+                        continue
+                    _rk_valid = "remove it." if _fabric_leaf else (
+                        "remove it, or set sonic_mode: preconfigured and supply the node's complete config_db.json."
+                    )
+                    if _rk_token == "networks":
+                        try:
+                            if ipaddress.IPv4Network(str(_rk_val).strip()) == ipaddress.IPv4Network(f"{_rk_rid}/32"):
+                                continue
+                        except ValueError:
+                            pass  # not a network, or no router_id: not the node's own loopback
+                        _rk_valid = (
+                            f"list only the node's own loopback, {_rk_rid or '<router_id>'}/32, or {_rk_valid}"
+                        )
+                    _rk_why = nos_vm_node_refusal(n, _rk_token)
+                    if _rk_why is not None:
+                        die(
+                            f"Topology invalid: node '{n.get('name')}': '{_rk_key}' is refused on a '{ntype}' node whose "
+                            f"configuration Cassian Gate generates. Why: {_rk_why}. Valid: {_rk_valid}",
+                            code=2,
+                        )
             else:
                 if not _cfg_declared:
                     die(
@@ -3465,26 +3598,44 @@ def resolve_topology(topo: dict, topo_path: "Path | None" = None) -> dict:
                 def _eig_impl(_tok, _p=_eig_prov):
                     return _p is not None and capability_for(_p, _tok).state == CAP_IMPL
 
-                if _eig_impl(_eig_token):
+                # §4.5-g WI-12 (BR-16; R-1, R-2; REQ-45G-42, -43): a tcp source is admitted when the provider declares
+                # tcp or its source-role token tcp_src implemented, a tcp destination only when it declares tcp, and
+                # every other reference by its own token, as before.
+                _eig_src_ok = _eig_impl("tcp") or _eig_impl("tcp_src")
+                if _eig_impl(_eig_token) or (_eig_kind == "tcp" and _eig_field == "src" and _eig_src_ok):
                     continue
+                # §4.5-g WI-12 (T-5, BR-17; R-7; REQ-45G-44): one message with DC §13's (a) what was wrong, (b) where in
+                # the input, as the test and the field as the operator wrote it (the alias the backfill read, else the
+                # field), and (c) what would be valid; the reason is the provider's own message for the token, or a
+                # generated one for a token it does not declare; the refused lists derive from its declarations, tcp
+                # read as a destination-only refusal where the type admits a tcp source.
+                _eig_wrote = next(
+                    (_a for _a in (("node", "on", "from") if _eig_field == "src" else ("to",))
+                     if _a in t and str(t.get(_a) or "").strip() == _eig_name),
+                    _eig_field,
+                )
+                _eig_decl = _eig_prov.capabilities.get(_eig_token) if _eig_prov is not None else None
+                _eig_why = (
+                    _eig_decl.message if _eig_decl is not None and _eig_decl.message
+                    else f"node type {_eig_ntype!r} does not implement {_eig_token}"
+                )
                 _eig_def_kinds = [
-                    _k for _k in _eig_set if _k != "invariant" and not _eig_impl(_k)
+                    "tcp to a node of this type" if _k == "tcp" and _eig_src_ok else _k
+                    for _k in _eig_set if _k != "invariant" and not _eig_impl(_k)
                 ]
                 _eig_def_types = [_ty for _ty in _INVARIANT_TYPES if not _eig_impl(_ty)]
+                _eig_art = "an" if _eig_kind[:1] in ("a", "e", "i", "o", "u") else "a"
+                _eig_of = f" of type {_eig_token!r}" if _eig_kind == "invariant" else ""
+                _eig_role = (
+                    f"; a {_eig_ntype!r} node may be the test's src"
+                    if _eig_kind == "tcp" and _eig_field == "dst" and _eig_src_ok else ""
+                )
                 die(
-                    f"{_eig_ctx}: {_eig_kind} test references {_eig_field} node "
-                    f"{_eig_name!r}, whose resolved runtime is 'vm'; running a "
-                    f"{_eig_kind} test against a vm-runtime node is NOT SUPPORTED in "
-                    f"this release. Container exec reaches the vrnetlab launcher "
-                    f"container, not the guest NOS, so the verdict would describe the "
-                    f"wrong entity. Valid: give {_eig_field} a node whose resolved "
-                    f"runtime is 'container'. vm-runtime nodes support lifecycle "
-                    f"(up/status/down), node readiness, ping tests (executed against "
-                    f"the guest), and each test kind and invariant type their NOS "
-                    f"provider declares implemented; on node type {_eig_ntype!r} the "
-                    f"deferred ones, derived from its provider's capability "
-                    f"declarations, are: tests {', '.join(_eig_def_kinds) or 'none'}; "
-                    f"invariant types {', '.join(_eig_def_types) or 'none'} "
+                    f"{_eig_ctx}: {_eig_art} {_eig_kind} test{_eig_of} has '{_eig_wrote}: {_eig_name}', and "
+                    f"{_eig_name!r} is a vm-runtime node of type {_eig_ntype!r}; this is refused. Why: {_eig_why}. "
+                    f"Valid: give '{_eig_wrote}' a node whose resolved runtime is 'container'{_eig_role}. "
+                    f"Node type {_eig_ntype!r} refuses, per its provider's declarations: tests "
+                    f"{', '.join(_eig_def_kinds) or 'none'}; invariant types {', '.join(_eig_def_types) or 'none'} "
                     f"(DC v2.1 §10, 'Model vs runtime backend')."
                 )
 

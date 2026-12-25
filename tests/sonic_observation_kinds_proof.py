@@ -569,14 +569,17 @@ try:
     # further IMPL token without a collect handler reds this check for review.
     _impl_toks = {tok for tok, d in S.SONIC_PROVIDER.capabilities.items() if d.state == CAP_IMPL}
     # Addendum 01 rule B26 (packet 8; REQ-45E-76): strict again, with no EVPN exception.
+    # §4.5-g WI-12 (H-5; PO-19): tcp_src is a token the vm-node gate reads and no handler collects -- a tcp test
+    # from a sonic-vm node runs by the engine's guest probe, not by collect -- so it joins the set by name.
     check("K-CAP every handler has an IMPL token (the three H1-b3 route handlers declared in "
           "script 2b-i, Decision 2 of 2026-10-05; the two H1-b2 handlers and rule B26's five EVPN handlers "
           "included); IMPL tokens without a handler are exactly the §4.5-c legs gen_node_config, provision and the "
-          "§4.5-d status legs status_bgp_summary, status_routes",
+          "§4.5-d status legs status_bgp_summary, status_routes, and §4.5-g's tcp_src (read by the gate only)",
           set(S._SONIC_COLLECT_HANDLERS) <= _impl_toks
           and set(ADV_KINDS) <= _impl_toks
           and _impl_toks - set(S._SONIC_COLLECT_HANDLERS) == {"gen_node_config", "provision",
-                                                              "status_bgp_summary", "status_routes"})
+                                                              "status_bgp_summary", "status_routes",
+                                                              "tcp_src"})
     check("K-CAP rule B26: SONiC's EVPN tokens are exactly the five of REQ-45E-76, each IMPL with a handler; "
           "evpn_mac_route_valid and ospf_neighbor_up stay undeclared (row 76)",
           {tok for tok in S.SONIC_PROVIDER.capabilities if tok.startswith("evpn")} == set(EVPN_B26)

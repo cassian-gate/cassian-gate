@@ -94,7 +94,8 @@ from cassian_candidate import (
 )
 from cassian_two_run import _cmd_test_two_run
 from cassian_runtime_container import _normalize_prefix, verify_lab_ready, verify_sonic_vm_ready
-from cassian_model import build_node_links, fabric_evpn_session_set
+from cassian_model import build_node_links, fabric_evpn_session_set, node_runtime_map  # §4.5-g T-1: the model-homed {node: runtime} map (PBE-1b-9)
+from cassian_model import nos_vm_node_refusal  # §4.5-g WI-14: the model-homed refusal reason (PBE-1b-9)
 from cassian_tests import (
     ensure_nc,
     node_first_ipv4,
@@ -887,11 +888,15 @@ def cmd_doctor(args: argparse.Namespace) -> None:
 
     # Advisory: VM-runtime (sonic-vm) environment -- additive, lab-free (REQ-45a-12).
     # Appear on every host; all ADVISORY (⚠ if absent), never gate-critical: the
-    # image is pullable, and KVM / a recent containerlab matter only for vm-runtime
-    # labs. No new critical check -> exit semantics unchanged. Fixed order.
-    _sonic_vm_image = "ghcr.io/cassian-gate/sonic-vm:202405"
+    # image, KVM and a recent containerlab matter only for vm-runtime labs. No new
+    # critical check -> exit semantics unchanged. Fixed order.
+    # §4.5-g T-4 (G-LD-8 (a); REQ-45G-30): the image is the SONiC provider's default,
+    # read from the provider registry as the FRR line's is: the reference a sonic-vm
+    # node with no `image:` resolves to, and the one the missing-image refusal
+    # (_assert_vm_images_present) names for it. The product pulls nothing: "present".
+    _sonic_vm_image = nos_default_image("sonic-vm")
     _sonic_vm_present = _run_ok(["docker", "image", "inspect", _sonic_vm_image]) if docker_cli else False
-    checks.append((f"sonic-vm image present-or-pullable ({_sonic_vm_image})", _sonic_vm_present, "advisory"))
+    checks.append((f"sonic-vm image present ({_sonic_vm_image})", _sonic_vm_present, "advisory"))
     checks.append(("KVM available (/dev/kvm)", _run_ok(["test", "-e", "/dev/kvm"]), "advisory"))
     checks.append(("containerlab version reports", _run_ok(["containerlab", "version"]) if clab else False, "advisory"))
 
@@ -2423,13 +2428,27 @@ def cmd_vty(args: argparse.Namespace) -> None:
             _vty_topo = {}
         _vty_ntype = _nos_ntype(_vty_topo, node)
         if _vty_ntype and _vty_ntype != "frr":
+            if node_runtime_map(_vty_topo).get(node) == "vm":
+                # §4.5-g T-1 (REQ-45G-26; BR-5): on a vm-runtime node container exec reaches the
+                # vrnetlab launcher container, not the NOS, so the refusal does not offer it; it
+                # names the door to the NOS, in the form `cassian up` prints (cmd_up's UX-1 hint).
+                # A container node keeps the shipped text.
+                _vty_next = (
+                    f"  {node} is a VM-runtime node: 'cassian exec' reaches its launcher container, "
+                    "not the NOS.\n"
+                    f"  Reach the NOS with: ssh admin@{rt.node_id(lab, node)}"
+                )
+            else:
+                _vty_next = (
+                    f'  Run: cassian exec {lab} {node} "{command}"   '
+                    "(NOS-agnostic, allow-listed)"
+                )
             die(
                 f"ERROR: 'cassian vty' is an FRR vtysh shortcut; node '{node}' "
                 f"is type '{_vty_ntype}', not 'frr'.\n"
                 "Supported: frr nodes only.\n"
                 "Next:\n"
-                f'  Run: cassian exec {lab} {node} "{command}"   '
-                "(NOS-agnostic, allow-listed)",
+                + _vty_next,
                 code=2,
             )
 
@@ -3340,7 +3359,22 @@ def cmd_run(args: argparse.Namespace) -> None:
                 try:
                     topo_resolved = _load_resolved_topology_or_die(lab_name)
                     rt = get_runtime(topo_resolved)
-                    _capture_config_run_exploration(rt, lab=lab_name)
+                    capture_manifest = _capture_config_run_exploration(rt, lab=lab_name)
+                    # §4.5-g WI-14 (45G-S13-R5, 45G-S14-R4; REQ-45G-54; BR-26; T-18): name each node the capture skipped,
+                    # and why, in the manifest's order. Output only: no verdict, exit code or manifest byte depends on it.
+                    # A vm-runtime node's reason is its provider's; the other type skipped, `linux`, has no provider.
+                    declared_nodes = {
+                        str(_n.get("name")): _n for _n in (topo_resolved.get("nodes") or []) if isinstance(_n, dict)
+                    }
+                    for _row in json.loads(capture_manifest.read_text(encoding="utf-8")).get("nodes") or []:
+                        if _row.get("status") != "skipped":
+                            continue
+                        _why = nos_vm_node_refusal(declared_nodes.get(str(_row.get("node"))), "capture_config")
+                        print(
+                            f"NOTE: --capture-config captured nothing from node '{_row.get('node')}' "
+                            f"(type '{_row.get('node_type')}'): "
+                            f"{_why or 'the command reads only frr, nft-fw and host nodes'}."
+                        )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
                     if isinstance(code, str):
@@ -3822,7 +3856,9 @@ class _PrecheckRecord:
 # connect exits 255. The exit status alone cannot tell them apart, so the probe's own
 # preconditions are checked first, and an exit status outside the tool's range, or a node that
 # stopped, is never read as the network's answer. Verdict fail regardless of expect.
-_PROBE_EXIT_CODES = {"ping": (0, 1, 2), "nc": (0, 1)}
+# §4.5-g WI-12 (H-2; REQ-45G-46): the guest tcp probe's own exits; each is an answer only with its class's line.
+_PROBE_EXIT_CODES = {"ping": (0, 1, 2), "nc": (0, 1), "python3": (0, 10, 11, 12)}
+_TCP_GUEST_CLASSES = {0: "connected", 10: "refused", 11: "timed_out", 12: "os_error"}
 
 
 def _probe_addrs(text: str) -> set:
@@ -3884,6 +3920,47 @@ def _probe_exit_unexplained(rt, lab: str, node: str, tool: str, cp):
     except Exception as e:
         return f"cannot tell whether node {node!r} is running ({e})"
     return None
+
+
+# §4.5-g WI-12 (REQ-45G-42, -46; H-2; LD-7, LD-8): the tcp probe run on a vm guest, which has no nc. The engine
+# passes it to `python3 -c` with the destination, the port and the window as arguments, so nothing is written on
+# the guest. Its exits and its last stdout line are the table of the handover's section 7, measured as they arrive
+# through rt.exec on a sonic-vm guest before any proof pinned them (lab probe record 04, 2026-12-20).
+_TCP_GUEST_PROBE = (
+    'import socket, sys\n'
+    'host, port, window = sys.argv[1], int(sys.argv[2]), float(sys.argv[3])\n'
+    'try:\n'
+    '    socket.create_connection((host, port), timeout=window).close()\n'
+    '    cls, rc = "connected", 0\n'
+    'except ConnectionRefusedError:\n'
+    '    cls, rc = "refused", 10\n'
+    'except (socket.timeout, TimeoutError):\n'
+    '    cls, rc = "timed_out", 11\n'
+    'except OSError:\n'
+    '    cls, rc = "os_error", 12\n'
+    'print("cassian-tcp-probe: " + cls, flush=True)\n'
+    'sys.exit(rc)\n'
+)
+
+
+def _tcp_guest_class(cp):
+    """§4.5-g WI-12 (BR-15): the guest probe's class when its exit is one of its four and its last non-empty stdout
+    line is that exit's line, else None, which is never an answer. Read from stdout: on a sonic-vm node the ssh
+    transport writes its own lines to stderr (_probe_last_stderr)."""
+    lines = [ln.strip() for ln in (getattr(cp, "stdout", "") or "").splitlines() if ln.strip()]
+    cls = _TCP_GUEST_CLASSES.get(getattr(cp, "returncode", None))
+    return cls if cls is not None and lines and lines[-1] == "cassian-tcp-probe: " + cls else None
+
+
+def _tcp_guest_unexplained(rt, lab: str, node: str, cp):
+    """§4.5-g WI-12 (BR-15; T-7): after a guest probe that gave no `connected` answer, why it is not the network's
+    answer, or None. An exit outside its four, a node that stopped, or an exit whose last stdout line is not that
+    exit's line is never read as "not connected"."""
+    why = _probe_exit_unexplained(rt, lab, node, "python3", cp)
+    if why is None and _tcp_guest_class(cp) is None:
+        lines = [ln.strip() for ln in (getattr(cp, "stdout", "") or "").splitlines() if ln.strip()]
+        why = f"the probe exited {getattr(cp, 'returncode', None)} but said '{lines[-1] if lines else ''}'"
+    return why
 
 
 def _probe_declared_addrs(topo, node: str) -> set:
@@ -3974,9 +4051,10 @@ def cmd_test(args: argparse.Namespace) -> None:
     - Opt-in scenarios:
         * cassian test --scenario <id>
         * cassian test --all-scenarios
-    When a scenario is requested, cmd_test executes declared steady-state tests first,
-    then executes the requested scenario(s).
-      Scenario steps call existing atomic tests via `run: <test_name>`.
+    When a scenario is requested, cmd_test executes the requested scenario(s) in place of
+    the declared steady-state tests: a declared test runs only when a scenario step names it
+    (`run: <test_name>`), and the global control-plane precheck runs only with
+    --precheck-controlplane.
 
     Hard guardrail:
       If scenarios are requested, validate ALL scenario run refs up-front and FAIL FAST
@@ -5650,9 +5728,20 @@ def cmd_test(args: argparse.Namespace) -> None:
         # S1D2-S25-R1/-R2 (WI-16, F-S1D2-C3-8): the last answered attempt's reason when its answer
         # did not come through the lab; such an attempt is not a success, and the window goes on.
         _egress = [None]
+        # §4.5-g WI-12 (REQ-45G-42, -46, -47; LD-1, LD-2, LD-8): a vm guest has no nc, so the source's resolved
+        # runtime selects the guest probe, passed as arguments; its class on the last attempt is evidence only.
+        _guest = node_runtime_map(topo).get(src) == "vm"
+        _tool = "python3" if _guest else "nc"
+        _class = [None]
 
         def attempt():
-            cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
+            if _guest:
+                cp = rt.exec(lab, src, ["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port), "2"], check=False)
+                _class[0] = _tcp_guest_class(cp)
+                if _class[0] != "connected":
+                    return False, cp
+            else:
+                cp = rt.exec(lab, src, ["sh", "-lc", f"nc -z -w 2 {dst_ip} {port}"], check=False)
             if cp.returncode == 0 and expected == "pass":
                 _egress[0] = _probe_egress_unusable(rt, lab, src, dst_ip, topo)
                 if _egress[0] is not None:
@@ -5661,7 +5750,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
         start = time.time()
         # WI-13 (F-S1D2-C3-5): a probe that cannot run is not the network's answer.
-        _unusable = _probe_unusable(rt, lab, src, "nc")
+        _unusable = _probe_unusable(rt, lab, src, _tool)
         if _unusable is not None:
             ok, last_cp, attempts, dur_ms = False, None, 0, 0
         elif expected == "pass" and timeout_s > 0:
@@ -5671,7 +5760,8 @@ def cmd_test(args: argparse.Namespace) -> None:
             attempts = 1
             dur_ms = int((time.time() - start) * 1000)
         if _unusable is None and not ok:
-            _unusable = _probe_exit_unexplained(rt, lab, src, "nc", last_cp)
+            _unusable = (_tcp_guest_unexplained(rt, lab, src, last_cp) if _guest
+                         else _probe_exit_unexplained(rt, lab, src, "nc", last_cp))
         _from_outside = _unusable is None and not ok and _egress[0] is not None
         if _from_outside:
             _unusable = _egress[0]
@@ -5691,7 +5781,9 @@ def cmd_test(args: argparse.Namespace) -> None:
             expected=expected,
             observed=observed,
             verdict=verdict,
-            evidence={"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})},
+            evidence=({"cmd": "python3 tcp probe",
+                       **({"read_unusable": _unusable} if _unusable is not None else {"probe_class": _class[0]})}
+                      if _guest else {"cmd": "nc -z", **({"read_unusable": _unusable} if _unusable is not None else {})}),
             duration_ms=dur_ms,
             error=(f"tcp probe unusable on {src}: {_unusable}; {_end} is never read as reachable"
                    if _from_outside
@@ -6030,8 +6122,9 @@ def cmd_test(args: argparse.Namespace) -> None:
     def _evpn_session_peer_ips(src: str, peer: str) -> set:
         # §4.5-e addendum 01, rule B27 (REQ-45E-85; ruling 45E-S23-R2): the request's peer_ips for an
         # evpn_bgp_session_up check, derived once. _evaluate_invariant_attempt passes them in the request,
-        # and run_invariant_test's failed-check payload reads them for its second match arm. The loop below
-        # is the EVPN branch's own, moved byte for byte (its indentation included).
+        # and run_invariant_test's failed-check payload reads them for its second match arm. `ipv4` follows
+        # `endpoints` (cassian_model.build_node_links), so the peer's address is the one at the peer's own
+        # position, whichever endpoint the link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38).
             peer_ips: set = set()
             for link in (topo.get("links") or []):
                 endpoints = list(link.get("endpoints") or [])
@@ -6046,7 +6139,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                     ips = list(link.get("ipv4") or [])
                     if len(ips) >= 2:
                         try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
+                            peer_ips.add(str(ipaddress.ip_interface(ips[1]).ip))
                         except Exception:
                             pass
                 elif b_node == src and a_node == peer:
@@ -6699,6 +6792,37 @@ def cmd_test(args: argparse.Namespace) -> None:
 
         start = time.time()
 
+        # §4.5-g WI-16 (REQ-45G-61; BR-32; rows BL-P2-4.5c-248, -251's IPv6 half and -252): these six types read
+        # IPv4 BGP only. An IPv6 prefix is a collection failure that names IPv6 as unsupported, whatever `expect`
+        # says, as route_present's is. It is decided here, before any read, so that no answer is read for it.
+        if inv_type in ("route_advertised_to", "route_not_advertised_to", "bgp_community", "bgp_as_path",
+                        "bgp_med_equals", "bgp_localpref_equals"):
+            _raw_prefix = str(t.get("prefix") or "").strip()
+            try:
+                _is_v6 = ipaddress.ip_network(_raw_prefix, strict=False).version == 6
+            except ValueError:
+                _is_v6 = False
+            if _is_v6:
+                _reason = f"IPv6 prefix unsupported on {_nos_ntype(topo, src)} (IPv4 BGP read only)"
+                _v6_meta = {"type": inv_type, "prefix": _raw_prefix}
+                if inv_type in ("route_advertised_to", "route_not_advertised_to"):
+                    _v6_meta["peer"] = str(t.get("peer") or "").strip()
+                _v6_error = f"{inv_type} collection failed on '{src}': {_reason}"
+                record_fn(
+                    name=test_name,
+                    kind="invariant",
+                    src=src,
+                    dst="",
+                    expected=expected,
+                    observed="fail",
+                    verdict="fail",
+                    duration_ms=int((time.time() - start) * 1000),
+                    error=_v6_error,
+                    evidence={"cmd": "", "rc": None, "parse_error": _reason, "read_unusable": _reason},
+                    meta=_v6_meta,
+                )
+                return "fail"
+
         if inv_type == "evpn_bgp_session_up":
             peer = str(t.get("peer") or "").strip()
             if not peer:
@@ -7111,18 +7235,17 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             observed_state_payload = None
             if verdict == "fail":
-                if inv_type == "route_present":
-                    routes_value: list = []
-                else:
-                    routes_value = [
-                        {
-                            "prefix": norm_prefix,
-                            "next_hop": "",
-                            "protocol": "",
-                            "metric": None,
-                            "as_path": "",
-                        }
-                    ] if present else []
+                # §4.5-g WI-16 (REQ-45G-59): `routes` holds the prefix exactly when the read found it, for both
+                # types and under either `expect`: a failed must-not on route_present shows the route it found.
+                routes_value: list = [
+                    {
+                        "prefix": norm_prefix,
+                        "next_hop": "",
+                        "protocol": "",
+                        "metric": None,
+                        "as_path": "",
+                    }
+                ] if present else []
                 observed_state_payload = {
                     "type": inv_type,
                     "prefix": norm_prefix,
@@ -9698,23 +9821,29 @@ def cmd_test(args: argparse.Namespace) -> None:
                     raise ValueError("wait_for tcp: port must be in range 1..65535")
 
                 dst_ip = resolve_dst_to_ip(topo, to.strip())
-                ensure_nc(rt, lab, str(src).strip())
+                # §4.5-g WI-12 (REQ-45G-45; H-4; LD-1): a vm guest has no nc; it takes the guest probe and its answer
+                # rule, in the step's own per-attempt window.
+                _guest = node_runtime_map(topo).get(str(src).strip()) == "vm"
+                if not _guest:
+                    ensure_nc(rt, lab, str(src).strip())
 
                 # WI-13 (F-S1D2-C3-5): a probe that cannot run fails the step, whatever expect says.
-                _unusable = _probe_unusable(rt, lab, str(src).strip(), "nc")
+                _unusable = _probe_unusable(rt, lab, str(src).strip(), "python3" if _guest else "nc")
                 if _unusable is not None:
                     raise ValueError(f"wait_for tcp: probe unusable: {_unusable}")
                 # Deterministic connect check; attempt timeout is explicit via -w
                 cp = rt.exec(
                     lab,
                     str(src).strip(),
-                    ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"],
+                    (["python3", "-c", _TCP_GUEST_PROBE, str(dst_ip), str(port_i), str(per_attempt_timeout_s)] if _guest
+                     else ["sh", "-lc", f"nc -z -w {per_attempt_timeout_s} {dst_ip} {port_i}"]),
                     check=False,
                 )
                 last_cp = cp
-                tcp_ok = (cp.returncode == 0)
+                tcp_ok = (_tcp_guest_class(cp) == "connected") if _guest else (cp.returncode == 0)
                 if not tcp_ok:
-                    _unusable = _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp)
+                    _unusable = (_tcp_guest_unexplained(rt, lab, str(src).strip(), cp) if _guest
+                                 else _probe_exit_unexplained(rt, lab, str(src).strip(), "nc", cp))
                     if _unusable is not None:
                         raise ValueError(f"wait_for tcp: probe unusable: {_unusable}")
                 elif expected == "pass":
@@ -9724,7 +9853,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 last_obs = "pass" if tcp_ok else "fail"
                 last_evidence = {
-                    "cmd": "nc -z",
+                    "cmd": "python3 tcp probe" if _guest else "nc -z",
                     "dst_ip": str(dst_ip),
                     "port": int(port_i),
                     "last_rc": getattr(cp, "returncode", None),
@@ -10970,7 +11099,7 @@ def cmd_test(args: argparse.Namespace) -> None:
     results.setdefault("timing", {})["readiness"] = {"elapsed_ms": int(round((time.time() - _rd_t0) * 1000))}
 
     # =============================================================================
-    # 2.5) Candidate Config Apply (v1.5) - gate-only, atomic, evidenced
+    # 2.5) Candidate Config Apply (v1.5) - gate-only, every planned node attempted, evidenced
     # =============================================================================
     # IMPORTANT: this must run AFTER readiness and BEFORE any tests/scenarios.
     # Reuse normalized cand_dir + cand_plan from earlier fail-fast parse if present.
@@ -11011,6 +11140,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             # Always emit a per-node artifact for every attempted node.
             rec: dict[str, Any]
+            _refusal_reason = None  # REQ-45G-23: set only for a provider refusal, recorded below
             try:
                 # REQ-45F-14 / BR-16: the registry first. A provider whose candidate `apply` leg is
                 # wired is applied through it; deferred legs (FRR, nft-fw) keep the literal branches
@@ -11041,23 +11171,48 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "post_checks": [],
                     }
             except SystemExit as e:
-                rec = {
-                    "node": node,
-                    "node_type": str(ntype),
-                    "method": "exception",
-                    "input": {
-                        "source_path": str(src),
-                        "sha256": _sha256_file(src) if src.exists() else "",
-                    },
-                    "attempt": {
-                        "started_at_epoch_ms": int(time.time() * 1000),
-                        "duration_ms": 0,
-                    },
-                    "result": {"applied_ok": False, "exit_code": 1},
-                    "stdout": "",
-                    "stderr": _safe_stdio(str(e)),
-                    "post_checks": [],
-                }
+                # REQ-45G-23 (T-8; G-LD-7 (a)): a provider that refuses before its reload carries on the
+                # exception the five lines it wrote, its exit code and its candidate leg's own method; core
+                # records them, and the run's reason is their summary line. Any other SystemExit (the FRR
+                # and nft-fw branches, core's own send) keeps the shipped record.
+                _refusal = getattr(e, "cassian_refusal", None)
+                if isinstance(_refusal, dict) and isinstance(_refusal.get("text"), str) and _refusal.get("method"):
+                    _refusal_reason = (_refusal["text"].splitlines() or [""])[0]
+                    rec = {
+                        "node": node,
+                        "node_type": str(ntype),
+                        "method": str(_refusal["method"]),
+                        "input": {
+                            "source_path": str(src),
+                            "sha256": _sha256_file(src) if src.exists() else "",
+                        },
+                        "attempt": {
+                            "started_at_epoch_ms": int(time.time() * 1000),
+                            "duration_ms": 0,
+                        },
+                        "result": {"applied_ok": False, "exit_code": int(_refusal.get("exit_code", 2))},
+                        "stdout": "",
+                        "stderr": _safe_stdio(_refusal["text"]),
+                        "post_checks": [],
+                    }
+                else:
+                    rec = {
+                        "node": node,
+                        "node_type": str(ntype),
+                        "method": "exception",
+                        "input": {
+                            "source_path": str(src),
+                            "sha256": _sha256_file(src) if src.exists() else "",
+                        },
+                        "attempt": {
+                            "started_at_epoch_ms": int(time.time() * 1000),
+                            "duration_ms": 0,
+                        },
+                        "result": {"applied_ok": False, "exit_code": 1},
+                        "stdout": "",
+                        "stderr": _safe_stdio(str(e)),
+                        "post_checks": [],
+                    }
 
             _write_candidate_apply_artifact(lab, node, rec)
 
@@ -11065,7 +11220,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 failed.append(node)
 
                 # UX: capture a short “reason” for summary (prefer top-level stderr)
-                reason = (rec.get("stderr") or "").strip()
+                reason = _refusal_reason if _refusal_reason is not None else (rec.get("stderr") or "").strip()
                 if not reason:
                     # fall back to vtysh stderr if present
                     v = rec.get("vtysh_apply") or {}

@@ -50,6 +50,49 @@ Legs
               B27, REQ-45E-82): on an frr vantage, with the summary answered, the same three modes are a collection
               failure with the same reasons, under both expects; answered with the family negotiated, it is not
               (the cell's control).
+  V6 IPV6     §4.5-g WI-16 (rows BL-P2-4.5c-248, -251's IPv6 half and -252): the six check types whose reads are
+              IPv4 BGP reads, on frr and on sonic-vm, under both expects, over replies that differ, with an IPv6
+              prefix: a collection failure whose error and `read_unusable` name IPv6 as unsupported on that node
+              type, no read sent, no exit 2, the record's prefix the declared one, no observed_state, the absence
+              block rendered. The control is the same cell with an IPv4 prefix: a read is sent and nothing names
+              IPv6. Then the whole command: `cmd_test` in process on a mock lab, every such test declared, ends
+              with exit 1 and writes a results.json that holds each of them as failed. The other three types that take
+              a prefix, each with an IPv6 one: `route_present` and `route_absent` refuse it by name on both node types
+              and `route_prefix` on sonic-vm, no read sent; on frr, `route_prefix` reads IPv6 itself, and that read
+              is sent. And in a scenario: validation refuses an IPv6 prefix in each of the three wait types that
+              take one, on both node types, under both expects, and admits the same wait with an IPv4 prefix.
+  X2 EXIT 2   §4.5-g WI-16 (rows BL-P2-4.5c-251's IPv4 half, BL-P2-S1D2-53 and -58; the limitations page's sentence):
+              what stays a stop at exit 2 on a sonic-vm node, with an IPv4 prefix. `bgp_med_equals` and
+              `bgp_localpref_equals` on a missing route and on a route without the value, `route_advertised_to` and
+              `route_not_advertised_to` on a JSON reply without a list of advertised routes, the guest's captured
+              reply for a peer that is not its neighbour among them: each stops the evaluation, and the whole command
+              ends with exit 2 and writes no results.json. The control is an answer that holds the value, or the
+              list: a verdict. If one of these becomes a failed record, the page's sentence changes with it.
+  X3 EVERY READ §4.5-g WI-17 (T-36; the limitations page's "Other stops of that kind"; rows BL-P2-4.5c-251,
+              BL-P2-S1D2-45 and -53): every check that reads routing state on a sonic-vm node, each read it makes
+              failed in turn with the reads before it answered: the command fails; it prints nothing; it prints
+              something that is not JSON. Each is driven with what it looks for there and with it not there, because
+              the two MAC checks send their text read only when the JSON reply lacks the route. The cells that stop
+              the run are exactly X3_STOPS, and every other cell is a failed record under both expects, but for
+              X3_NO_ROUTE: that text read's empty output, or output with no route in it, is its answer "no route".
+              Then the whole command on each stop, on each of leg X2's, and on a peer that shares no link with the
+              node: exit 2, no results.json, and not one character printed. Legs S and X2 fail the first read only,
+              so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
+              this leg red, and the page's sentence changes with it.
+  K  KNOWN    §4.5-g WI-17 (T-37, T-39 and T-41). These cells hold KNOWN DEFECTS, as the documents state them. Each row
+              stays OPEN for its repair; the repair turns its cell red, and the documents change with it.
+              ADDRESS  (Chat 4's C4-F13, whose row §4.5-g's closure opens) on frr and on sonic-vm, the EVPN session up
+                       between loopbacks: no link between the two nodes, a link, a link with an idle session on it.
+                       `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
+                       session on the link.
+              WAIT     (row BL-P2-4.5c-320) a sonic-vm guest whose routing table answers and whose bgpd does not yet:
+                       the provider's own wait after `up` returns; a wait_for of type bgp_session_up or
+                       route_advertised_to ends at its first read; the convergence wait that the engine's
+                       wait_for_bgp step calls polls on, and returns once bgpd answers.
+              LIST     (row BL-P2-S1D2-58) on sonic-vm, wait_for route_advertised_to with expect: fail passes on a
+                       JSON reply without a list of advertised routes.
+              MASK     (row BL-P2-4.5c-249) on frr and on sonic-vm, with 192.0.2.0/24 in the reply, a must-not on
+                       192.0.2.0 passes; with the mask it gives the right verdict.
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -83,9 +126,19 @@ Coverage limits (PBE-P2-8), stated so a PASS is not read as more than it is:
      answered from FIXED. The running configuration is hand-written in the guest's form (probe record 01 §7); the
      committed captures are COLL's. Row 86's FRR neighbour read landed with FRR's EVPN session fix (rule B27,
      REQ-45E-82 to -85), not with rule B22; it too is met in leg B only, with the summary answered.
+  11. Leg V6 names its six types by hand (V6_TYPES); it checks them against the catalogue, as every implemented
+     check that takes a `prefix` less the three that decide in their own reads (V6_ELSEWHERE), so a new check
+     that takes a prefix fails the leg until it is placed. Its replies are stand-ins: with no read sent, the
+     verdict does not depend on them.
   9. JSON in the wrong shape is not a sweep mode. Whether it is an answer is the reader's own declaration
      (probe_ok, S1D2-S18-R5); this proof meets it in leg A2 for interface_state, and where ANSWERS avoids `{}`
      because a reader's format rules it out.
+
+  12. Leg X3 fails one read for good and answers the others from this file's tables. Which states of a real guest
+     fail a later read and not the first is not shown. JSON of the wrong shape is not a mode (limit 9).
+  13. Leg K's WAIT shows that a guest in that state fails the step. That a healthy guest passes through it after `up`
+     was seen once, in the gate (run 50006826167, attempt 2, 2026-12-17), and is not shown here. That the engine's
+     step calls the provider's wait is tests/sonic_wait_for_bgp_proof.py's.
 
 usage: python tests/unusable_read_sweep_proof.py           (the proof; PYTHONPATH=src, from the repo root)
        python tests/unusable_read_sweep_proof.py --cells   (prints the implemented cells, for FORMAT)
@@ -159,20 +212,22 @@ BGP_PFX = '{"prefix": "10.9.9.0/24", "paths": [{"metric": 100, "locPrf": 100, "b
 ADV_HAS = '{"advertisedRoutes": {"10.9.9.0/24": {"prefix": "10.9.9.0/24"}}}'
 ADV_NONE = '{"advertisedRoutes": {}}'
 # §4.5-e addendum 01 (rules B22 to B25). The guest's running configuration, hand-written in its form (probe record 01
-# §7: one space before `address-family`, two before each line inside it). The engine derives a session check's
-# requested address from the link's first address (src/cassian_engine.py L6062-L6072; live fixtures list the vantage
-# second, S2-13), which here is n1's, so the block activates both of the link's addresses.
+# §7: one space before `address-family`, two before each line inside it).
+# Corrected by §4.5-g WI-16 (row BL-P2-S1D2-38): until then the engine took a session check's requested address from
+# the link's first address whichever endpoint that was. Here the vantage n1 is listed first, so this file put the
+# session at n1's OWN address, 10.0.0.1, and held that defect as right. The engine now takes the address at the peer's
+# own position, so the session, its neighbour reads and the block below sit at n2's address, 10.0.0.2, and only there.
 RUNCFG_BLOCK = ("Building configuration...\n\nCurrent configuration:\n!\nrouter bgp 65001\n bgp router-id 10.0.0.1\n"
-                " neighbor 10.0.0.1 remote-as 65002\n neighbor 10.0.0.2 remote-as 65002\n !\n address-family ipv4 unicast\n"
+                " neighbor 10.0.0.2 remote-as 65002\n !\n address-family ipv4 unicast\n"
                 "  neighbor 10.0.0.2 activate\n exit-address-family\n !\n address-family l2vpn evpn\n"
-                "  neighbor 10.0.0.1 activate\n  neighbor 10.0.0.2 activate\n  advertise-all-vni\n exit-address-family\n"
+                "  neighbor 10.0.0.2 activate\n  advertise-all-vni\n exit-address-family\n"
                 "exit\n!\nend\n")
 RUNCFG_NO_BLOCK = ("Building configuration...\n\nCurrent configuration:\n!\nrouter bgp 65001\n bgp router-id 10.0.0.1\n"
                    " neighbor 10.0.0.2 remote-as 65002\n !\n address-family ipv4 unicast\n  neighbor 10.0.0.2 activate\n"
                    " exit-address-family\nexit\n!\nend\n")
-SUMMARY_EST = '{"routerId": "10.0.0.1", "as": 65001, "peers": {"10.0.0.1": {"remoteAs": 65002, "state": "Established"}}}'
-NEI_NEG = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertisedAndReceived": true}}}}}'
-NEI_ADV = '{"10.0.0.1": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertised": true}}}}}'
+SUMMARY_EST = '{"routerId": "10.0.0.1", "as": 65001, "peers": {"10.0.0.2": {"remoteAs": 65002, "state": "Established"}}}'
+NEI_NEG = '{"10.0.0.2": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertisedAndReceived": true}}}}}'
+NEI_ADV = '{"10.0.0.2": {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": {"advertised": true}}}}}'
 ROUTE_HAS = ('{"10.0.0.1:2": {"rd": "10.0.0.1:2", "[2]:[0]:[48]:[aa:bb:cc:00:00:01]": {"paths": [[{"mac": '
              '"aa:bb:cc:00:00:01", "routeType": 2, "extendedCommunity": {"string": "RT:65001:100 ET:8"}}]]}}, '
              '"numPrefix": 1, "numPaths": 1}')
@@ -181,12 +236,12 @@ ROUTE_OTHER = ('{"10.0.0.1:3": {"rd": "10.0.0.1:3", "[2]:[0]:[48]:[aa:bb:cc:00:0
                '"numPrefix": 1, "numPaths": 1}')
 RUNCFG_ARGV = tuple(NOS_SONIC._EVPN_RUNNING_CONFIG_ARGV)
 SUMMARY_ARGV = tuple(NOS_SONIC._EVPN_SUMMARY_ARGV)
-NEIGHBOR_ARGV = tuple(NOS_SONIC._evpn_neighbor_argv("10.0.0.1"))
+NEIGHBOR_ARGV = tuple(NOS_SONIC._evpn_neighbor_argv("10.0.0.2"))
 # Rule B27 (REQ-45E-82): FRR's collector's summary read (src/cassian_nos_frr.py writes it inline; the same text as
-# SONiC's) and its neighbour read for the requested address, 10.0.0.1 (the link's first address, as above), as
-# row 82 names it. Written here, not read from the provider, so that a wrong argv in the provider is seen.
+# SONiC's) and its neighbour read for the requested address, 10.0.0.2 (the peer's, as above), as row 82 names it.
+# Written here, not read from the provider, so that a wrong argv in the provider is seen.
 FRR_SUMMARY_ARGV = ("vtysh", "-c", "show bgp l2vpn evpn summary json")
-FRR_NEIGHBOR_ARGV = ("vtysh", "-c", "show bgp neighbors 10.0.0.1 json")
+FRR_NEIGHBOR_ARGV = ("vtysh", "-c", "show bgp neighbors 10.0.0.2 json")
 ROUTE_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_ARGV)
 ROUTE_TEXT_ARGV = tuple(NOS_SONIC._EVPN_ROUTE_TEXT_ARGV)
 # U8, word for word (addendum 01 §6.6; REQ-45E-80): written here, not read from the provider, so that row 80 compares.
@@ -502,9 +557,9 @@ B_ANSWER = {"evpn_bgp_session_up": NEI_NEG, "evpn_vni_route_present": ROUTE_HAS,
 B_RUNCFG_REASON = {"rc255": "`vtysh` exited 255 reading the running configuration",
                    "empty": "the running configuration read printed nothing", "garbage": U8}
 # 45E-S14-R2, -R3: the neighbour read's reasons, naming the read and the peer.
-B_NEIGHBOR_REASON = {"rc255": "`vtysh` exited 255 reading the EVPN neighbour 10.0.0.1",
-                     "garbage": "the EVPN neighbour read for 10.0.0.1 printed output that is not a JSON object",
-                     "empty": "the EVPN neighbour read for 10.0.0.1 printed nothing"}
+B_NEIGHBOR_REASON = {"rc255": "`vtysh` exited 255 reading the EVPN neighbour 10.0.0.2",
+                     "garbage": "the EVPN neighbour read for 10.0.0.2 printed output that is not a JSON object",
+                     "empty": "the EVPN neighbour read for 10.0.0.2 printed nothing"}
 
 
 def _b_marker_list(cid, obs):
@@ -672,6 +727,442 @@ def leg_b():
           "meets its expect, no read_unusable, the summary then the neighbour read", not fctl, "bad=%s" % fctl[:2])
 
 
+# Leg V6. The six types whose reads are IPv4 BGP reads, and the three whose own reads decide about an IPv6 prefix (rule
+# B04, REQ-45E-9; ruling (I) of H1-b3).
+V6_TYPES = ("bgp_as_path", "bgp_community", "bgp_localpref_equals", "bgp_med_equals", "route_advertised_to",
+            "route_not_advertised_to")
+V6_ELSEWHERE = ("route_absent", "route_prefix", "route_present")
+V6_PREFIX = "2001:db8:1::/64"
+V6_REPLIES = ("{}", BGP_PFX, ADV_HAS, ADV_NONE, "% Cannot specify IPv6 address or prefix with IPv4 AFI")
+
+
+def v6_reason(nt):
+    return "IPv6 prefix unsupported on %s (IPv4 BGP read only)" % nt
+
+
+def v6_test(cid, exp, prefix, name="hs8", node="n1", peer="n2"):
+    t = dict(build_t(cid, "invariant", exp), name=name, prefix=prefix, node=node, src=node)
+    if "peer" in t:
+        t["peer"] = peer
+    return t
+
+
+def v6_run(cid, nt, rt, exp, prefix):
+    """(outcome, record) of one invariant check through the engine's own run_invariant_test."""
+    cap = {}
+    ns = make_ns(rt, nt, cap)
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            ns["run_invariant_test"](test_name="hs8", src="n1", t=v6_test(cid, exp, prefix),
+                                     record_fn=lambda **kw: cap.update(kw))
+    except SystemExit as e:
+        return "EXIT(%s)" % e.code, cap
+    except Exception as e:  # noqa: BLE001 -- the outcome is judged below
+        return "RAISE(%s)" % type(e).__name__, cap
+    return cap.get("verdict") or "NOREC", cap
+
+
+def v6_render(rec):
+    """The lines results.summary.txt gives this record alone."""
+    t = {"name": rec.get("name"), "kind": rec.get("kind"), "from": rec.get("src"), "to": rec.get("dst"),
+         "expected": rec.get("expected"), "observed": rec.get("observed"), "verdict": rec.get("verdict"),
+         "duration_ms": 0, "error": rec.get("error"), "evidence": rec.get("evidence"), "meta": rec.get("meta"),
+         "observed_state": rec.get("observed_state")}
+    return T._format_test_summary({"lab": "hs8", "result": "fail", "summary": {"total": 1, "passed": 0, "failed": 1},
+                                   "tests": [t], "scenarios": [], "events": []}).splitlines()
+
+
+def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), said=None):
+    """`cassian test --keep-going` in process over a mock lab of one frr and one sonic-vm node, neither declaring a
+    BGP session, whose every read answers `reply`, or `rt` if one is given. Returns (exit code, results.json's document
+    or None); `said`, a list, takes what the command printed. `f2` has no link (leg X3)."""
+    import json as _json
+    import shutil
+    import tempfile
+    import argparse
+    import cassian_artifacts as A
+    import cassian_common as CM
+    import cassian_runtime_container as RCT
+    work = Path(tempfile.mkdtemp(prefix="hs8-v6-"))
+    topo = {"name": "hs8-v6",
+            "nodes": [{"name": "f1", "type": "frr", "runtime": "container"},
+                      {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405"},
+                      {"name": "f2", "type": "frr", "runtime": "container"}],
+            "links": [{"endpoints": ["f1:eth1", "s1:eth1"], "ipv4": list(ipv4)}], "tests": tests}
+    resolved = work / "topology.resolved.yaml"
+    resolved.write_text(_json.dumps(topo), encoding="utf-8")   # JSON is YAML
+    names = {"topo_path_for_lab": lambda lab: resolved, "get_runtime": lambda *a, **k: rt or ModeRT("answer", reply),
+             "verify_lab_ready": lambda rt, topo_, lab: None}
+    kept = {k: getattr(E, k) for k in names}
+    labs = {m: m.LABS_DIR for m in (CM, A, RCT, E)}
+    ns = argparse.Namespace(lab="hs8-v6", candidate_config=None, capture_config=False, list_scenarios=False, name=None,
+                            kind=None, tag=None, keep_going=True, json=False, scenario=None, all_scenarios=False,
+                            scenario_verbose=False, precheck_controlplane=False, two_run=False)
+    code, buf = 0, io.StringIO()
+    try:
+        E._bind_workspace_labs_dir(work)
+        for k, v in names.items():
+            setattr(E, k, v)
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            try:
+                E.cmd_test(ns)
+            except SystemExit as e:
+                code = e.code
+        if said is not None:
+            said.append(buf.getvalue())
+        found = sorted(work.glob("labs/**/results.json"))
+        return code, (_json.loads(found[-1].read_text(encoding="utf-8")) if found else None)
+    finally:
+        for k, v in kept.items():
+            setattr(E, k, v)
+        for m, v in labs.items():
+            m.LABS_DIR = v
+        shutil.rmtree(work, ignore_errors=True)
+
+
+def leg_v6(cells):
+    """Leg V6: an IPv6 prefix on the six types is refused by name, before any read. See the header."""
+    takes = {cid for cid, _k, _nt in cells
+             if any(p[0] == "prefix" for p in C.CHECK_PARAMETERS[cid].get("params",
+                                                                          C.CHECK_PARAMETERS[cid].get("parameters", ())))}
+    check("V6 the implemented checks that take a prefix are the six of this leg and the three that decide in "
+          "their own reads", takes == set(V6_TYPES) | set(V6_ELSEWHERE), "takes=%s" % sorted(takes))
+    nts = ("frr", "sonic-vm")
+    check("V6 every type of this leg is implemented on frr and on sonic-vm",
+          {(c, nt) for c, _k, nt in cells if c in V6_TYPES} == {(c, nt) for c in V6_TYPES for nt in nts})
+
+    global build_t
+    kinds, bad, shipped = {(c, nt): k for c, k, nt in cells}, [], build_t
+    build_t = lambda *a: dict(shipped(*a), prefix=V6_PREFIX)  # noqa: E731 -- the cells' own tests, with an IPv6 prefix
+    try:
+        for cid in V6_ELSEWHERE:
+            for nt in nts:
+                for exp in EXPECTS:
+                    rt = ModeRT("answer", "{}")
+                    out, rec = run_test_path(cid, kinds[(cid, nt)], nt, rt, exp)
+                    if (cid, nt) == ("route_prefix", "frr"):
+                        ok = [c[:2] for c in rt.calls] == [["ip", "-6"]] and "IPv6" not in str(rec.get("error"))
+                    else:
+                        why = "IPv6 prefix unsupported on %s (IPv4 RIB read only)" % nt
+                        ok = (out == "fail" and not rt.calls and why in str(rec.get("error"))
+                              and (rec.get("evidence") or {}).get("read_unusable") == why)
+                    if not ok:
+                        bad.append((cid, nt, exp, out, rt.calls))
+    finally:
+        build_t = shipped
+    check("V6 the other three with an IPv6 prefix: route_present and route_absent on both node types, and route_prefix on "
+          "sonic-vm, fail by name under both expects with no read sent; route_prefix on frr sends an IPv6 read",
+          not bad, "bad=%s" % bad[:3])
+
+    for cid in V6_TYPES:
+        bad, n = [], 0
+        for nt in nts:
+            for exp in EXPECTS:
+                for reply in V6_REPLIES:
+                    rt = ModeRT("answer", reply)
+                    out, rec = v6_run(cid, nt, rt, exp, V6_PREFIX)
+                    n += 1
+                    ev, meta = rec.get("evidence") or {}, rec.get("meta") or {}
+                    why = []
+                    if out != "fail" or rec.get("observed") != "fail" or rec.get("expected") != exp:
+                        why.append("outcome %s" % out)
+                    if rec.get("error") != "%s collection failed on 'n1': %s" % (cid, v6_reason(nt)):
+                        why.append("error %r" % rec.get("error"))
+                    if ev.get("read_unusable") != v6_reason(nt):
+                        why.append("read_unusable %r" % ev.get("read_unusable"))
+                    if rt.calls:
+                        why.append("reads %s" % rt.calls[:2])
+                    if meta.get("prefix") != V6_PREFIX:
+                        why.append("prefix %r" % meta.get("prefix"))
+                    if rec.get("observed_state") is not None:
+                        why.append("observed_state")
+                    lines = v6_render(rec) if rec else []
+                    if not any(v6_reason(nt) in ln for ln in lines) or not any(ln.strip() == ABSENCE for ln in lines):
+                        why.append("not rendered")
+                    if why:
+                        bad.append((nt, exp, reply[:18], why))
+        check("V6 %s with an IPv6 prefix, on frr and on sonic-vm: a failure that names IPv6 as unsupported under both "
+              "expects, before any read, its prefix kept (%d runs)" % (cid, n), n and not bad, "bad=%d %s" % (len(bad), bad[:2]))
+        ctl = []
+        for nt in nts:
+            for exp in EXPECTS:
+                rt = ModeRT("answer", V6_REPLIES[1])
+                out, rec = v6_run(cid, nt, rt, exp, "10.9.9.0/24")
+                if not rt.calls or "IPv6" in repr(rec):
+                    ctl.append((nt, exp, out, len(rt.calls)))
+        check("V6 control, %s with an IPv4 prefix: a read is sent, and nothing names IPv6" % cid, not ctl, "bad=%s" % ctl[:2])
+
+    tests = [v6_test(cid, exp, V6_PREFIX, name="%s-%s-%s" % (cid, node, exp), node=node, peer=other)
+             for cid in V6_TYPES for node, other in (("f1", "s1"), ("s1", "f1")) for exp in EXPECTS]
+    code, doc = v6_command(tests)
+    got = {t.get("name"): t for t in (doc or {}).get("tests") or []}
+    wrong = [t["name"] for t in tests
+             if (got.get(t["name"]) or {}).get("verdict") != "fail"
+             or "IPv6 prefix unsupported on " not in str((got.get(t["name"]) or {}).get("error"))]
+    check("V6 the whole command: `cassian test --keep-going` over all %d such tests ends with exit 1 and writes a "
+          "results.json that holds each as failed, naming IPv6" % len(tests),
+          code == 1 and doc is not None and doc.get("result") == "fail" and not wrong,
+          "exit=%s results.json=%s wrong=%d %s" % (code, doc is not None, len(wrong), wrong[:3]))
+
+    taking = sorted(w for w in WF if "prefix" in WF[w])
+    wbad = []
+    for wtype in taking:
+        for nt in nts:
+            for exp in EXPECTS:
+                v6, v4 = (v6_wait_admitted(wtype, nt, exp, p) for p in (V6_PREFIX, "10.9.9.0/24"))
+                if v6 != "exit 2" or v4 != "admitted":
+                    wbad.append((wtype, nt, exp, v6, v4))
+    check("V6 validation refuses an IPv6 prefix in each wait_for type that takes one (%s), exit 2, and admits an IPv4 one, "
+          "on frr and on sonic-vm, under both expects" % ", ".join(taking), len(taking) == 3 and not wbad,
+          "bad=%s" % wbad[:3])
+
+
+def v6_wait_admitted(wtype, nt, exp, prefix):
+    """How `cassian validate` ends on a one-step scenario waiting on `wtype` with `prefix`."""
+    import argparse
+    import json as _json
+    import tempfile
+    import cassian_artifacts as A
+    import cassian_common as CM
+    import cassian_runtime_container as RCT
+    extra = {"sonic-vm": {"runtime": "vm", "image": "local/sonic-vm:202405"}}
+    labs = {m: m.LABS_DIR for m in (CM, A, RCT, E)}
+    topo = {"name": "hs8-v6w", "nodes": [dict({"name": "n1", "type": nt}, **extra.get(nt, {})), {"name": "n2", "type": "frr"}],
+            "links": [{"endpoints": ["n1:eth1", "n2:eth1"]}], "tests": [],
+            "scenarios": [{"id": "s", "steps": [{"wait_for": dict(WF[wtype], type=wtype, prefix=prefix, expect=exp,
+                                                                  timeout=5, interval_s=1, **{"from": "n1"})}]}]}
+    buf = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(buf), contextlib.redirect_stderr(buf):
+            with tempfile.TemporaryDirectory(prefix="hs8-v6w-") as d:
+                path = Path(d) / "topology.yaml"
+                path.write_text(_json.dumps(topo), encoding="utf-8")   # JSON is YAML
+                E._bind_workspace_labs_dir(Path(d))                    # so that validate writes nothing in the tree
+                E.cmd_validate(argparse.Namespace(topology=str(path), json=False))
+        return "admitted"
+    except SystemExit as e:
+        return "admitted" if e.code in (0, None) else "exit %s" % e.code
+    finally:
+        for m, v in labs.items():
+            m.LABS_DIR = v
+
+
+# Leg X2. What the limitations page says still stops a run, on a sonic-vm node.
+X2_NO_VALUE = '{"prefix": "10.9.9.0/24", "paths": [{"bestpath": {"overall": true}}]}'
+X2_NO_NEIGHBOR = (ROOT / "tests" / "fixtures" / "sonic-4_5d-h1b2" / "h1b2_adv_noneighbor.out").read_text(encoding="utf-8")
+X2_CELLS = {
+    "bgp_med_equals": ((("the route is missing", "{}"), ("the route is there without the value", X2_NO_VALUE)), BGP_PFX),
+    "bgp_localpref_equals": ((("the route is missing", "{}"), ("the route is there without the value", X2_NO_VALUE)), BGP_PFX),
+    "route_advertised_to": ((("no list", "{}"), ("a peer that is not a neighbour", X2_NO_NEIGHBOR)), ADV_NONE),
+    "route_not_advertised_to": ((("no list", "{}"), ("a peer that is not a neighbour", X2_NO_NEIGHBOR)), ADV_NONE),
+}
+
+
+def leg_x2():
+    """Leg X2: the stops at exit 2 that the limitations page states. See the header."""
+    for cid, (stops, answer) in sorted(X2_CELLS.items()):
+        bad = []
+        for label, reply in stops:
+            for exp in EXPECTS:
+                out, _rec = v6_run(cid, "sonic-vm", ModeRT("answer", reply), exp, "10.9.9.0/24")
+                test = dict(v6_test(cid, exp, "10.9.9.0/24", node="s1", peer="f1"))
+                code, doc = v6_command([test], reply)
+                if out != "EXIT(2)" or code != 2 or doc is not None:
+                    bad.append((label, exp, out, code, doc is not None))
+        ctl = [v6_run(cid, "sonic-vm", ModeRT("answer", answer), exp, "10.9.9.0/24")[0] for exp in EXPECTS]
+        check("X2 %s on sonic-vm (%s): the run stops at exit 2 and writes no results.json, under both expects; the control "
+              "gives a verdict" % (cid, "; ".join(l for l, _r in stops)), not bad and set(ctl) == {"pass", "fail"},
+              "bad=%s control=%s" % (bad[:2], ctl))
+
+
+# Leg X3. (check, which of its reads, counted from 1): the ways that read may fail that stop the run.
+X3_MODES = {"exits 1": CP(1, "", "vtysh: failed"), "empty": CP(0, "", ""), "not JSON": CP(0, "<<not JSON>>", "")}
+_ALL, _LOUD = frozenset(X3_MODES), frozenset(("exits 1", "not JSON"))
+X3_STOPS = {("bgp_med_equals", 1): _ALL, ("bgp_localpref_equals", 1): _ALL, ("route_advertised_to", 1): _ALL,
+            ("route_not_advertised_to", 1): _ALL, ("bgp_community", 1): {"exits 1"}, ("bgp_as_path", 1): {"exits 1"},
+            ("evpn_bgp_session_up", 2): _ALL, ("evpn_vni_route_present", 2): _LOUD,
+            ("evpn_mac_route_present", 2): _LOUD, ("evpn_mac_route_absent", 2): _LOUD,
+            ("evpn_mac_route_present", 3): {"exits 1"}, ("evpn_mac_route_absent", 3): {"exits 1"}}
+X3_NO_ROUTE = {(cid, 3, mode) for cid in ("evpn_mac_route_present", "evpn_mac_route_absent") for mode in ("empty", "not JSON")}
+SUMMARY_UP = '{"ipv4Unicast": {"peers": {"10.0.0.2": {"remoteAs": 65002, "state": "Established"}}}}'
+X3_GOOD = {"bgp_neighbor": SUMMARY_UP, "bgp_session_up": SUMMARY_UP, "bgp_as_path": BGP_PFX, "bgp_community": BGP_PFX,
+           "bgp_med_equals": BGP_PFX, "bgp_localpref_equals": BGP_PFX, "route_advertised_to": ADV_HAS,
+           "route_not_advertised_to": ADV_HAS, "route_present": RIB_HAS, "route_absent": RIB_HAS, "route_prefix": RIB_HAS,
+           "evpn_bgp_session_up": NEI_NEG, "evpn_vni_route_present": ROUTE_HAS, "evpn_mac_route_present": ROUTE_HAS,
+           "evpn_mac_route_absent": ROUTE_HAS}
+# What each check looks for, not there. `bgp_med_equals` and `bgp_localpref_equals` have no entry: a missing route
+# stops the run by itself (leg X2).
+_IDLE = SUMMARY_UP.replace("Established", "Idle")
+X3_LACKS = {"bgp_neighbor": _IDLE, "bgp_session_up": _IDLE, "bgp_as_path": "{}", "bgp_community": "{}",
+            "route_advertised_to": ADV_NONE, "route_not_advertised_to": ADV_NONE, "route_present": RIB_OTHER,
+            "route_absent": RIB_OTHER, "route_prefix": RIB_OTHER, "evpn_bgp_session_up": NEI_ADV,
+            "evpn_vni_route_present": ROUTE_OTHER, "evpn_mac_route_present": ROUTE_OTHER,
+            "evpn_mac_route_absent": ROUTE_OTHER}
+
+
+class OneBadRT(ModeRT):
+    """Every read answers well, with `answer`, but `bad`, which gives `result` each time it is sent."""
+
+    def __init__(self, cid, answer, bad=None, result=None):
+        super().__init__("answer", answer, FIXED.get((cid, "sonic-vm")))
+        self.bad, self.result = bad, result
+
+    def exec(self, lab, node, argv, *a, **k):
+        if tuple(argv) == self.bad:
+            self.calls.append(argv)
+            return self.result
+        return super().exec(lab, node, argv, *a, **k)
+
+
+def leg_x3(cells):
+    """Leg X3: which failing read stops the run, over every read of every such check. See the header."""
+    mine = [(cid, kind) for cid, kind, nt in cells if nt == "sonic-vm" and (kind == "invariant" or cid in X3_GOOD)]
+    check("X3 the checks that read routing state on sonic-vm are the %d this leg drives" % len(X3_GOOD),
+          {cid for cid, _k in mine} == set(X3_GOOD), sorted({cid for cid, _k in mine} ^ set(X3_GOOD)))
+    stops, bad, n = collections.defaultdict(set), [], 0
+    runs = []
+    for cid, kind in mine:
+        for answer in [X3_GOOD[cid]] + ([X3_LACKS[cid]] if cid in X3_LACKS else []):
+            good = OneBadRT(cid, answer)
+            if {run_test_path(cid, kind, "sonic-vm", good, exp)[0] for exp in EXPECTS} != {"pass", "fail"}:
+                bad.append((cid, "control", answer[:40]))
+            reads = list(dict.fromkeys(tuple(a) for a in good.calls))
+            for i, argv in enumerate(reads, 1):
+                for mode, result in X3_MODES.items():
+                    outs = {run_test_path(cid, kind, "sonic-vm", OneBadRT(cid, answer, argv, result), exp)[0]
+                            for exp in EXPECTS}
+                    n += 1
+                    if outs == {"EXIT(2)"}:
+                        stops[(cid, i)].add(mode)
+                        runs.append((cid, answer, argv, result, i, mode))
+                    elif outs != ({"pass", "fail"} if (cid, i, mode) in X3_NO_ROUTE else {"fail"}):
+                        bad.append((cid, i, mode, sorted(outs)))
+    want = {k: set(v) for k, v in X3_STOPS.items()}
+    check("X3 the reads that stop the run are exactly the declared ones; every other failed read is a failed record under "
+          "both expects (%d cells)" % n, dict(stops) == want and not bad,
+          "differ=%s bad=%s" % (sorted(k for k in set(stops) | set(want) if stops.get(k, set()) != want.get(k)), bad[:3]))
+    loud = []
+    for cid, answer, argv, result, i, mode in runs:
+        for exp in EXPECTS:
+            said = []
+            t = v6_test(cid, exp, "10.9.9.0/24", node="s1", peer="f1")
+            code, doc = v6_command([t], rt=OneBadRT(cid, answer, argv, result), ipv4=("10.0.0.2/31", "10.0.0.1/31"), said=said)
+            if (code, doc, said) != (2, None, [""]):
+                loud.append((cid, i, mode, exp, code, doc is not None, said[0][-60:]))
+    others = [(cid, "no link", ADV_HAS, "f2") for cid in ("route_advertised_to", "route_not_advertised_to")]
+    others += [(cid, label, reply, "f1") for cid, (x2, _a) in sorted(X2_CELLS.items()) for label, reply in x2]
+    for cid, label, reply, peer in others:
+        for exp in EXPECTS:
+            said = []
+            code, doc = v6_command([v6_test(cid, exp, "10.9.9.0/24", node="s1", peer=peer)], reply, said=said)
+            if (code, doc, said) != (2, None, [""]):
+                loud.append((cid, label, exp, code, doc is not None, said[0][-60:]))
+    said = []
+    code, doc = v6_command([v6_test("route_present", "pass", "10.9.9.0/24", node="s1")], "<<not JSON>>", said=said)
+    check("X3 the whole command on each stop (%d), on leg X2's and on a peer with no link to the node (%d): exit 2, no "
+          "results.json, nothing printed; the control, a failed record, is written and printed" % (len(runs), len(others)),
+          runs and not loud and code == 1 and doc is not None and "collection failed" in said[0],
+          "loud=%s control=%s" % (loud[:3], code))
+
+
+K_LOOP = "192.0.2.22"
+
+
+class SessionRT(ModeRT):
+    """An EVPN session, negotiated, at `up`; an idle one at each address of `idle`."""
+
+    def __init__(self, up, idle=()):
+        super().__init__("answer", "{}")
+        self.up, self.peers = up, {up: "Established", **{i: "Idle" for i in idle}}
+
+    def exec(self, lab, node, argv, *a, **k):
+        import json as _json
+        self.calls.append(argv)
+        cmd = argv[-1]
+        if "running-config" in cmd:
+            lines = "".join("  neighbor %s activate\n" % p for p in sorted(set(self.peers) | {"10.0.0.2"}))
+            return CP(0, RUNCFG_BLOCK.replace("l2vpn evpn\n  neighbor 10.0.0.2 activate\n", "l2vpn evpn\n" + lines), "")
+        if "summary" in cmd:
+            return CP(0, _json.dumps({"peers": {p: {"remoteAs": 65002, "state": s} for p, s in self.peers.items()}}), "")
+        asked = [p for p in self.peers if ("neighbors %s " % p) in cmd]
+        cap = {"advertisedAndReceived": True} if asked == [self.up] else {}
+        return CP(0, _json.dumps({p: {"neighborCapabilities": {"multiprotocolExtensions": {"l2VpnEvpn": cap}}} for p in asked}), "")
+
+
+class LateRT(ModeRT):
+    """bgpd leaves the first `n` reads sent to it unanswered; the routing table answers throughout."""
+
+    def __init__(self, n, good):
+        super().__init__("answer", good, {tuple(NOS_SONIC._RIB_ARGV): RIB_HAS})
+        self.left, self.bgp = n, 0
+
+    def exec(self, lab, node, argv, *a, **k):
+        if tuple(argv) not in self.fixed:
+            self.bgp += 1
+            if self.left:
+                self.left -= 1
+                return CP(1, "", "vtysh: bgpd is not running")
+        return super().exec(lab, node, argv, *a, **k)
+
+
+def leg_k():
+    """Leg K: the known defects and limits that the documents state. See the header."""
+    got = {}
+    linked = {"name": "lab", "nodes": [{"name": "n1"}, {"name": "n2", "type": "frr"}, {"name": "n3", "type": "frr"}],
+              "links": [{"endpoints": ["n1:eth1", "n2:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.2/31"]}]}
+    apart = dict(linked, links=[{"endpoints": ["n1:eth1", "n3:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.2/31"]}])
+    cases = {"no link": (apart, K_LOOP, ()), "a link": (linked, K_LOOP, ()), "a link, idle": (linked, K_LOOP, ("10.0.0.2",)),
+             "control": (linked, "10.0.0.2", ())}
+    try:
+        for nt in ("frr", "sonic-vm"):
+            for label, (topo, up, idle) in cases.items():
+                OVERRIDES["topo"] = dict(topo, nodes=[dict(topo["nodes"][0], type=nt)] + topo["nodes"][1:])
+                got[(nt, label)] = tuple(f(exp) for f in (
+                    lambda e: run_test_path("evpn_bgp_session_up", "invariant", nt, SessionRT(up, idle), e)[0],
+                    lambda e: run_wait("evpn_bgp_session_up", nt, SessionRT(up, idle), e)) for exp in EXPECTS)
+    finally:
+        OVERRIDES.pop("topo", None)
+    want = {k: ("pass", "fail") * 2 if k[1] == "control" else ("fail", "pass") * 2 for k in got}
+    check("K ADDRESS an EVPN session between loopbacks is not seen: evpn_bgp_session_up with expect: fail passes, as a test and in "
+          "wait_for, on frr and on sonic-vm (T-37, T-39; KNOWN DEFECT, C4-F13)", len(got) == 8 and got == want,
+          {k: v for k, v in got.items() if v != want[k]})
+    prov, naps, nap = E.NOS_PROVIDERS["sonic-vm"], [], NOS_SONIC.time.sleep
+    ends, control = {}, {}
+    try:
+        NOS_SONIC.time.sleep = naps.append
+        rib = LateRT(99, "")
+        NOS_SONIC._await_routing_daemon(rib, "lab", "n1", timeout=0)
+        for w, good in (("bgp_session_up", SUMMARY_UP), ("route_advertised_to", ADV_HAS)):
+            late = LateRT(3, good)
+            NOS_SONIC._await_routing_daemon(late, "lab", "n1", timeout=0)
+            ends[w] = (late.bgp, run_wait(w, "sonic-vm", late, "pass"), late.bgp)
+            control[w] = run_wait(w, "sonic-vm", LateRT(0, good), "pass")
+        polled = LateRT(3, SUMMARY_UP)
+        polled_ok = prov.convergence_wait(polled, "lab", "n1", 30, ["10.0.0.2"]) is None and polled.left == 0
+    finally:
+        NOS_SONIC.time.sleep = nap
+    check("K WAIT with the routing table answered and bgpd not yet, the wait after `up` returns, a wait_for ends at its first "
+          "read, and the convergence wait polls on (T-37; row BL-P2-4.5c-320)",
+          rib.bgp == 0 and set(ends.values()) == {(0, "RAISE", 1)} and set(control.values()) == {"pass"} and polled_ok,
+          "ends=%s control=%s polled=%s" % (ends, control, polled_ok))
+    listless = {r[:12]: [run_wait("route_advertised_to", "sonic-vm", ModeRT("answer", r), e) for e in EXPECTS]
+                for r in ("{}", X2_NO_NEIGHBOR)}
+    check("K LIST a wait_for on route_advertised_to with expect: fail passes on a reply without a list (T-37; KNOWN DEFECT, row "
+          "BL-P2-S1D2-58)", len(listless) == 2 and all(v == ["fail", "pass"] for v in listless.values()), listless)
+    there = {"route_present": RIB_HAS, "route_absent": RIB_HAS, "route_advertised_to": ADV_HAS, "route_not_advertised_to": ADV_HAS}
+    passes, right = [], []
+    for nt in ("frr", "sonic-vm"):
+        for cid, reply in sorted(there.items()):
+            rep, must_not = reply.replace("10.9.9.0", "192.0.2.0"), "pass" if "_not_" in cid or "absent" in cid else "fail"
+            for prefix, into in (("192.0.2.0", passes), ("192.0.2.0/24", right)):
+                into.append((nt, cid, v6_run(cid, nt, ModeRT("answer", rep), must_not, prefix)[0]))
+    check("K MASK a must-not on 192.0.2.0 passes while 192.0.2.0/24 is there, and with the mask it fails (%d checks; T-41; KNOWN "
+          "DEFECT, row BL-P2-4.5c-249)" % len(passes),
+          len(passes) == 8 and all(v == "pass" for *_c, v in passes) and all(v == "fail" for *_c, v in right),
+          "bare=%s masked=%s" % ([p for p in passes if p[2] != "pass"], [p for p in right if p[2] != "fail"]))
+
+
 def main():
     cells = implemented_cells()
     keys = {(cid, nt) for cid, _k, nt in cells}
@@ -793,6 +1284,10 @@ def main():
           rendered and not bad_render, "rendered=%d bad=%s" % (rendered, bad_render[:6]))
 
     leg_b()
+    leg_v6(cells)
+    leg_x2()
+    leg_x3(cells)
+    leg_k()
 
     for name in MUTANTS:
         r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--mutant", name],

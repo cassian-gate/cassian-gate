@@ -636,7 +636,10 @@ try:
     # Re-baselined by §4.5-e addendum 01 rule B27 (REQ-45E-85, S2-5; rulings 45E-S23-R1, -R2 and -R4; PBE-1b-10,
     # REQ-45E-98, 2026-12-02): the oracle now also carries the failed EVPN session check's payload, which finds the
     # entry by the provider's match order and renders NoNeg; nothing else in the function changed.
-    RIT_ORACLE_SHA256 = "dd555bf3e1f890afd5e630e671632d6815231bcdf8011ef84820af118d632e11"
+    # Re-baselined by §4.5-g WI-16 (amendment 03; REQ-45G-40, -59 and -61; PBE-1b-10, 2026-12-24): the oracle now also
+    # carries the refusal of an IPv6 prefix on the six IPv4 BGP read types, before any read, and the failed route
+    # check's `routes`, which hold the prefix exactly when it was found; nothing else in the function changed.
+    RIT_ORACLE_SHA256 = "d406c1e1fa2017b3f9b8efb700622f4608e23e3c64af6837503aa2d94f4ee1a7"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.
@@ -644,7 +647,8 @@ try:
     # oracle now also carries the five C3-12 wait_for collection-failure raises (rulings note 4 ruling 3).
     # Re-baselined by Stage-1 gap item (d)(2) WI-16 (S1D2-S25-R1, -R2, -R4, 2026-11-07): the oracle now also
     # carries the ping and tcp branches' through-the-lab check under expect: pass and its end-of-window raise.
-    WFP_ORACLE_SHA256 = "920ed7768ca3a0963bcd175b004e5c3e9bfd321a710c7e85ae75ab915afde307"
+    # Re-baselined by §4.5-g WI-12 (45G-S9-R2, DC §14 item 8, 2026-12-20): now also the tcp branch's guest probe (REQ-45G-45).
+    WFP_ORACLE_SHA256 = "d4ae650721e1e4f62a5ddcb78a2db7afcf523e941375ac6be5215ea0d01b9d21"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)

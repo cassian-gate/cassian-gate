@@ -39,6 +39,8 @@ Captures interface state on the guest of a `sonic-vm` node via `show interfaces 
 
 The three SONiC profiles are built in: they come with the SONiC provider, not from this directory. Their output is evidence only; never compared across runs: the routing and BGP commands carry timers and the image's stock peers. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`.
 
+A recipe that captures with all three on a `sonic-vm` node is in `contrib/topologies/sonic-proof/README.md`.
+
 ## Non-authoritative boundary
 
 State profiles are explicitly non-authoritative.

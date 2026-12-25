@@ -23,8 +23,8 @@ from cassian_runtime_container import (
     scenario_clear_fault_state,
 )
 
-# LD-45C-R10 R1/R2: one bounded header-import line, one symbol, one module.
-from cassian_model import nos_wait_for_bgp_rejection
+# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol.
+from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection
 # §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
 from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
 
@@ -1006,6 +1006,25 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
 
         return matches
 
+    # §4.5-g WI-14 (amendment 01; 45G-S13-R2, -R3; REQ-45G-51, -52; BR-23): a scenario step a vm-runtime node cannot carry
+    # is refused here, before any lab, with the provider's own reason. Each die passes code=2: `up` does not map 1 to 2.
+    node_decl: dict[str, dict] = {
+        n.get("name"): n
+        for n in (topo.get("nodes") or [])
+        if isinstance(n, dict) and isinstance(n.get("name"), str)
+    }
+
+    def _refuse_capture_on_vm(where: str, *refs: tuple[str, str]) -> None:
+        """T-16: refuse a capture whose target names a vm-runtime node, by `node` or as either end of a link."""
+        for field, name in refs:
+            why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
+            if why is not None:
+                die(
+                    f"{where}.target: '{field}: {name}' names a node of type '{node_decl[name].get('type')}', where packet "
+                    f"capture is refused. Why: {why}. Valid: capture on a 'host' node, by 'node' and 'iface'.",
+                    code=2,
+                )
+
     for si, sc in enumerate(scenarios, start=1):
         ctx = f"scenarios[{si}]"
 
@@ -1170,6 +1189,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.pcap_start.target.node: unknown node '{node_s}'")
+                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("node", node_s))
 
                     # iface must exist on that node in topo['links'] endpoints
                     links = topo.get("links", []) or []
@@ -1232,6 +1252,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     a = str(tgt.get("a") or "").strip()
                     b = str(tgt.get("b") or "").strip()
                     matches = _link_matches(a, b)
+                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("a", a), ("b", b))
 
                     if a_if is None and b_if is None:
                         if len(matches) == 0:
@@ -1308,6 +1329,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         }
                         if node_s not in by_name:
                             die(f"{sctx}.pcap_stop.target.node: unknown node '{node_s}'")
+                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("node", node_s))
 
                         links = topo.get("links", []) or []
 
@@ -1367,6 +1389,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         a = str(tgt.get("a") or "").strip()
                         b = str(tgt.get("b") or "").strip()
                         matches = _link_matches(a, b)
+                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("a", a), ("b", b))
 
                         if a_if is None and b_if is None:
                             if len(matches) == 0:
@@ -1581,6 +1604,14 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.fault.{action}.node: unknown node '{node_s}'")
+                    _why = nos_vm_node_refusal(by_name[node_s], action)
+                    if _why is not None:
+                        die(
+                            f"{sctx}.fault.{action}: 'node: {node_s}' names a node of type '{by_name[node_s].get('type')}', "
+                            f"where this fault is refused. Why: {_why}. Valid: give 'node' a node whose resolved runtime "
+                            f"is 'container'.",
+                            code=2,
+                        )
 
                     if not isinstance(prefix, str) or not prefix.strip():
                         die(f"{sctx}.fault.{action}.prefix: must be a non-empty string")
@@ -3471,12 +3502,12 @@ def _format_test_summary(results: dict) -> str:
 
     if failed_tests:
         lines.append("failed_tests:")
-        cap = 10
+        # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed test is named; no cap and no over-cap line.
         for (
             name, kind, src, dst, err,
             observed_state, observed_state_truncated,
             inv_meta, inv_expected,
-        ) in failed_tests[:cap]:
+        ) in failed_tests:
             line = f" - {name} ({kind}) {src}->{dst}"
             if err:
                 line += f" : {err}"
@@ -3529,8 +3560,6 @@ def _format_test_summary(results: dict) -> str:
                     lines.append(
                         "      detail: (structured failure detail unavailable: assertion satisfied, declared expectation was fail)"
                     )
-        if len(failed_tests) > cap:
-            lines.append(f" - (+{len(failed_tests) - cap} more)")
     else:
         lines.append("failed_tests: (none)")
 
@@ -3566,11 +3595,9 @@ def _format_test_summary(results: dict) -> str:
         failed_scenarios.sort()
         if failed_scenarios:
             lines.append("failed_scenarios:")
-            cap = 10
-            for sid in failed_scenarios[:cap]:
+            # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed scenario is named; no cap and no over-cap line.
+            for sid in failed_scenarios:
                 lines.append(f" - {sid}")
-            if len(failed_scenarios) > cap:
-                lines.append(f" - (+{len(failed_scenarios) - cap} more)")
         else:
             lines.append("failed_scenarios: (none)")
 

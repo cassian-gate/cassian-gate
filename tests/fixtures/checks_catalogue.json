@@ -1118,7 +1118,7 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'interface_state' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
+          "reason": "the check reads the guest kernel's link state, which does not reflect the port on a sonic-vm node",
           "state": "not implemented"
         }
       }
@@ -1915,7 +1915,7 @@
         },
         "sonic-vm": {
           "detail": null,
-          "reason": "capability 'tcp' is not declared by NOS provider 'sonic-vm' (deny-by-default)",
+          "reason": "a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's listener with nc on the destination node, and the SONiC guest has no nc",
           "state": "not implemented"
         }
       }
@@ -2190,6 +2190,33 @@
         "pack_id": "datacenter-bgp-safety"
       },
       "id": "datacenter-bgp-safety",
+      "versioned": false
+    },
+    {
+      "content": {
+        "invariants": [
+          {
+            "expect": "pass",
+            "kind": "invariant",
+            "name": "s1_advertises_loopback_to_r1",
+            "node": "s1",
+            "peer": "r1",
+            "prefix": "192.0.2.95/32",
+            "type": "route_advertised_to"
+          },
+          {
+            "expect": "pass",
+            "kind": "invariant",
+            "name": "s1_not_advertising_unused",
+            "node": "s1",
+            "peer": "r1",
+            "prefix": "203.0.113.95/32",
+            "type": "route_not_advertised_to"
+          }
+        ],
+        "pack_id": "sonic-bgp-base"
+      },
+      "id": "sonic-bgp-base",
       "versioned": false
     }
   ],
