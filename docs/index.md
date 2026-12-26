@@ -5,6 +5,10 @@
 [Get started :octicons-arrow-right-24:](quickstart.md){ .md-button .md-button--primary }
 [Read the principles :octicons-arrow-right-24:](project-principles.md){ .md-button }
 
+!!! warning "Using 2.1.0? Some PASS verdicts can be wrong"
+
+    In some cases 2.1.0 reports PASS on a network that breaks a declared test. See [which tests are affected and what to do](known-issue-2.1.0.md).
+
 ---
 
 ## What it is
