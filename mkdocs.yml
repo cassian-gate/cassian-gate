@@ -96,6 +96,7 @@ nav:
   # AI Advisory, Extension & Adoption, plus interim First-run failure
   # narrative pending BL-N relocation to contrib/topologies/first-run-proof/).
   - Home: index.md
+  - "Known problem in 2.1.0": known-issue-2.1.0.md
   - Quickstart: quickstart.md
   - Topology Schema Reference: topology-schema-v1.5.md
   - Legacy schema (v1): topology-schema-v1.md

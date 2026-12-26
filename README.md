@@ -4,6 +4,9 @@ Deterministic pre-production proof layer for network changes.
 
 Full documentation: [docs.cassiangate.dev](https://docs.cassiangate.dev/)
 
+> [!WARNING]
+> **Using 2.1.0? Some PASS verdicts can be wrong.** In some cases 2.1.0 reports PASS on a network that breaks a declared test. See [which tests are affected and what to do](docs/known-issue-2.1.0.md). The fixes will be in the next release.
+
 ## What it is
 
 Cassian Gate is an execution-backed validation gate for network changes. It lets engineers declare topology, tests, and scenarios, run them through a clean-state authoritative path, and get explicit PASS/FAIL outcomes with auditable artifacts. It is behavior-first, artifact-authoritative, CI-safe, local-first, and any AI usage remains advisory only.

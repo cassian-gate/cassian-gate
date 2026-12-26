@@ -1,0 +1,34 @@
+# Known problem in 2.1.0: some PASS verdicts can be wrong
+
+*Applies to Cassian Gate 2.1.0. Published 26 December 2026.*
+
+Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks one of your declared tests. We found this in our own testing.
+
+**Who is affected.** Anyone who runs 2.1.0 with a test that matches a row in the table below. Most rows are about tests that check that something is *not* there: `expect: fail`, `route_absent` and `route_not_advertised_to`. Version 2.0.2 gives the same wrong PASS in most of these cases, so going back to it doesn't help.
+
+**What to do.** Compare your topologies with the table and change the tests that match. If you relied on a PASS from one of those tests, run it again after the change.
+
+| A PASS can be wrong when | What to do on 2.1.0 |
+|---|---|
+| **1. `--all-scenarios` runs several scenarios, and one of them injects a fault.** The fault stays in place when its scenario ends, so the later scenarios run on a network that is already broken. | Run each scenario by itself: `cassian test <topology.yaml> --scenario <id>`. Each run builds a new lab. |
+| **2. A route test gives a prefix without its mask.** `192.0.2.0` is read as `192.0.2.0/32`, so a route to `192.0.2.0/24` isn't found. Affects `route_present`, `route_absent`, `route_advertised_to` and `route_not_advertised_to`. | Always write the mask: `192.0.2.0/24`. |
+| **3. A route or BGP test gives an IPv6 prefix.** `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_community` and `bgp_as_path` look only at IPv4 routes, but `cassian validate` accepts an IPv6 prefix. | Don't use these tests for IPv6 prefixes. |
+| **4. `evpn_bgp_session_up` has `expect: fail`.** The test can miss a session that is up. | Don't use this test with `expect: fail`. |
+| **5. The router doesn't answer, or answers with nothing.** The test takes that as "not there". Affects the six tests in row 3, `ospf_neighbor_up`, `interface_state`, `evpn_mac_route_present`, `evpn_mac_route_absent` and `evpn_vni_route_present`, when they check that something is absent. An `exec` test with `expect: fail` is affected when its command fails. | Next to each one, add a test on the same node that makes the same check and has to find something: next to `route_not_advertised_to`, for example, `route_advertised_to` for a prefix that must be advertised. It fails when the router doesn't answer. |
+| **6. `ping` has `expect: fail`, and the node has no `ping` command.** | Add a `ping` from the same node that has to succeed. |
+| **7. `ping` or `tcp` has `expect: pass`, and the target answers only through the container management network.** The path you wanted to test can be down. | For `ping`, set `src_if` to the node's lab interface, for example `src_if: eth1`. A `tcp` test ignores `src_if` in 2.1.0, so don't take its PASS alone as proof of the path. |
+| **8. `expect` is misspelled in a `ping`, `tcp`, `bgp_neighbor` or `exec` test.** `cassian validate` accepts it, and the test runs as `expect: pass`. | Write exactly `pass` or `fail`. |
+
+Rows 2, 4, 5, 6 and 7 also apply to `wait_for` steps in scenarios.
+
+## One run doesn't cover both tests and scenarios
+
+`cassian test <topology.yaml>` runs the declared tests and no scenarios. With `--scenario` or `--all-scenarios` it runs scenarios and skips the declared tests. The [CLI reference](cli-reference-v1.md) says that `--all-scenarios` runs after the steady-state tests; that is wrong. If your topology has both, run both.
+
+## When it will be fixed
+
+The fixes will be in the next release. It has no date yet, and there will be no 2.1.1: the fixes depend on changes made to the engine since 2.1.0. We will update this page when the release is out.
+
+## How we know
+
+We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. These are the cases we know of. There may be others.
