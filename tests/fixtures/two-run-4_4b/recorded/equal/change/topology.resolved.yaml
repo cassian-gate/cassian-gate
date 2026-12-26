@@ -1,0 +1,159 @@
+links:
+- endpoints:
+  - r1:eth1
+  - r2:eth1
+  ipv4:
+  - 198.51.100.56/31
+  - 198.51.100.57/31
+name: two-run-equal-sonic-change
+nodes:
+- asn: 65091
+  bgp:
+    neighbors:
+    - peer: r2
+      remote_as: 65092
+  name: r1
+  networks:
+  - 192.0.2.93/32
+  router_id: 192.0.2.93
+  type: frr
+  runtime: container
+  _runtime: container
+- asn: 65092
+  bgp:
+    neighbors:
+    - peer: r1
+      remote_as: 65091
+  image: local/sonic-vm:202405
+  name: r2
+  networks:
+  - 192.0.2.94/32
+  router_id: 192.0.2.94
+  runtime: vm
+  type: sonic-vm
+  _runtime: vm
+  sonic_mode: generated
+scenarios:
+- description: r2's BGP session to r1, read through a bounded wait
+  id: equal_session
+  steps:
+  - wait_for:
+      dst: 198.51.100.56
+      expect: pass
+      from: r2
+      interval_s: 1
+      timeout: 60
+      type: bgp_session_up
+tests:
+- expect: pass
+  kind: invariant
+  name: r2_session_to_r1
+  node: r2
+  timeout_s: 60
+  type: bgp_session_up
+  src: r2
+  dst: 198.51.100.56
+- dst: 198.51.100.56
+  expect: pass
+  kind: bgp_neighbor
+  name: r2_bgp_neighbor_r1
+  retry_interval_s: 1.0
+  src: r2
+  timeout_s: 60
+- expect: pass
+  kind: invariant
+  name: r1_session_to_r2
+  node: r1
+  timeout_s: 60
+  type: bgp_session_up
+  src: r1
+  dst: 198.51.100.57
+- expect: pass
+  kind: invariant
+  name: r2_has_r1_network
+  node: r2
+  prefix: 192.0.2.93/32
+  type: route_present
+  src: r2
+- expect: pass
+  kind: route_prefix
+  name: r2_route_prefix_r1_network
+  prefix: 192.0.2.93/32
+  src: r2
+- as_path: _65091_
+  expect: pass
+  kind: invariant
+  name: r2_as_path_r1_network
+  node: r2
+  prefix: 192.0.2.93/32
+  type: bgp_as_path
+  src: r2
+- as_path: _65091_
+  expect: fail
+  kind: invariant
+  name: r2_as_path_unadvertised
+  node: r2
+  prefix: 203.0.113.91/32
+  type: bgp_as_path
+  src: r2
+- expect: pass
+  kind: invariant
+  name: r2_route_absent_unused
+  node: r2
+  prefix: 198.18.1.0/24
+  type: route_absent
+  src: r2
+- expect: pass
+  kind: invariant
+  name: r1_advertises_network_to_r2
+  node: r1
+  peer: r2
+  prefix: 192.0.2.93/32
+  type: route_advertised_to
+  src: r1
+- expect: pass
+  kind: invariant
+  name: r2_link_route_present
+  node: r2
+  prefix: 198.51.100.56/31
+  type: route_present
+  src: r2
+- count: 1
+  expect: pass
+  kind: ping
+  name: r1_ping_r2_link
+  src: r1
+  to: 198.51.100.57
+  _dst_kind: ip
+  _dst_value: 198.51.100.57
+- expect: pass
+  kind: invariant
+  name: r1_learns_r2_network
+  node: r1
+  prefix: 192.0.2.94/32
+  type: route_present
+  src: r1
+- as_path: _65092_
+  expect: pass
+  kind: invariant
+  name: r1_as_path_r2_network
+  node: r1
+  prefix: 192.0.2.94/32
+  type: bgp_as_path
+  src: r1
+- expect: pass
+  kind: invariant
+  name: r2_advertises_network_to_r1
+  node: r2
+  peer: r1
+  prefix: 192.0.2.94/32
+  type: route_advertised_to
+  src: r2
+- count: 1
+  expect: pass
+  kind: ping
+  name: r1_ping_r2_network
+  src: r1
+  to: 192.0.2.94
+  _dst_kind: ip
+  _dst_value: 192.0.2.94

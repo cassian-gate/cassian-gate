@@ -57,6 +57,7 @@ Cassian Gate **IS NOT**
 
 ```bash
 cassian doctor
+cassian checks [--json]
 cassian validate <topology.yaml>
 cassian validate-contrib <path>
 cassian preflight <topology.yaml>
@@ -67,9 +68,10 @@ cassian preflight <topology.yaml>
 ```bash
 cassian import <source> --out <dir>                  # NetBox-derived export + rendered FRR configs -> topology + starter invariants
 cassian import <source> --out <dir> --backend netbox # --backend defaults to netbox
+cassian import <source> --out <dir> --backend netbox-dump   # NetBox dump bundle (manifest + endpoint files) -> topology + starter invariants
 ```
 
-Input is Cassian's **defined contract**, not a raw NetBox API dump (BGP/static-routes are plugin-only). See [Brownfield Importer](brownfield-importer.md).
+`--backend netbox` reads Cassian's **defined contract** (`netbox_export.json`), not a raw NetBox API dump; `--backend netbox-dump` reads a bundle captured from the NetBox REST API (a manifest and four endpoint files). See [Brownfield Importer](brownfield-importer.md).
 
 ### Execution (Validation)
 
@@ -92,6 +94,16 @@ cassian status <lab>
 cassian exec <lab> <node>
 cassian vty <lab> <node> "<command>"
 cassian collect <lab>
+```
+
+`cassian vty` is FRR-only. On a non-FRR node it exits `2` before running anything.
+On a container node it redirects you to `cassian exec` (NOS-agnostic, allow-listed).
+On a vm-runtime node it does not offer `cassian exec`, which reaches the node's
+launcher container, not the NOS; its `Next:` lines read:
+
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
 ```
 
 ### DevOps Integration
@@ -408,7 +420,7 @@ cassian test <topology.yaml>
 ```bash
 cassian status <lab>
 cassian exec <lab> <node>
-cassian vty <lab> <node>
+cassian vty <lab> <node>          # FRR-only; another node type exits 2 and prints its next step
 cassian collect <lab>
 cassian down <lab>
 ```
@@ -531,6 +543,7 @@ Rules:
 
 ```text
 datacenter-bgp-safety
+sonic-bgp-base
 ```
 
 Typical behavior for supported pack usage:
@@ -660,6 +673,111 @@ Supported node types:
 | nft-fw   | nftables firewall |
 | sonic-vm | SONiC VM runtime  |
 
+Routing config on `frr` nodes — two modes, `frr_mode`:
+
+```yaml
+nodes:
+  - name: r1
+    type: frr
+    frr_mode: preconfigured        # or: generated (the default)
+```
+
+- `generated` (default): Cassian Gate generates a minimal FRR configuration
+- `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or overwrite it
+- full field reference: `topology-schema-v1.md` §3.1
+
+Important current boundary for vendor NOS VM nodes:
+
+- **ping tests are supported** on `sonic-vm` / NOS VM nodes: a ping with `src:` the guest runs against the guest NOS and produces an authoritative verdict
+- **a `tcp` test runs from a `sonic-vm` node** (the node as `src`: the connection is attempted from the guest NOS); a `tcp` test whose `dst` is the node is rejected at validation time
+- **an invariant type the node's NOS provider does not declare implemented is not supported** on the node (DC v2.1 §10) and is rejected at validation time; the refused list is **derived** from the provider's capability declarations (see below)
+- current truthful behavior for an unsupported NOS VM test kind is:
+  - misuse / unsupported test surface
+  - exit code `2`
+
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS. *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
+
+Routing config on `sonic-vm` nodes — two modes, `sonic_mode`:
+
+```yaml
+nodes:
+  - name: s1
+    type: sonic-vm
+    runtime: vm
+    sonic_mode: preconfigured        # or: generated (the default)
+    sonic_config_db: ./s1-config-db.json   # required iff preconfigured
+```
+
+- `generated` (default): Cassian Gate writes a `config_db.json` overlay; platform tables are never touched
+- `preconfigured`: you supply the **complete** `config_db.json`; it must carry `PORT` and `DEVICE_METADATA`, and no generation runs
+- a relative `sonic_config_db` resolves against the **topology file's** directory, never the working directory
+- declaring `sonic_config_db` without `sonic_mode: preconfigured` is rejected, exit `2`
+- full field reference: `topology-schema-v1.md` §3.1
+
+File copy on vm nodes: guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+
+Example of a refused reference (a tcp test whose destination is a vm node; handover E-1):
+
+```yaml
+name: tcp-to-vm
+
+nodes:
+  - name: r1
+    type: frr
+  - name: s1
+    type: sonic-vm
+    runtime: vm
+    image: local/sonic-vm:202405
+
+links:
+  - endpoints: ["r1:eth1", "s1:eth1"]
+
+tests:
+  - name: tcp_to_s1
+    kind: tcp
+    src: r1
+    dst: s1
+    port: 179
+```
+
+Expected outcome (`cassian validate`, measured):
+
+```text
+ERROR: tests[1] (tcp_to_s1): a tcp test has 'dst: s1', and 's1' is a vm-runtime node of type 'sonic-vm'; this is refused. Why: a tcp test runs from a sonic-vm node; only a sonic-vm destination is refused: Cassian starts the test's listener with nc on the destination node, and the SONiC guest has no nc. Valid: give 'dst' a node whose resolved runtime is 'container'; a 'sonic-vm' node may be the test's src. Node type 'sonic-vm' refuses, per its provider's declarations: tests tcp to a node of this type; invariant types evpn_mac_route_valid, ospf_neighbor_up, interface_state (DC v2.1 §10, 'Model vs runtime backend').
+exit code: 2
+```
+
+The list of what a node type refuses is **derived** from its provider's capability
+declarations, not maintained by hand. For `sonic-vm` the implemented set is currently
+`bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node, and the
+invariant types `bgp_session_up`,
+`bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`,
+`route_present`, `route_absent`, `route_advertised_to`,
+`route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`,
+`evpn_mac_route_present` and `evpn_mac_route_absent`. A `sonic-vm` node with an
+explicit `runtime: container` is rejected at validation (exit 2): set `runtime: vm`,
+or omit it.
+
+Meaning: the node's provider does not declare the check in that place, and the message gives the provider's own reason: here, Cassian starts a `tcp` test's listener with `nc` on the destination node, and the SONiC guest has no `nc`. A `tcp` test or a ping whose `src` is a `sonic-vm` node runs: it is executed against the guest.
+
+Which references to a `sonic-vm` node are rejected:
+
+- rejected: `dst` (or `to`) on `tcp`, and `node` on the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up`
+- not rejected: `src` on `tcp`, `bgp_neighbor` and `route_prefix`, and `node` on every invariant type in the implemented set above
+- not rejected: `src` on `ping` -- ping is supported on vm nodes and runs against the guest
+- not rejected: `dst` / `to` / `to_ip` on `ping` -- addressing only, not a node the framework execs into
+- not rejected: IP literals -- only node names resolve to a runtime
+
+Support boundary:
+
+- supported current surfaces for `sonic-vm`: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only `show …` (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case) or `vtysh -c "show …"` command on the guest, and the test kinds and invariant types in the implemented set above. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it. **Candidate-config input** is supported too (`sonic/<node>.json`; see Candidate Configuration).
+- unsupported current surfaces: test kinds and invariant types outside the implemented set above (the deferred list the validation rejection message derives), guest `copy_from_node`, and candidate-config input against any other vendor NOS VM node type; the fault `prefix_blackhole` and packet capture on the node; on a generated node, the keys `bgp.route_maps`, `ipv4_unicast.route_map_in`, `ospf` and `static_routes`, and any `networks` entry other than the node's own loopback; `cassian run --capture-config`
+
+Scope boundary:
+
+- this does not currently establish test or invariant support for `sonic-vm` beyond the supported surfaces listed above, or any test support beyond ping for other vendor NOS VM node types
+- any future NOS VM test/exec support requires an explicit contract surface and proof
+
 ---
 
 # 7️⃣ Links
@@ -726,7 +844,7 @@ Supported mode:
 
 ## Supported Node Shape
 
-EVPN participants currently use `frr` nodes with explicit roles.
+EVPN participants use `type: frr` nodes, or `type: sonic-vm` nodes with `role: leaf`, with explicit roles.
 
 Example:
 
@@ -751,11 +869,12 @@ nodes:
 
 Rules:
 
-- EVPN participant nodes must use `type: frr`
+- EVPN participant nodes must use `type: frr`, or `type: sonic-vm` with `role: leaf`
 - spine nodes must declare `evpn_rr: true`
 - leaf nodes must not declare `evpn_rr: true`
 - EVPN participant nodes require `router_id`
 - leaves must have an explicit direct link to at least one RR spine
+- a `sonic-vm` leaf must not declare `bgp.neighbors`, nor an `asn` other than `fabric.evpn.asn` (exit code `2`): its BGP is built from the fabric alone
 
 ---
 
@@ -929,13 +1048,13 @@ cassian up topologies/evpn_runtime_generation.yaml
 Run authoritative gate proof:
 
 ```bash
-cassian test topologies/evpn_runtime_generation.yaml
+cassian test topologies/evpn_mac_route_present.yaml
 ```
 
 Replay deterministically:
 
 ```bash
-cassian replay labs/clab-evpn-runtime-generation --gate --verify-results
+cassian replay labs/clab-evpn-mac-route-present --gate --verify-results
 ```
 
 Negative misuse proofs:
@@ -944,6 +1063,34 @@ Negative misuse proofs:
 cassian test topologies/neg/evpn_invalid_vni.yaml
 cassian test topologies/neg/evpn_invalid_roles.yaml
 ```
+
+---
+
+## Convergence Gate Before Tests
+
+Before `cassian test` lets any test read EVPN state in a `fabric.evpn` lab, the control-plane precheck waits for the fabric to converge:
+
+- it polls every EVPN leaf, once a second, for the MAC route of every host declared under `fabric.evpn` (the host's `mac`, in its VLAN's `vni`)
+- it accepts only when every declared route is present on every leaf on 3 consecutive polls; a poll with any route missing starts the count again
+- the bound is 30 s, or 60 s when replaying; replays are gated too
+- if the routes are not present and stable within the bound, the run fails before any test, naming each missing route (leaf, host, MAC, VNI) or how many consecutive full polls were reached, and every declared test is recorded `observed: blocked`, `verdict: fail`
+
+The precheck runs for every run without scenarios, and for a scenario run with `--precheck-controlplane`.
+
+Inspect what it did:
+
+```bash
+python -m json.tool labs/clab-<lab>/results.json
+```
+
+Look for:
+
+- `summary.precheck.settle.kind: evpn-route-poll` and `outcome: accepted`
+- `summary.precheck.settle.absent_at_last` after a timeout
+- `timing.precheck.settle` for attempts, elapsed time and the final consecutive count (these vary from run to run and are excluded from the tamper digest)
+- `summary.readiness.outcome` (`ready` or `failed`) for the node-readiness gate that runs before the precheck, and `timing.readiness.elapsed_ms` for how long it took (excluded from the tamper digest)
+
+The gate decides only whether tests run; it never alters what a test that runs observes. When it fails, check that each listed host is up and has sent traffic on its access link, and that each leaf's EVPN session to the route reflector is Established. The full record is described under `--precheck-controlplane` in `docs/cli-reference-v1.md`.
 
 ---
 
@@ -1089,8 +1236,8 @@ When the built-in invariant catalog can't express the check you need, an `exec` 
 ```yaml
 - name: bgp_peer_established
   kind: exec
-  src: r1                                    # target node; type derived (frr | nft-fw)
-  command: vtysh -c "show bgp summary json"  # read-only: frr -> vtysh -c "show …"; nft-fw -> nft list …
+  src: r1                                    # target node; type derived (frr | nft-fw | sonic-vm)
+  command: vtysh -c "show bgp summary json"  # read-only: frr -> vtysh -c "show …"; nft-fw -> nft list …; sonic-vm -> show … or vtysh -c "show …" (refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case)
   assertion:
     field:
       path: [ipv4Unicast, peers, "10.0.0.2", state]
@@ -1384,7 +1531,7 @@ Required fields:
 
 | Field  | Description                                                         |
 | ------ | ------------------------------------------------------------------- |
-| node   | Node where the BGP session is checked (FRR-typed)                   |
+| node   | Node where the BGP session is checked (an `frr` or `sonic-vm` node) |
 | neighbor | IPv4 literal of the BGP neighbor on that node (canonical alias `dst` accepted) |
 
 Example:
@@ -1719,7 +1866,7 @@ Required fields:
 
 | Field   | Description                                                       |
 | ------- | ----------------------------------------------------------------- |
-| node    | FRR node (`type: frr`) where the route must be observed           |
+| node    | `frr` or `sonic-vm` node where the route must be observed         |
 | prefix  | Prefix being validated (CIDR)                                     |
 | as_path | A regular expression matched against the route's AS-path          |
 
@@ -1756,7 +1903,7 @@ Behavior:
 - The invariant inspects the BGP route entry on the specified node and extracts its AS-path, normalised to a space-separated string of AS numbers **in path order** (never sorted -- path order is significant).
 - The declared `as_path` regex is matched against that string with `re.search`; the FRR-native `_` idiom is translated to a delimiter alternation before compilation.
 - If the route is absent, the invariant fails gracefully (`route_present: false` in the failure record), never a silent pass.
-- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a non-`frr` / unknown `node`) are rejected at `cassian validate` time with a corrective error.
+- Malformed declarations (an empty / non-string `as_path`, a pattern that does not compile, an invalid `prefix`, or a `node` that is unknown or neither `frr` nor `sonic-vm`) are rejected at `cassian validate` time with a corrective error.
 - BGP AS-confederation handling and 4-byte AS distinctions beyond FRR's native parsing are out of scope.
 
 Artifacts produced:
@@ -1787,7 +1934,7 @@ This is useful for validating OSPF adjacency establishment such as:
 - post-change OSPF re-adjacency
 - guarded assertion of OSPF Full adjacency before further routing-policy invariants
 
-This invariant is **FRR-only**; declaring `ospf_neighbor_up` against a non-FRR `src` node is rejected at validation with exit code `2`.
+This invariant is **FRR-only**; declaring `ospf_neighbor_up` against a non-FRR `src` node is rejected at validation with exit code `2`. On a `sonic-vm` `src` the rejection is a deterministic unsupported error naming the invariant and the node: OSPF on SONiC is not supported in this release (see `docs/cli-reference-v1.md` §7).
 
 Required fields:
 
@@ -2058,6 +2205,31 @@ Required fields:
 - `mac`
 - `vni`
 
+### EVPN MAC Route Valid
+
+Validates that the node holds a type-2 route for the specified MAC and VNI with at least one path marked valid, a route the node can use. FRR only.
+
+Example:
+
+```yaml
+tests:
+  - name: leaf2_has_valid_host1_mac_route
+    kind: invariant
+    type: evpn_mac_route_valid
+    node: leaf2
+    mac: "00:11:22:33:44:55"
+    vni: 10100
+    expect: pass
+```
+
+Required fields:
+
+- `kind: invariant`
+- `type: evpn_mac_route_valid`
+- `node`
+- `mac`
+- `vni`
+
 ### EVPN VNI Route Present
 
 Validates that EVPN control-plane route presence exists for the specified VNI on the specified node.
@@ -2103,6 +2275,8 @@ Required fields:
 - `type: evpn_bgp_session_up`
 - `node`
 - `peer`
+
+`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up.
 
 ### Expected outcomes
 
@@ -2214,7 +2388,9 @@ Example failed-invariant record shape in `results.json`:
 
 Summary rendering in `results.summary.txt`:
 
-Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
+The `failed_tests:` and `failed_scenarios:` lists name every failed test and every failed scenario: neither list is capped, and neither ends in an over-cap line.
+
+Each failed-invariant line in the `failed_tests:` block is always followed by an indented `observed:` block — never a silent line — in one of two forms: the present payload block (illustrated below), or, when the record's `observed_state` is absent or non-dict, an explicit **absence indicator** carrying `type:`, `target:`, `expected:`, and a literal `detail: (structured failure detail unavailable for this invariant type)` line. Indentation is fixed: header at 4-space, key/value lines at 6-space, list entries at 8-space. List values in an `observed:` block are capped at 5 entries with a trailing `(+<N> more)` over-cap line. When the record carries `observed_state_truncated: true`, the renderer emits a literal trailing line `(observed_state truncated; full payload in results.json)` at 6-space indent. See `docs/topology-schema-v1.5.md` §5–§6 for the absence-indicator render rule and the suppression boundary.
 
 Example summary block:
 
@@ -2334,7 +2510,7 @@ Accepted condition types:
 - `bgp_session_up` — BGP session to `dst` (IPv4 neighbor) reaches Established
 - `route_present` — `prefix` (CIDR) present in BGP RIB on `from`
 - `route_advertised_to` — `prefix` (CIDR) advertised toward `peer` (node name)
-- `evpn_bgp_session_up` — EVPN BGP session to `peer` (node name) reaches Established
+- `evpn_bgp_session_up` — EVPN BGP session to `peer` (node name) is Established with the EVPN family negotiated
 - `evpn_vni_route_present` — EVPN type-2/3 route present for `vni` (integer)
 - `evpn_mac_route_present` — EVPN type-2 route for `mac` + `vni` is present
 
@@ -2503,6 +2679,7 @@ If multiple links exist between the same nodes, explicit interfaces are required
 
 - `node`
 - `prefix`
+- refused on a `sonic-vm` node (exit code `2`)
 
 Invalid values fail fast with exit code `2`.
 
@@ -2554,64 +2731,64 @@ cassian test <topology.yaml> \
   --candidate-config <dir>
 ```
 
-Directory layout:
-
-```text
-<dir>/
-  <node-name>/
-    <config-files>
-```
-
-Currently proven supported examples:
+Directory layout (one file per node, in the subdirectory of the node's type):
 
 ```text
 <dir>/
   frr/<node>.conf
-  nft/<node>.nft
+  nft/<node>.nft          (or nft/<node>.ruleset)
+  sonic/<node>.json
 ```
+
+A file under any other subdirectory is refused before any lab (`Candidate config directory structure invalid`, exit code `2`).
 
 Rules:
 
-- full replacement
-- no merge
-- atomic apply
+- every planned node is attempted, and one failed apply fails the run
 - failure aborts gate
 - candidate config is non-authoritative input only
 - verdicts still come only from tests / scenarios / invariants
+- FRR and nft-fw candidates: full replacement, no merge
 
-Important current boundary for vendor NOS VM nodes:
+A candidate that takes down a BGP session the topology declares, in a run of the declared tests (without `--scenario` or `--all-scenarios`): the control-plane precheck runs after the apply and ends the run.
 
-- candidate-config for supported `sonic-vm` / NOS VM nodes is **not currently a supported candidate-config surface**
-- unsupported or undefined NOS VM candidate-config input is rejected explicitly
-- current truthful behavior for unsupported NOS VM candidate-config input is:
-  - misuse / invalid candidate-config surface
-  - exit code `2`
+- The verdict is still `fail`.
+- The precheck's failure names every declared peer not `Established`.
+- What you lose is the per-test judgment: the declared tests are recorded `blocked`.
 
-Example of current unsupported behavior:
+To have the tests judge a change that takes a session down, run a scenario, as `topologies/sonic-bgp-session-live.yaml` does.
 
-```bash
-cassian test topologies/vendor_nos_smoke.yaml \
-  --candidate-config tests/fixtures/vendor-nos-cand-neg-unsupported
-```
+## SONiC (`sonic-vm`) candidates
 
-Expected outcome:
+A `sonic-vm` candidate is `sonic/<node>.json`: a `config_db.json` document, a JSON object keyed by ConfigDB table. The node's `sonic_mode` decides what is loaded; in both modes the loaded document replaces the running configuration in full (`config reload`) and is read back.
 
-```text
-ERROR: Candidate config directory structure invalid: <dir>
-exit code: 2
-```
+- `generated` (the default): the candidate is merged, field by field, onto the guest's `/etc/sonic/config_db.json` (the image's stock file: provisioning never rewrites it), and the composed document is loaded. It replaces the configuration provisioning loaded: every field the candidate does not set takes the stock value, among them `DEVICE_METADATA.localhost.bgp_asn` (stock `65100`) and `hostname` (stock `sonic`), and the base's 32 stock BGP neighbours stay. Restate in the candidate every field you need. A `PORT` table, or `hwsku`, `platform` or `mac` under `DEVICE_METADATA.localhost`, is refused before any lab (exit code `2`).
+- `preconfigured`: the candidate is a complete `config_db.json` and is loaded as written; a file that lacks `PORT` or `DEVICE_METADATA` is refused before any lab (exit code `2`). Its readiness waits for the routing daemons to answer, not for its prefixes.
 
-Meaning: this candidate-config surface is unsupported or malformed for the current command/topology.
+In either mode, a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under `DEVICE_METADATA.localhost` is refused before any lab (exit code `2`).
+
+On a `sonic-vm` EVPN leaf, a generated candidate keeps every EVPN session peer the topology declares in its `BGP_NEIGHBOR` table, and the composed `DEVICE_METADATA.localhost.bgp_asn` must equal the ASN the topology declares (set it in the candidate); otherwise the apply fails before any bytes are sent. The EVPN fragment is generated from the topology on every apply, so the candidate directory holds no fragment file.
+
+Records, all evidence:
+
+- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record.
+- `config_db.json` in a node's configuration directory, `labs/clab-<lab>/nodes/<node>/`, is a generated output: nothing in the product reads it, and an operator does not author it.
+- `frr_evpn_fragment.json` in a node's configuration directory (on an EVPN leaf) is a generated output: nothing in the product reads it, and an operator does not author it.
+- `<node>.composed.json` in the apply directory, `labs/clab-<lab>/artifacts/apply/`, is a generated output: nothing in the product reads it, and an operator does not author it.
+
+## Replay and boundaries (all candidates)
+
+`cassian replay` does not re-apply a candidate: a replay of a run that applied one runs without it.
 
 Support boundary:
 
-- supported current surfaces: generated FRR and nft-fw candidate files only
-- unsupported current surfaces: vendor NOS / sonic-vm candidate-config input
+- supported current surfaces: candidate files for generated FRR nodes, for nft-fw nodes, and for sonic-vm nodes in either mode
+- unsupported current surfaces: any other vendor NOS candidate-config input
 
 Scope boundary:
 
-- candidate config support is currently proven only for the existing supported candidate-apply surfaces
-- this does not currently establish candidate-config support for `sonic-vm` or other vendor NOS VM node types
+- candidate config support is proven only for the supported surfaces above
+- this does not establish candidate-config support for any other vendor NOS VM node type
 - any future NOS VM candidate-config support requires an explicit contract surface and proof
 
 ---
@@ -3148,6 +3325,14 @@ cassian test topologies/three-frr-two-hosts-fw-routed.yaml \
 ```
 
 Phase 1a expanded the built-in FRR profile set (now: `frr-routing-basic`, `frr-bgp-basic`, `frr-ospf-basic`, `frr-interfaces-basic`, `frr-comprehensive`) and switched FRR probes to JSON form (`vtysh -c "show ... json"`) with Linux iproute2 primitives for the interfaces profile. See [`docs/cli-reference-v1.md`](cli-reference-v1.md) for the full `--state-capture` / `--state-profile` flag reference and per-profile descriptions.
+
+Built-in SONiC profiles, for `sonic-vm` nodes (each command runs on the guest):
+
+- `sonic-routing-basic`: `vtysh -c "show ip route json"`, `vtysh -c "show ipv6 route json"`
+- `sonic-bgp-basic`: `vtysh -c "show bgp summary json"`, `vtysh -c "show bgp ipv4 unicast json"`
+- `sonic-interfaces-basic`: `show interfaces status`, `show ip interfaces`
+
+Their output is evidence only; never compared across runs: the routing and BGP commands carry timers and the image's stock peers. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`. With `--state-capture both`, the pre and post sets of one run are compared into the diff artifact, which is supporting evidence and never part of a verdict.
 
 ### Artifact Path
 

@@ -10,23 +10,22 @@ This recipe answers a first-use question:
 
 **What changed between my baseline and my proposed change?**
 
-`cassian test --two-run` runs Cassian Gate twice — once against a
-baseline topology, once against a change topology with a candidate
-operational-config directory applied — and writes a two-run bundle
-that records both runs alongside an evidence-only diff summary.
+`cassian test --two-run` runs Cassian Gate twice from one topology,
+the one given with `--two-run-topology`: once as a baseline run, and
+once as a change run with a candidate operational-config directory
+applied. It writes a two-run bundle that records both runs
+alongside an evidence-only diff summary.
 
-The "change" is the combination of the change topology and the
-candidate-config directory. The candidate-config directory contains
-the device configs (FRR `.conf` files, and optionally nft rulesets)
+The "change" is the candidate-config directory. It contains the
+device configs (FRR `.conf` files, and optionally nft rulesets)
 that are applied to the live devices during the change run only.
 Per-run `results.json` files carry each run's verdict at
 `overall.verdict`; the diff summary in the bundle is advisory
 evidence describing what differs between the two runs.
 
-The recipe references three existing inputs:
+The recipe references two existing inputs:
 
-- Baseline topology: [`topologies/rw-bgp-tenant30-baseline.yaml`](../../../topologies/rw-bgp-tenant30-baseline.yaml)
-- Change topology: [`topologies/rw-bgp-tenant30-change.yaml`](../../../topologies/rw-bgp-tenant30-change.yaml)
+- Topology, for both runs: [`topologies/rw-bgp-tenant30-change.yaml`](../../../topologies/rw-bgp-tenant30-change.yaml)
 - Candidate-config directory: [`tests/fixtures/rw-bgp-tenant30-change/`](../../../tests/fixtures/rw-bgp-tenant30-change) (the FRR configs applied on the change run)
 
 These all live in the repository; the recipe does not copy or
@@ -42,16 +41,20 @@ per [`docs/quickstart.md`](../../../docs/quickstart.md) (also at
 cassian test \
   --two-run \
   --two-run-topology topologies/rw-bgp-tenant30-change.yaml \
-  --candidate-config tests/fixtures/rw-bgp-tenant30-change/ \
-  topologies/rw-bgp-tenant30-baseline.yaml
+  --candidate-config tests/fixtures/rw-bgp-tenant30-change/
 ```
 
-The positional argument is the baseline topology;
-`--two-run-topology` supplies the change topology; and
-`--candidate-config` supplies the directory of FRR (and optionally
-nft) configs applied to the change run only. Cassian Gate runs
-both topologies from clean state in sequence and assembles a
-two-run bundle under `labs/`.
+`--two-run-topology` supplies the topology both runs are built
+from, and `--candidate-config` supplies the directory of FRR (and
+optionally nft) configs applied to the change run only. The command
+takes no positional argument: with `--two-run` alone, a positional
+topology or lab name is ignored. Cassian Gate runs the topology from
+clean state twice, in sequence, and assembles a two-run bundle under
+`labs/`.
+
+To build the baseline run from a topology file of its own, see
+`--two-run-baseline-topology` in the
+[CLI reference](../../../docs/cli-reference-v1.md).
 
 ## What to look for
 

@@ -80,15 +80,15 @@ Default behavior:
 Arguments:
 
 * `<source>`  
-  Brownfield source directory containing a committed NetBox-derived export (`netbox_export.json`) and rendered device configs under `rendered/`. This is Cassian Gate's **defined input contract**, not a raw NetBox API dump; see the [Brownfield Importer](brownfield-importer.md) guide.
+  Brownfield source directory in one of two layouts. For the default `netbox` backend: a committed NetBox-derived export (`netbox_export.json`), Cassian Gate's **defined input contract** rather than a raw NetBox API dump. For `netbox-dump`: a NetBox dump bundle captured from the REST API (`manifest.json` and four endpoint files). Either may carry rendered FRR configs under `rendered/`. See the [Brownfield Importer](brownfield-importer.md) guide.
 
 Flags:
 
 * `-o`, `--out <dir>` (required)  
-  Output directory for the emitted pair: an authoritative `topology.yaml` (with embedded scenario tests) and `tests/starter_invariants.yaml`.
+  Output directory for the emitted pair: an authoritative `topology.yaml` (with embedded scenario tests) and `tests/starter_invariants.yaml`, whose `needs_device_configuration` section sets aside the `route_present` checks for declared static routes, which pass only where routing comes from device configuration.
 
 * `--backend <name>`  
-  Importer backend (default: `netbox`). The backend seam is open for future sources; additional backends are planned but not yet available.
+  Importer backend (default: `netbox`). `netbox` reads Cassian Gate's defined contract (`netbox_export.json`); `netbox-dump` reads a NetBox dump bundle (`manifest.json` and four endpoint files) captured from NetBox 4.6.8 with the `netbox-bgp` plugin 0.19.0. The names `git-ansible`, `cloudvision` and `live-netbox` are reserved for future backends; selecting one is rejected with a corrective message.
 
 Behavior:
 
@@ -113,12 +113,26 @@ Arguments:
 Behavior:
 
 * if no command is provided, opens an interactive shell
+* On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS.
+* *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
 
 ---
 
 ### `cassian vty <lab> <node> "<vtysh command>"`
 
 **Purpose:** Run a vtysh command on an FRR node.
+
+**FRR-only.** `cassian vty` is a vtysh shortcut. If `<node>` resolves to any
+node type other than `frr`, the command exits `2` before running anything. On a
+container node it redirects you to `cassian exec <lab> <node> "<command>"`, which
+is NOS-agnostic and allow-listed. On a vm-runtime node it does not offer
+`cassian exec`, which reaches the node's launcher container, not the NOS; its
+`Next:` lines read:
+
+```text
+  <node> is a VM-runtime node: 'cassian exec' reaches its launcher container, not the NOS.
+  Reach the NOS with: ssh admin@<node id>
+```
 
 Arguments:
 
@@ -130,18 +144,18 @@ Arguments:
 
 ### `cassian status <lab> [flags]`
 
-**Purpose:** Show lab status (containers + optional FRR info).
+**Purpose:** Show lab status (containers, plus optional BGP and route information for each node whose NOS provider implements the status legs: today `frr` and `sonic-vm`).
 
 Flags:
 
 * `--bgp`  
-  Include `show bgp summary` for FRR nodes.
+  Include `show bgp summary` for `frr` and `sonic-vm` nodes. Expected peers are derived only from links between two `frr` nodes, so a `sonic-vm` node prints `BGP (none)`; its observed sessions are in `--json` and `--bgp-verbose`.
 
 * `--bgp-verbose`  
   Print full `show bgp summary` output.
 
 * `--strict`  
-  Exit non-zero if any FRR peers are not `Established`.
+  Exit non-zero if any expected peer (derived from links between two `frr` nodes) is not `Established`.
 
 * `--interfaces`  
   Include `ip -br a` output per node.
@@ -153,7 +167,7 @@ Flags:
   Emit machine-readable JSON (no command echo).
 
 * `--routes`  
-  Validate expected routes exist (read-only check).
+  Validate expected routes exist (read-only check). Expected routes are derived for `frr` nodes only, so a `sonic-vm` node prints no ROUTES line, and `--strict` cannot fail on its routes.
 
 * `--routes-verbose`  
   Include raw `show ip route` output (human mode).
@@ -210,6 +224,11 @@ Output flags:
 * `--json`  
   Print `results.json` to stdout in addition to writing the file.
 
+Candidate configuration:
+
+* `--candidate-config <dir>`  
+  Apply candidate operational configs from a directory before running tests. Every planned node is attempted, and one failed apply fails the run. Directory contract: `frr/<node>.conf`, `nft/<node>.nft|.ruleset` and/or `sonic/<node>.json`. The rules, the two `sonic_mode` behaviours and their limits are in the operator cheat sheet's Candidate Configuration section.
+
 Scenario flags:
 
 * `--scenario <id>`  
@@ -224,8 +243,36 @@ Scenario flags:
 Convergence control:
 
 * `--precheck-controlplane`  
-  Run global control-plane prechecks (e.g., BGP wait) before executing scenarios.  
-  Default: off when `--scenario` / `--all-scenarios` is used.
+  Run the global control-plane precheck before executing scenarios.  
+  Default: off when `--scenario` / `--all-scenarios` is used. A run without scenarios always runs it.
+
+Control-plane precheck:
+
+* Runs, when selected, if the topology declares BGP: a node with `asn` or a `bgp` mapping, or `fabric.evpn.enabled: true` (replay labs included).
+* Waits for each derived BGP participant's sessions, polling once a second (bound 30 s; 60 s for an EVPN replay lab).
+* In a `fabric.evpn` lab, then polls once a second within the same bound until every host declared under `fabric.evpn` has its MAC route on every EVPN leaf on 3 consecutive attempts. Any other lab sleeps a fixed 5 s instead.
+* Fails the run before any test reads state, recording every declared test `observed: blocked`, when a session wait fails or times out; when the routes are not present and stable within the bound; when the EVPN declaration names no leaf, no host, or a host without a MAC or VNI; or when nodes declare BGP but no BGP participant at all is derived (no declaring node has a link to a peer that also declares `asn`). A declaring node without such a link, in a lab where other nodes do peer, is not waited on.
+
+Precheck record (`results.json`, `summary.precheck`; the same for the same outcome):
+
+* `entered`: `true` or `false`.
+* `not_entered_reason`: `null` when entered; otherwise `"not-selected"`, `"no-bgp-intent"`, or `"not-reached"` (the run ended before the precheck).
+* `participants`: sorted node names; `[]` in a `fabric.evpn` lab.
+* `session_wait`: one entry per wait the precheck started, in the order it waits (the topology's node order), with `node`, `leg` (`frr` or the NOS type), `bound_s`, `interval_s` and `outcome` (`"established"`, `"timeout"` or `"failed"`). After a failed wait, the remaining participants have no entry.
+* `settle`: `null` if not reached. For the route poll: `kind: "evpn-route-poll"`, `leaves`, `declared` (host, MAC, VNI), `k_required`, `bound_s`, `interval_s`, `outcome` (`"accepted"`, `"timeout-absent"` or `"timeout-unstable"`; `null` if the poll did not finish) and `absent_at_last`. Otherwise `kind: "fixed-sleep"` with `seconds`.
+* `outcome`: `"passed"`, `"failed"` or `"not-entered"`.
+* `failure`: `"bgp-intent-without-participants"`, `"session-timeout"`, `"session-failed"`, `"evpn-route-timeout"` or `"evpn-declaration-incomplete"` when `outcome` is `"failed"`; `null` otherwise, and also when the precheck exited from code it does not classify (`outcome` still reads `"failed"`; the run's error output carries the cause).
+
+Precheck timing (`results.json`, `timing.precheck`; present only when the precheck was entered; varies from run to run, and the tamper digest excludes the `timing` subtree):
+
+* `duration_ms`.
+* `session_wait`: per wait, `node`, `elapsed_ms`, `attempts` and `attempts_reported`. For a wait a NOS provider drives, `attempts` is `null` and `attempts_reported` is `false`.
+* `settle`: `elapsed_ms`; for the route poll, also `attempts` and `final_consecutive`.
+
+Readiness record (`results.json`; written whenever the run reaches the node-readiness gate, which runs before the precheck whether or not the precheck is selected, on success and on failure):
+
+* `summary.readiness.outcome`: `"ready"` or `"failed"`; the same for the same outcome.
+* `timing.readiness.elapsed_ms`: how long the readiness wait took. It varies from run to run, and the tamper digest excludes the `timing` subtree.
 
 Listing:
 
@@ -249,8 +296,36 @@ State capture flags:
     * `linux-sockets-basic` — listening TCP/UDP sockets on Linux hosts (`ss -tulpn`).
     * `nft-ruleset-basic` — nftables ruleset on nft-fw firewall nodes (`nft list ruleset`).
     * `linux-forwarding-basic` — IP forwarding and rp_filter sysctls on nft-fw nodes (`net.ipv4.ip_forward`, `net.ipv4.conf.all.rp_filter`, `net.ipv4.conf.default.rp_filter`).
+    * `sonic-routing-basic` — `vtysh -c "show ip route json"`, `vtysh -c "show ipv6 route json"`: IPv4 and IPv6 routing tables on `sonic-vm` nodes.
+    * `sonic-bgp-basic` — `vtysh -c "show bgp summary json"`, `vtysh -c "show bgp ipv4 unicast json"`: BGP state on `sonic-vm` nodes.
+    * `sonic-interfaces-basic` — `show interfaces status`, `show ip interfaces`: interface state on `sonic-vm` nodes.
+
+  The three `sonic-*` profiles run on the guest of a `sonic-vm` node. Their output is evidence only; never compared across runs. A capture needs both flags: `--state-capture` with a mode other than `none`, and `--state-profile`.
 
   Full per-profile descriptions live in `contrib/state-profiles/README.md`.
+
+#### Two-run (`--two-run`)
+
+A two-run has two modes. With `--two-run` alone, one topology builds both runs and `--candidate-config` is the change. With `--two-run-baseline-topology`, the baseline run is built from that file and the change run from `--two-run-topology`.
+
+* `--two-run`  
+  Run the authoritative gate twice (baseline then change) and write an evidence-only diff bundle. Requires `--two-run-topology`. With one topology, `--candidate-config` is required and is the change. With `--two-run-baseline-topology`, the baseline run is built from that file and `--candidate-config` is optional.
+
+* `--two-run-topology <topology.yaml>`  
+  Topology YAML filename under `./topologies` or a full path (used only with `--two-run`). It builds the change run, and with `--two-run` alone both runs.
+
+* `--two-run-baseline-topology <topology.yaml>`  
+  Topology YAML for the baseline run of a two-run: a filename under `./topologies` or a full path (used only with `--two-run`). The two topologies must describe the same logical network: only a node's NOS identity keys may differ, on a proven NOS pair. Only `type`, `runtime`, `_runtime`, `image`, `frr_mode`, `sonic_mode` and `sonic_config_db` may differ, and only on a node whose (baseline type, change type) pair is proven: (`frr`, `sonic-vm`).
+
+With `--two-run` alone, a positional topology or lab name is ignored: both runs are built from `--two-run-topology`.
+
+With `--two-run-baseline-topology`, a refusal exits with code 2. Before any lab is deployed, `cassian test` refuses when `--two-run` or `--two-run-topology` is missing, when a positional argument is given, when either topology file cannot be read or is refused by the validator or the resolver, when `--candidate-config` is refused for the change topology, or when the two topologies are not the same logical network. After the two runs, a mismatch between them is refused too.
+
+The bundle is written to `labs/clab-<name>/two_run/`, named after the `--two-run-topology` topology, in both modes: `baseline/` and `change/` hold each run's records, and `diff/` the evidence-only diff summary. What the change run's `results.json` records about the comparison is described in [Audit-Grade Evidence](audit-grade-evidence.md).
+
+A two-run given a baseline topology shows whether the declared tests and scenarios give the same results on the change network as on the baseline network; it says nothing about behaviour no test declares.
+
+A test that fails on both networks for different reasons shows no difference, and behaviour no declared test reads is not compared.
 
 ---
 
@@ -275,6 +350,9 @@ Flags:
 
 * `--no-collect`  
   Skip collect (faster, but no artifacts).
+
+* `--capture-config`  
+  Write host-side and live configuration of `frr`, `nft-fw` and `host` nodes to `labs/<lab>/artifacts/capture_config/`, as evidence only. It prints one line for each node it skips, with the reason.
 
 ---
 
@@ -309,6 +387,73 @@ Notes:
 
 * non-zero (other)  
   Hard execution failure (deploy/provision/runtime failure), or strict status failure.
+  An FRR node whose generated `daemons` file enables a daemon that vtysh still does not list after 30 s, once the lab is deployed, fails here as a provision failure that names the node and the daemons (`provision: <node>: FRR daemon not running after 30s: <daemon>`).
+
+---
+
+## 7) VM-runtime behaviour
+
+SONiC's support status, what "supported" means, and the limits are stated in [VM Runtime Capabilities](vm-runtime-capabilities.md).
+
+`sonic-vm` nodes run a SONiC guest inside a vrnetlab wrapper, the node's launcher container.
+
+On a vm-runtime node `cassian exec` runs the command in the node's launcher container, not in the NOS. *Operator instruction, not checked by Cassian:* to reach the NOS, use the `ssh admin@<node id>` line that `cassian up` prints.
+
+Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what the node type refuses. For `sonic-vm` the provider declares implemented the `bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node (the connection is attempted from the guest), and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent`. It refuses `tcp` tests whose `dst` is the node and the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up` (DC v2.1 §10); they are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
+
+On a `sonic-vm` node whose configuration Cassian Gate generates (`sonic_mode: generated`, the default), `bgp.route_maps`, a neighbour's `ipv4_unicast.route_map_in`, `ospf`, `static_routes`, and every `networks` entry other than the node's own loopback (`<router_id>/32`) are rejected at validation time with exit code `2`: Cassian Gate renders none of them on SONiC. The own-loopback entry is accepted, because the guest advertises it by itself. On a preconfigured node (`sonic_mode: preconfigured`) validation accepts these keys, and Cassian Gate generates nothing from them: the `config_db.json` file you supply is the node's configuration. The fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at validation time with exit code `2`.
+
+On a `sonic-vm` node that is a leaf of `fabric.evpn`, `bgp.neighbors`, and an `asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`: the leaf's BGP is built from the fabric alone. `sonic_mode: preconfigured` is rejected there too.
+
+Credentials are a boot-time launcher property (`admin` / `admin`; no schema key). See `docs/vm-runtime-capabilities.md` and `contrib/sonic-image-build/`.
+
+### Per-node mode keys
+
+Two node keys say who writes a node's routing configuration: Cassian Gate or you. The rules for each mode are in `docs/topology-schema-v1.md`, under the node type.
+
+| Key | Node type | Values | Default | What each value means |
+|---|---|---|---|---|
+| `frr_mode` | `frr` | `generated`, `preconfigured` | `generated` | `generated`: Cassian Gate generates a minimal FRR configuration. `preconfigured`: the container image owns `/etc/frr/*`, and Cassian Gate does not bind or overwrite it. |
+| `sonic_mode` | `sonic-vm` | `generated`, `preconfigured` | `generated` | `generated`: Cassian Gate generates a `config_db.json` overlay from the topology. `preconfigured`: you supply a complete `config_db.json`, which `sonic_config_db` names. |
+
+## 8) Environment readiness
+
+### `cassian doctor`
+
+Read-only environment readiness checks. Reports gate-critical dependencies (docker, containerlab) and advisory checks. For the VM-runtime path it additionally reports, as advisory:
+
+* sonic-vm image present (`local/sonic-vm:202405`)
+* KVM available (`/dev/kvm`)
+* containerlab version
+
+A missing advisory prerequisite is reported but does not by itself fail the command; gate-critical failures (docker / containerlab absent) do.
+
+## 9) Capability catalogue
+
+### `cassian checks [--json]`
+
+**Purpose:** Print the catalogue of what this release of Cassian Gate can check: each check with its parameters and its status on each node type, the profiles that ship, and the effects of each command.
+
+Flags:
+
+* `--json`  
+  Emit the whole catalogue as JSON on standard output.
+
+* `-h, --help`  
+  Show this command's help and exit.
+
+Exit codes:
+
+* `0`  
+  The catalogue was printed.
+
+* `1`  
+  The catalogue could not be built because the code is internally inconsistent; nothing is written to standard output. This is a defect in Cassian Gate, not in your input.
+
+* `2`  
+  Usage error: an unknown option, or any argument.
+
+See [Capability Catalogue](capability-catalogue.md) for the shape, the status values and the effect labels.
 
 ---
 

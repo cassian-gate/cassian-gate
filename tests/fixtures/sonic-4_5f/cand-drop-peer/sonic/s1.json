@@ -1,0 +1,16 @@
+{
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65086",
+      "hostname": "s1"
+    }
+  },
+  "INTERFACE": {
+    "Ethernet0": {},
+    "Ethernet0|198.51.100.45/31": {}
+  },
+  "LOOPBACK_INTERFACE": {
+    "Loopback0": {},
+    "Loopback0|192.0.2.86/32": {}
+  }
+}
