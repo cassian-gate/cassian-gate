@@ -245,6 +245,25 @@
   
   
     <li class="md-tabs__item">
+      <a href="../../known-issue-2.1.0/" class="md-tabs__link">
+        
+  
+  
+    
+  
+  Known problem in 2.1.0
+
+      </a>
+    </li>
+  
+
+      
+        
+  
+  
+  
+  
+    <li class="md-tabs__item">
       <a href="../../quickstart/" class="md-tabs__link">
         
   
@@ -651,6 +670,33 @@
   
   
     <li class="md-nav__item">
+      <a href="../../known-issue-2.1.0/" class="md-nav__link">
+        
+  
+  
+  <span class="md-ellipsis">
+    
+  
+    Known problem in 2.1.0
+  
+
+    
+  </span>
+  
+  
+
+      </a>
+    </li>
+  
+
+    
+      
+      
+  
+  
+  
+  
+    <li class="md-nav__item">
       <a href="../../quickstart/" class="md-nav__link">
         
   
@@ -851,10 +897,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_9" >
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_10" >
         
           
-          <label class="md-nav__link" for="__nav_9" id="__nav_9_label" tabindex="0">
+          <label class="md-nav__link" for="__nav_10" id="__nav_10_label" tabindex="0">
             
   
   
@@ -872,8 +918,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_9_label" aria-expanded="false">
-          <label class="md-nav__title" for="__nav_9">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_10_label" aria-expanded="false">
+          <label class="md-nav__title" for="__nav_10">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1131,10 +1177,10 @@
       
         
         
-        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_16" checked>
+        <input class="md-nav__toggle md-toggle " type="checkbox" id="__nav_17" checked>
         
           
-          <label class="md-nav__link" for="__nav_16" id="__nav_16_label" tabindex="">
+          <label class="md-nav__link" for="__nav_17" id="__nav_17_label" tabindex="">
             
   
   
@@ -1152,8 +1198,8 @@
             <span class="md-nav__icon md-icon"></span>
           </label>
         
-        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_16_label" aria-expanded="true">
-          <label class="md-nav__title" for="__nav_16">
+        <nav class="md-nav" data-md-level="1" aria-labelledby="__nav_17_label" aria-expanded="true">
+          <label class="md-nav__title" for="__nav_17">
             <span class="md-nav__icon md-icon"></span>
             
   
@@ -1786,12 +1832,12 @@ There is:
 <a id="__codelineno-0-11" name="__codelineno-0-11"></a>
 <a id="__codelineno-0-12" name="__codelineno-0-12"></a><span class="sb">```</span>bash
 <a id="__codelineno-0-13" name="__codelineno-0-13"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AI_NETSIM_AI_PROVIDER</span><span class="o">=</span>openai
-<a id="__codelineno-0-14" name="__codelineno-0-14"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AI_NETSIM_AI_API_KEY</span><span class="o">=</span><span class="s2">&quot;sk-...&quot;</span>
+<a id="__codelineno-0-14" name="__codelineno-0-14"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AI_NETSIM_AI_API_KEY</span><span class="o">=</span><span class="s2">"sk-..."</span>
 </code></pre></div></td></tr></table></div>
 <p>Optional:</p>
 <div class="highlight"><table class="highlighttable"><tr><td class="linenos"><div class="linenodiv"><pre><span></span><span class="normal"><a href="#__codelineno-1-1">1</a></span>
 <span class="normal"><a href="#__codelineno-1-2">2</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="__codelineno-1-1" name="__codelineno-1-1"></a><span class="c1"># Optional OpenAI-compatible endpoint (proxy, gateway, etc.)</span>
-<a id="__codelineno-1-2" name="__codelineno-1-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AI_NETSIM_AI_BASE_URL</span><span class="o">=</span><span class="s2">&quot;https://api.openai.com/v1&quot;</span>
+<a id="__codelineno-1-2" name="__codelineno-1-2"></a><span class="nb">export</span><span class="w"> </span><span class="nv">AI_NETSIM_AI_BASE_URL</span><span class="o">=</span><span class="s2">"https://api.openai.com/v1"</span>
 </code></pre></div></td></tr></table></div>
 <p>If any required value is missing or invalid, Cassian Gate:</p>
 <ul>
@@ -1867,9 +1913,9 @@ There is:
 <a id="__codelineno-2-29" name="__codelineno-2-29"></a>
 <a id="__codelineno-2-30" name="__codelineno-2-30"></a><span class="sb">```</span>json
 <a id="__codelineno-2-31" name="__codelineno-2-31"></a><span class="o">{</span>
-<a id="__codelineno-2-32" name="__codelineno-2-32"></a><span class="w">  </span><span class="s2">&quot;ai_status&quot;</span>:<span class="w"> </span><span class="s2">&quot;offline&quot;</span>,
-<a id="__codelineno-2-33" name="__codelineno-2-33"></a><span class="w">  </span><span class="s2">&quot;ai_error&quot;</span>:<span class="w"> </span><span class="s2">&quot;&quot;</span>,
-<a id="__codelineno-2-34" name="__codelineno-2-34"></a><span class="w">  </span><span class="s2">&quot;model_used&quot;</span>:<span class="w"> </span>null
+<a id="__codelineno-2-32" name="__codelineno-2-32"></a><span class="w">  </span><span class="s2">"ai_status"</span>:<span class="w"> </span><span class="s2">"offline"</span>,
+<a id="__codelineno-2-33" name="__codelineno-2-33"></a><span class="w">  </span><span class="s2">"ai_error"</span>:<span class="w"> </span><span class="s2">""</span>,
+<a id="__codelineno-2-34" name="__codelineno-2-34"></a><span class="w">  </span><span class="s2">"model_used"</span>:<span class="w"> </span>null
 <a id="__codelineno-2-35" name="__codelineno-2-35"></a><span class="o">}</span>
 </code></pre></div></td></tr></table></div>
 <p>Online success:</p>
@@ -1882,12 +1928,12 @@ There is:
 <span class="normal"><a href="#__codelineno-3-7">7</a></span>
 <span class="normal"><a href="#__codelineno-3-8">8</a></span>
 <span class="normal"><a href="#__codelineno-3-9">9</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="__codelineno-3-1" name="__codelineno-3-1"></a><span class="p">{</span>
-<a id="__codelineno-3-2" name="__codelineno-3-2"></a><span class="w">  </span><span class="nt">&quot;ai_status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;ok&quot;</span><span class="p">,</span>
-<a id="__codelineno-3-3" name="__codelineno-3-3"></a><span class="w">  </span><span class="nt">&quot;model_used&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;gpt-4.1-mini&quot;</span><span class="p">,</span>
-<a id="__codelineno-3-4" name="__codelineno-3-4"></a><span class="w">  </span><span class="nt">&quot;ai_output&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
-<a id="__codelineno-3-5" name="__codelineno-3-5"></a><span class="w">    </span><span class="nt">&quot;summary&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;...&quot;</span><span class="p">,</span>
-<a id="__codelineno-3-6" name="__codelineno-3-6"></a><span class="w">    </span><span class="nt">&quot;findings&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
-<a id="__codelineno-3-7" name="__codelineno-3-7"></a><span class="w">    </span><span class="nt">&quot;suggested_next_tests&quot;</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
+<a id="__codelineno-3-2" name="__codelineno-3-2"></a><span class="w">  </span><span class="nt">"ai_status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"ok"</span><span class="p">,</span>
+<a id="__codelineno-3-3" name="__codelineno-3-3"></a><span class="w">  </span><span class="nt">"model_used"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gpt-4.1-mini"</span><span class="p">,</span>
+<a id="__codelineno-3-4" name="__codelineno-3-4"></a><span class="w">  </span><span class="nt">"ai_output"</span><span class="p">:</span><span class="w"> </span><span class="p">{</span>
+<a id="__codelineno-3-5" name="__codelineno-3-5"></a><span class="w">    </span><span class="nt">"summary"</span><span class="p">:</span><span class="w"> </span><span class="s2">"..."</span><span class="p">,</span>
+<a id="__codelineno-3-6" name="__codelineno-3-6"></a><span class="w">    </span><span class="nt">"findings"</span><span class="p">:</span><span class="w"> </span><span class="p">[],</span>
+<a id="__codelineno-3-7" name="__codelineno-3-7"></a><span class="w">    </span><span class="nt">"suggested_next_tests"</span><span class="p">:</span><span class="w"> </span><span class="p">[]</span>
 <a id="__codelineno-3-8" name="__codelineno-3-8"></a><span class="w">  </span><span class="p">}</span>
 <a id="__codelineno-3-9" name="__codelineno-3-9"></a><span class="p">}</span>
 </code></pre></div></td></tr></table></div>
@@ -1897,9 +1943,9 @@ There is:
 <span class="normal"><a href="#__codelineno-4-3">3</a></span>
 <span class="normal"><a href="#__codelineno-4-4">4</a></span>
 <span class="normal"><a href="#__codelineno-4-5">5</a></span></pre></div></td><td class="code"><div><pre><span></span><code><a id="__codelineno-4-1" name="__codelineno-4-1"></a><span class="p">{</span>
-<a id="__codelineno-4-2" name="__codelineno-4-2"></a><span class="w">  </span><span class="nt">&quot;ai_status&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;unavailable&quot;</span><span class="p">,</span>
-<a id="__codelineno-4-3" name="__codelineno-4-3"></a><span class="w">  </span><span class="nt">&quot;ai_error&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;Error code: 401 - invalid_api_key&quot;</span><span class="p">,</span>
-<a id="__codelineno-4-4" name="__codelineno-4-4"></a><span class="w">  </span><span class="nt">&quot;model_used&quot;</span><span class="p">:</span><span class="w"> </span><span class="s2">&quot;gpt-4.1-mini&quot;</span>
+<a id="__codelineno-4-2" name="__codelineno-4-2"></a><span class="w">  </span><span class="nt">"ai_status"</span><span class="p">:</span><span class="w"> </span><span class="s2">"unavailable"</span><span class="p">,</span>
+<a id="__codelineno-4-3" name="__codelineno-4-3"></a><span class="w">  </span><span class="nt">"ai_error"</span><span class="p">:</span><span class="w"> </span><span class="s2">"Error code: 401 - invalid_api_key"</span><span class="p">,</span>
+<a id="__codelineno-4-4" name="__codelineno-4-4"></a><span class="w">  </span><span class="nt">"model_used"</span><span class="p">:</span><span class="w"> </span><span class="s2">"gpt-4.1-mini"</span>
 <a id="__codelineno-4-5" name="__codelineno-4-5"></a><span class="p">}</span>
 </code></pre></div></td></tr></table></div>
 <p>Important:</p>
