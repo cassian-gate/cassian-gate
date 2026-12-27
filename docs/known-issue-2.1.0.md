@@ -1,6 +1,6 @@
 # Known problem in 2.1.0: some PASS verdicts can be wrong
 
-*Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day.*
+*Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day. Row 1 was extended and row 9 added on 27 December 2026.*
 
 Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks one of your declared tests. We found this in our own testing.
 
@@ -10,7 +10,7 @@ Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks o
 
 | A PASS can be wrong when | What to do on 2.1.0 |
 |---|---|
-| **1. `--all-scenarios` runs several scenarios, and one of them injects a fault.** The fault stays in place when its scenario ends, so the later scenarios run on a network that is already broken. | Run each scenario by itself: `cassian test <topology.yaml> --scenario <id>`. Each run builds a new lab. |
+| **1. `--all-scenarios` runs several scenarios, and one of them injects a fault.** The fault stays in place when its scenario ends, so the later scenarios run on a network that is already broken. The same happens on a lab that you keep running: after a scenario with a fault, every later `cassian test <lab>` runs on the broken network. | Run each scenario by itself: `cassian test <topology.yaml> --scenario <id>`. Each run builds a new lab. On a lab that you keep, rebuild it after a scenario with a fault: `cassian up <topology.yaml> --reconfigure`. |
 | **2. A route or BGP test gives a prefix without its mask.** `192.0.2.0` is read as `192.0.2.0/32`, so a route to `192.0.2.0/24` isn't found. Affects `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_community`, `bgp_as_path` and `route_prefix`. | Always write the mask: `192.0.2.0/24`. |
 | **3. A route or BGP test gives an IPv6 prefix.** `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_community` and `bgp_as_path` look only at IPv4 routes, but `cassian validate` accepts an IPv6 prefix. | Don't use these tests for IPv6 prefixes. |
 | **4. `evpn_bgp_session_up` has `expect: fail`.** The test can miss a session that is up. | Don't use this test with `expect: fail`. |
@@ -18,8 +18,9 @@ Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks o
 | **6. `ping` has `expect: fail`, and the node has no `ping` command.** | Add a `ping` from the same node that has to succeed. |
 | **7. `ping` or `tcp` has `expect: pass`, and the target answers only through the container management network.** The path you wanted to test can be down. | For `ping`, set `src_if` to the node's lab interface, for example `src_if: eth1`. A `tcp` test ignores `src_if` in 2.1.0, so don't take its PASS alone as proof of the path. |
 | **8. `expect` is misspelled in a `ping`, `tcp`, `bgp_neighbor` or `exec` test.** `cassian validate` accepts it, and the test runs as `expect: pass`. | Write exactly `pass` or `fail`. |
+| **9. `route_not_advertised_to`, or `route_advertised_to` with `expect: fail`, checks two routers that share more than one link, or whose BGP session runs between loopbacks.** The test looks at only one of the peer's link addresses. It misses a route that is advertised over another session, and it passes when there is no BGP session at that address at all. This can happen with the configuration that Cassian Gate generates. | On the peer, add `route_absent` for the same prefix. It fails when the route arrives by any path, also from another router. It doesn't see a route that the peer itself refuses. |
 
-Rows 2, 4, 5, 6 and 7 also apply to `wait_for` steps in scenarios.
+Rows 2, 4, 5, 6, 7 and 9 also apply to `wait_for` steps in scenarios.
 
 ## One run doesn't cover both tests and scenarios
 
@@ -31,4 +32,4 @@ The fixes will be in the next release. It has no date yet, and there will be no 
 
 ## How we know
 
-We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. These are the cases we know of. There may be others.
+We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. For row 9 we also ran it against two real FRR routers. These are the cases we know of. There may be others.
