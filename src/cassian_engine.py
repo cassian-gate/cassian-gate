@@ -3192,6 +3192,19 @@ def cmd_collect(args: argparse.Namespace) -> None:
 
     print(f"✅ COLLECT PASS: wrote artifacts to {outdir}")
 
+def _judge_run_input(topo_path: Path) -> dict:
+    """Judge a topology file as `up` judges it, and touch nothing: load, validate, resolve, validate the scenarios.
+
+    Returns the resolved topology, or refuses with the texts and exit codes `up` has (it runs the same functions).
+    A `topology.resolved.yaml` is not resolved again, as in cmd_up.
+    """
+    topo = load_yaml(topo_path)
+    ensure_valid_topology(topo)
+    resolved = topo if topo_path.name == "topology.resolved.yaml" else resolve_topology(topo, topo_path=topo_path)
+    validate_scenarios(resolved)
+    return resolved
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     from cassian import cmd_test
     """
@@ -3202,6 +3215,7 @@ def cmd_run(args: argparse.Namespace) -> None:
       - Default: destroy ONLY on full success (so failures keep the lab for debugging)
       - --destroy-always: attempt destroy even if something fails
       - --keep: never destroy (overrides --destroy-always)
+      - A run whose input is refused leaves a lab of the same name as it was, whatever the flags (REQ-PMR-27)
 
     Other:
       - collect runs best-effort even if test fails (unless --no-collect)
@@ -3236,6 +3250,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     exit_code: int | None = None   # None means "no failure captured"
     up_ok = False
+    input_judged = False   # until the input is judged valid, nothing below may touch a lab (REQ-PMR-27)
 
     def _as_exit_code(code: object) -> int:
         # SystemExit.code can be None, int, str, etc.
@@ -3323,6 +3338,10 @@ def cmd_run(args: argparse.Namespace) -> None:
         #     * If containers exist but the lab is not fully up, fail-fast with a clear message.
         # - Otherwise: behave as before (call cmd_up).
         try:
+            # REQ-PMR-27 (row BL-P2-4.5c-339): the refusal comes before any code that deploys or removes a lab.
+            _judge_run_input(topo_path)
+            input_judged = True
+
             node_names = _expected_node_names_from_topology(topo_path)
 
             if keep and (not do_reconfigure):
@@ -3344,11 +3363,10 @@ def cmd_run(args: argparse.Namespace) -> None:
 
         except SystemExit as e:
             code = getattr(e, "code", 1)
-            if isinstance(code, str):
+            # A 2 is a failure like any other: recorded, so that the teardown below does not take it for a success.
+            record_failure(2 if isinstance(code, str) else code)
+            if exit_code == 2 and not input_judged:
                 raise SystemExit(2)
-            if code == 2:
-                raise SystemExit(2)
-            record_failure(code)
         except Exception:
             record_failure(1)
 
@@ -3377,11 +3395,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                         )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
@@ -3406,11 +3420,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                     )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
@@ -3420,21 +3430,17 @@ def cmd_run(args: argparse.Namespace) -> None:
                     cmd_collect(argparse.Namespace(lab=lab_name))
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
     finally:
         # 4) down decision
-        # keep wins (never destroy)
+        # a refused input wins, then keep (never destroy)
         # otherwise:
         #   - destroy_always => always attempt down
         #   - default => only down on full success (exit_code is None)
-        if keep:
+        if keep or not input_judged:
             should_destroy = False
         elif destroy_always:
             should_destroy = True
@@ -3453,7 +3459,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                     record_failure(1)
 
     # Phase 1 (R2/R5): explicit lifecycle disclosure (deterministic; no runtime inspection)
-    if keep:
+    if keep or not input_judged:
         lifecycle = "RETAINED"
     elif destroy_always:
         lifecycle = "DESTROYED"

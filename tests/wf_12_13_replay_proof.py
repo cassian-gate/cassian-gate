@@ -367,6 +367,12 @@ for _p in ("summary_failed_list_proof.py",  # PO-5, REQ-45G-24
     check(f"§4.5-g WI-10 entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
     LISTED.append(_p)
 
+# Phase 2 pre-main repairs (handover §14.2, Annex A S-21; REQ-PMR-31; PO-19): the item's new proofs, each entered with
+# the lab-free step that runs it (REQ-45E-15), and read as its invocation.
+for _p in ("scenario_isolation_proof.py",):  # PO-11's part for REQ-PMR-27; the other legs as they land
+    check(f"Phase 2 pre-main repairs entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
+    LISTED.append(_p)
+
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
 # gate's `python`, and the gate's setup-python steps are the two it had before §4.5-f. Coverage limit (PBE-P2-8):

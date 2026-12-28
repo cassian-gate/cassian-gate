@@ -142,7 +142,7 @@ def w_vm(steps):
 
 # W-LABEL's sections. §4.5-e and §4.5-f since §4.5-f WI-6 (REQ-45F-45; BL-P2-4.5c-253); §4.4b since §4.4b WI-6
 # (REQ-44B-28); §4.5-g since §4.5-g WI-8 (REQ-45G-39). An enumerated list: a step whose name carries none of these is outside the leg (PBE-P2-14).
-LABELS = ("§4.5-d", "§4.5-e", "§4.5-f", "§4.4b", "§4.5-g")
+LABELS = ("§4.5-d", "§4.5-e", "§4.5-f", "§4.4b", "§4.5-g", "Phase 2 pre-main repairs")
 
 
 def w_label(steps):
