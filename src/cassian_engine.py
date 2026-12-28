@@ -3994,6 +3994,28 @@ def _probe_declared_addrs(topo, node: str) -> set:
     return out
 
 
+def _peer_declared_ips(topo, node: str, peer: str) -> list:
+    """Phase 2 pre-main repairs WI-6 (REQ-PMR-35; B17, B22; DS-1; rulings 10, 18, 19): the addresses the topology gives
+    `peer` that a BGP session with `node` can use: its address on each link between the two, and its `router_id`. Each once,
+    in the order of their text."""
+    given = []
+    for link in (topo or {}).get("links") or []:
+        ends = [str(e).split(":", 1)[0] for e in link.get("endpoints") or []]
+        ips = list(link.get("ipv4") or [])
+        if len(ips) == 2 and sorted(ends) == sorted([node, peer]):
+            given.append(ips[1 - ends.index(node)])
+    for n in (topo or {}).get("nodes") or []:
+        if isinstance(n, dict) and n.get("name") == peer:
+            given.append(n.get("router_id"))
+    out = set()
+    for value in given:
+        try:
+            out.add(str(ipaddress.ip_interface(str(value or "").strip()).ip))
+        except ValueError:
+            pass
+    return sorted(out)
+
+
 def _probe_egress_unusable(rt, lab: str, node: str, dst_ip, topo, *, src_if=None, src_ip=None):
     """S1D2-S25-R1 to -R3 and -R8 (WI-16, F-S1D2-C3-8): after an answered expect: pass probe, why the
     answer did not come through the lab, or None when it did.
@@ -6388,34 +6410,66 @@ def cmd_test(args: argparse.Namespace) -> None:
         if inv_type in ("route_advertised_to", "route_not_advertised_to"):
             node = str(t.get("node") or "")
             _prefix = str(t.get("_norm_prefix") or "").strip()
-            _params = {"prefix": _prefix, "peer_ip": str(t.get("_peer_ip") or "").strip()}
-            _target = node
-            # Provider seam (REQ-45b-4): one observation serves both members of
-            # the pair; the present/absent flip stays a core predicate decision.
-            try:
-                _obs = _nos_collect(
-                    rt, lab, _target, _nos_ntype(topo, _target),
-                    ObservationRequest(kind=inv_type, params=_params),
-                    "cmd_test invariant collection",
-                )
-            except NosCapabilityUnsupported as _unsup:
-                # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
-                return (
-                    False,
-                    False,
-                    {"norm_prefix": _prefix, "unsupported": True},
-                    {
-                        "cmd": "",
-                        "rc": None,
-                        "parse_error": _unsup.message,
-                        "reason": "unsupported_provider_capability",
-                        "node_type": _unsup.ntype,
-                    },
-                )
-            vtysh_ok = bool(_obs.evidence.get("probe_ok"))
-            observed_state = dict(_obs.data)
-            # `probe_ok` and `list_state` speak of the read, not of the network (REQ-PMR-12): neither is recorded.
+            # Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37; B17 to B20): one read toward each address in `_peer_ips`, the
+            # peer's declared addresses, in their order. The first that answers does not end the reading: a session can be at
+            # any of them.
+            _reads: list = []
+            for _addr in list(t.get("_peer_ips") or []):
+                t["_peer_ip"] = _addr
+                # Provider seam (REQ-45b-4): one observation serves both members of
+                # the pair; the present/absent flip stays a core predicate decision.
+                try:
+                    _obs = _nos_collect(
+                        rt, lab, node, _nos_ntype(topo, node),
+                        ObservationRequest(kind=inv_type, params={"prefix": _prefix, "peer_ip": _addr}),
+                        "cmd_test invariant collection",
+                    )
+                except NosCapabilityUnsupported as _unsup:
+                    # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
+                    return (
+                        False,
+                        False,
+                        {"norm_prefix": _prefix, "unsupported": True},
+                        {
+                            "cmd": "",
+                            "rc": None,
+                            "parse_error": _unsup.message,
+                            "reason": "unsupported_provider_capability",
+                            "node_type": _unsup.ntype,
+                        },
+                    )
+                # The reader's own word (REQ-PMR-12, ruling 26): `list`, `no-list` or `failed`. A read without one is `failed`.
+                _reads.append((_addr, str(_obs.evidence.get("list_state") or "failed"), _obs))
+            _failed = [r for r in _reads if r[1] not in ("list", "no-list")]
+            _lists = [r for r in _reads if r[1] == "list"]
+            _with = [r for r in _lists if r[2].data.get("present")]
+            # B18: one list with the prefix, and the route is advertised, whatever the other reads did (LD-J). B19: else a
+            # failed read leaves the check without an answer, and so does a peer of which no address gave a list. A reply
+            # without a list beside a list is an address with no session: no fault of the read.
+            vtysh_ok = bool(_with) or (bool(_lists) and not _failed)
+            # §7.1, ruling 27: the read that decided; `cmd`, `rc`, `parse_error` and `prefixes` are its own.
+            t["_peer_ip"], _, _obs = (_with or _failed or _lists or _reads)[0]
+            # `probe_ok` speaks of a read, not of the network, and is not recorded; `list_state` stands in the read's entry.
             evidence = {k: v for k, v in _obs.evidence.items() if k not in ("probe_ok", "list_state")}
+            evidence["prefixes"] = list(_obs.data.get("advertised_prefixes") or [])
+            evidence["reads"] = [
+                {
+                    "address": _a,
+                    "cmd": _o.evidence.get("cmd"),
+                    "declared": True,
+                    "list_state": _s,
+                    "parse_error": str(_o.evidence.get("parse_error") or ""),
+                    "prefixes": list(_o.data.get("advertised_prefixes") or []),
+                    "rc": _o.evidence.get("rc"),
+                }
+                for _a, _s, _o in _reads
+            ]
+            # What the node advertises to the peer: the lists of all its addresses together (D-17).
+            observed_state = dict(
+                _obs.data,
+                present=bool(_with),
+                advertised_prefixes=sorted({_p for _r in _lists for _p in (_r[2].data.get("advertised_prefixes") or [])}),
+            )
 
             _present = bool(observed_state.get("present"))
             if inv_type == "route_advertised_to":
@@ -7637,31 +7691,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 return "fail"
 
-            peer_ips = []
-            for link in (topo.get("links") or []):
-                endpoints = list(link.get("endpoints") or [])
-                if len(endpoints) != 2:
-                    continue
-                try:
-                    a_node, _ = str(endpoints[0]).split(":", 1)
-                    b_node, _ = str(endpoints[1]).split(":", 1)
-                except Exception:
-                    continue
-                ips = list(link.get("ipv4") or [])
-                if len(ips) != 2:
-                    continue
-                if a_node == node and b_node == peer:
-                    try:
-                        peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
-                    except Exception:
-                        continue
-                elif b_node == node and a_node == peer:
-                    try:
-                        peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
-                    except Exception:
-                        continue
-
-            peer_ips = sorted(set(peer_ips))
+            peer_ips = _peer_declared_ips(topo, node, peer)
             if not peer_ips:
                 record_fn(
                     name=test_name,
@@ -7678,7 +7708,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 raise SystemExit(2)
 
-            t["_peer_ip"] = peer_ips[0]
+            t["_peer_ips"] = peer_ips
+            t["_peer_ip"] = peer_ips[0]  # the evaluator puts the address whose read decides in its place
             t["_norm_prefix"] = prefix
             _vtysh_ok, _pred_ok, last_state, last_evidence = (
                 _evaluate_invariant_attempt(inv_type=inv_type, t=t, src=node)
@@ -7690,16 +7721,18 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             # S1D2-S9-R1 to -R3, S1D2-S17-R1; REQ-PMR-11 (B12, B13): a read that produced no answer, by the reader's own
             # word, is a failed record whatever expect says, and the run goes on. No observed_state, so the summary renders
-            # the absence block. The reason begins with the neighbour that was asked. An answer is judged below as before.
+            # the absence block. The reason begins with the neighbour whose read left the check without an answer (B19). An
+            # answer is judged below as before.
             # A kind that the node's provider does not declare is no read: it keeps exit 2 (BL-P2-4.5c-44; PB-10).
             _unusable = _read_unusable(_vtysh_ok, last_evidence)
             if _unusable is not None:
                 _undeclared = bool(last_state.get("unsupported"))
-                _unusable = f"neighbor {peer_ips[0]}: {_unusable}"
-                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'", "rc": rc}
+                _unusable = f"neighbor {t['_peer_ip']}: {_unusable}"
+                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {t['_peer_ip']} advertised-routes json'", "rc": rc}
                 if str(last_evidence.get("parse_error") or ""):
                     _cf_evidence["parse_error"] = str(last_evidence.get("parse_error") or "")
                 _cf_evidence["read_unusable"] = _unusable
+                _cf_evidence["reads"] = list(last_evidence.get("reads") or [])
                 record_fn(
                     name=test_name,
                     kind="invariant",
@@ -7774,9 +7807,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                 duration_ms=int((time.time() - start) * 1000),
                 error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed})",
                 evidence={
-                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
+                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {t['_peer_ip']} advertised-routes json'",
                     "rc": rc,
-                    "prefixes": advertised_prefixes,
+                    "prefixes": list(last_evidence.get("prefixes") or []),
+                    "reads": list(last_evidence.get("reads") or []),
                 },
                 meta={
                     "type": inv_type,
@@ -9955,33 +9989,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                     raise ValueError("wait_for route_advertised_to: requires prefix as CIDR")
                 norm_prefix = _normalize_prefix(pfx.strip()) or pfx.strip()
 
-                # Resolve peer-IP from topology links (TEST-path-equivalent policy).
+                # The peer's declared addresses, as in the test form (REQ-PMR-35; B20).
                 node_s = str(src).strip()
                 peer_s = peer.strip()
-                peer_ips: list = []
-                for link in (topo.get("links") or []):
-                    endpoints = list(link.get("endpoints") or [])
-                    if len(endpoints) != 2:
-                        continue
-                    try:
-                        a_node, _ = str(endpoints[0]).split(":", 1)
-                        b_node, _ = str(endpoints[1]).split(":", 1)
-                    except Exception:
-                        continue
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) != 2:
-                        continue
-                    if a_node == node_s and b_node == peer_s:
-                        try:
-                            peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
-                        except Exception:
-                            continue
-                    elif b_node == node_s and a_node == peer_s:
-                        try:
-                            peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            continue
-                peer_ips = sorted(set(peer_ips))
+                peer_ips = _peer_declared_ips(topo, node_s, peer_s)
                 if not peer_ips:
                     raise ValueError(
                         f"wait_for route_advertised_to: unsupported peer mapping for "
@@ -9990,6 +10001,7 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 t_for_helper = {
                     "node": node_s,
+                    "_peer_ips": peer_ips,
                     "_peer_ip": peer_ips[0],
                     "_norm_prefix": norm_prefix,
                 }
@@ -10002,8 +10014,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 # S1D2-S9-R1 to -R3 (WI-15): a read that produced no answer is no verdict on the network. REQ-PMR-33
                 # (B14): for this type it is "not yet", so the wait polls on; if the last read gave none, the step
-                # fails at the end of the window, whatever expect says.
-                _wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)
+                # fails at the end of the window, whatever expect says. The reason begins with the neighbour whose read left
+                # the step without an answer, as in the test form.
+                _why = _read_unusable(vtysh_ok, evidence)
+                _wf_no_answer[0] = None if _why is None else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
                 last_cp = None
                 last_obs = "pass" if predicate_ok and _wf_no_answer[0] is None else "fail"
                 last_evidence = dict(evidence or {})

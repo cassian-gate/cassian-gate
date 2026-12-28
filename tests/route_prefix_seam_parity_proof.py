@@ -643,7 +643,10 @@ try:
     # the two blocks that stopped the run for route_advertised_to / route_not_advertised_to; the collection-failure
     # record after them takes their cases, names the neighbour, and keeps exit 2 for a kind the node's provider does
     # not declare. Nothing else in the function changed.
-    RIT_ORACLE_SHA256 = "4dc872d7df468fa82d0fa111be56c37d3635ae9d3086f5b1123cc4f6d90006e0"
+    # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37, PBE-1b-10, ruling 22, 2026-12-28): the peer's addresses
+    # come from _peer_declared_ips, in place of this function's own walk over the links; the reason names the neighbour
+    # whose read decided; and the evidence holds `reads`, with `prefixes` of the read that decided. Nothing else changed.
+    RIT_ORACLE_SHA256 = "4cfe3301a368224782b5f56be4fe35bb354d5d5af5d52f1cf98d31e30709b325"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.
@@ -655,7 +658,9 @@ try:
     # Re-baselined by Phase 2 pre-main repairs WI-4 (REQ-PMR-33, PBE-1b-10, ruling 22, 2026-12-28): the oracle now also
     # carries the route_advertised_to wait's three edits: it keeps its last read's reason, a read with no answer is "not
     # yet" and no longer raises, and the raise is at the end of the window. Nothing else in the function changed.
-    WFP_ORACLE_SHA256 = "0bffcc60b36570e3d83b3a830e58a0132869d54301fcbbd7d46f890310dbfd0b"
+    # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, PBE-1b-10, ruling 22, 2026-12-28): that wait takes the peer's
+    # addresses from _peer_declared_ips, and its reason names the neighbour. Nothing else in the function changed.
+    WFP_ORACLE_SHA256 = "94ae259ca25de5e05d7cd2b6a033be675e932ed75997e599473258185669a00d"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)

@@ -52,7 +52,7 @@ The two `verdict: fail` rows (`expect: pass` over a failing predicate, and `expe
 
 A structural evaluation error (missing field, probe failure, unparseable output, or unsupported type) forces `verdict: fail` regardless of `expect:` — including `expect: fail` — so an error path never satisfies a negative test; only a genuinely-failing predicate satisfies `expect: fail`.
 
-**In a scenario `wait_for` step.** For the invariant-derived condition types `bgp_session_up`, `route_present`, `evpn_bgp_session_up`, `evpn_vni_route_present` and `evpn_mac_route_present`, a read that gives no answer (the command exits non-zero, or its output is not in the reader's format, empty output included for a JSON reader) fails the step whatever `expect:` says: `wait_for <type>: collection failed on '<node>': <reason>`. For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, and a read that gives no answer means "not yet": the step reads again at its interval until its timeout, and only an answer can pass it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. An answer, an empty table included, is polled as before.
+**In a scenario `wait_for` step.** For the invariant-derived condition types `bgp_session_up`, `route_present`, `evpn_bgp_session_up`, `evpn_vni_route_present` and `evpn_mac_route_present`, a read that gives no answer (the command exits non-zero, or its output is not in the reader's format, empty output included for a JSON reader) fails the step whatever `expect:` says: `wait_for <type>: collection failed on '<node>': <reason>`. For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, unless another address of the peer gives a list, and a read that gives no answer means "not yet": the step reads again at its interval until its timeout, and only an answer can pass it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. An answer, an empty table included, is polled as before.
 
 ---
 
@@ -312,6 +312,7 @@ Every key listed below is REQUIRED on the failed-invariant record's `observed_st
 ```
 
 * `advertised_routes` is the full deterministic list of prefixes the source node advertises to the named peer. Each entry includes the queried prefix or any other prefix actually being advertised (the diagnostic intent is to show the operator the actual advertised set when the queried prefix is not in it).
+* Every address that the topology gives the peer and that a session with the node can use is read: its IPv4 address on each link between the two nodes, and its `router_id`. `advertised_routes` holds what the node advertises to any of them.
 * `none_advertised` is `true` when the advertised list is empty, `false` otherwise. This is a redundant boolean for ergonomic summary reading.
 * `route_not_advertised_to` payloads use `"type": "route_not_advertised_to"`; otherwise the schema is identical.
 

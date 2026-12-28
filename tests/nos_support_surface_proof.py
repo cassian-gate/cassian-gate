@@ -41,8 +41,8 @@ LEGS (from §4.5-g WI-10)
              `frr` and `sonic-vm` types is checked here.
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
-             T-37, T-39, T-41's prefix) and by its legs POLL and ADV (the wait on route_advertised_to of T-37 and D-12, T-37's
-             step; Phase 2 pre-main repairs WI-4, WI-3), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             T-37, T-39, T-41's prefix) and by its legs POLL, ADV and ADDR (T-36's `router_id`, D-17; the wait on
+             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -296,28 +296,35 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             # Phase 2 pre-main repairs WI-3 (REQ-PMR-29; D-1 to D-3): a reply without a list is a failed record, not a stop
             # and not a pass.
             ("page", "gets a JSON reply without a list of advertised routes"),
-            ("page", "it passes when the JSON reply has no list of advertised routes"))
+            ("page", "it passes when the JSON reply has no list of advertised routes"),
+            # Phase 2 pre-main repairs WI-6 (REQ-PMR-35, -29; D-2): the peer's `router_id` is read too.
+            ("page", "that shares no addressed link with the node, for"))
 # T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
 W17_TEXTS = (
     ("page", "T-36, S-25, the other stops",
      "\n- **Other stops of that kind:** the ones above are not all. For the same two types, and for `bgp_community` and "
      "`bgp_as_path`, a command that fails stops the run in the same way. So does a reply that cannot be read, for the "
-     "first two, and a `peer` that shares no addressed link with the node, for `route_advertised_to` and "
-     "`route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
+     "first two, and a `peer` that shares no addressed link with the node and has no `router_id`, for "
+     "`route_advertised_to` and `route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
      "the run too. None of these stops, here or above, prints a reason or writes a `results.json`.\n"),
     ("page", "T-37, S-26, the known limits",
      "\n- **Known limits:** `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link "
      "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
-     "`expect: fail` can pass while the session is up. A JSON reply without a list of advertised routes, as for a peer "
-     "that is not a BGP neighbour of the node, is no answer. Straight after `cassian up`, the read toward a neighbour that "
-     "is about to come up can give such a reply. A `wait_for` on `route_advertised_to` keeps polling through a read that "  # D-13
+     "`expect: fail` can pass while the session is up. If no address of the peer gives a JSON reply with a list of "
+     "advertised routes, as for a peer that is not a BGP neighbour of the node, `route_advertised_to` and "
+     "`route_not_advertised_to` have no answer. Straight after `cassian up`, the read toward a neighbour that is about to "
+     "come up can give a reply without a list. A `wait_for` on `route_advertised_to` keeps polling through a read that "  # D-13
      "gets no answer, and fails if its last read gets none. A test of `route_advertised_to` or `route_not_advertised_to` "
      "that a scenario step runs at that moment fails, with a record.\n"),
     ("schema", "D-12, the wait on advertised routes",
-     " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, and a read that "
-     "gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
+     " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, unless another "
+     "address of the peer gives a list, and a read that gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
      "it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. An answer, an empty table "
      "included, is polled as before."),
+    ("schema", "D-17, every address of the peer",
+     "\n* Every address that the topology gives the peer and that a session with the node can use is read: its IPv4 address "
+     "on each link between the two nodes, and its `router_id`. `advertised_routes` holds what the node advertises to any "
+     "of them.\n"),
     ("page", "T-38, S-27, the image's version",
      " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
     ("schema", "T-39, the session's address",

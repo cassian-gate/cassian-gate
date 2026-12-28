@@ -75,7 +75,7 @@ Legs
               the run are exactly X3_STOPS, and every other cell is a failed record under both expects, but for
               X3_NO_ROUTE: that text read's empty output, or output with no route in it, is its answer "no route".
               Then the whole command on each stop, on each of leg X2's, and on a peer that shares no link with the
-              node: exit 2, no results.json, and not one character printed. Legs S and X2 fail the first read only,
+              node and has no router_id: exit 2, no results.json, and not one character printed. Legs S and X2 fail the first read only,
               so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
               this leg red, and the page's sentence changes with it.
   K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells hold KNOWN DEFECTS, as the documents state them. Each row
@@ -119,6 +119,15 @@ Legs
               decides, against the reply, both ways: core does not look into the reply. TWICE: the records made twice
               are the same, timing apart. UNDECLARED: on an nft-fw node, whose provider does not declare the two types,
               no read is sent and the evaluation stops at exit 2, as it did (row BL-P2-4.5c-44; PB-10).
+  ADDR       Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37, -39; B17 to B22; PO-17; rulings 10, 18 to 20, 27): the two
+              advertised-routes checks read every address the topology gives the peer that a session with the node can use,
+              its address on each link and its router_id. ADDR_CASES: 17 networks, those of ruling 10 among them, each asked
+              from the frr node and from the sonic-vm node, by both types, under both expects. TEST: the whole command; the
+              verdict, the error, and the whole evidence and observed_state, compared with §7.1's form: which read decides,
+              the order of `reads`, `read_unusable` only where the check has no answer. STEP and WAIT: the same as a
+              scenario step and as a wait_for. READS: one read toward each address, in the order of their text, and none
+              elsewhere. TWICE: the records made twice are the same, timing apart. NOWHERE: a peer with no addressed link
+              and no router_id keeps today's stop. GENERATOR: one session with a peer, on the link the file lists first.
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -162,12 +171,16 @@ Coverage limits (PBE-P2-8), stated so a PASS is not read as more than it is:
 
   12. Leg X3 fails one read for good and answers the others from this file's tables. Which states of a real guest
      fail a later read and not the first is not shown. JSON of the wrong shape is not a mode (limit 9).
-  13. Leg K's WAIT shows that a guest in that state fails the step. That a healthy guest passes through it after `up`
-     was seen once, in the gate (run 50006826167, attempt 2, 2026-12-17), and is not shown here. That the engine's
-     step calls the provider's wait is tests/sonic_wait_for_bgp_proof.py's.
+  13. Leg K's WAIT is on a stand-in. That a real guest's bgpd can answer after its routing table was seen in the gate (run
+     50006826167, attempt 2, 2026-12-17) and in the lab, and that `up` now waits for it, on ai-netsim (Phase 2 pre-main
+     repairs, lab probe record 01 §4.1, and the commit of WI-5). That the engine's step calls the provider's wait is
+     tests/sonic_wait_for_bgp_proof.py's.
   14. Leg ADV's replies marked "device" were measured on FRR 10.7.1, FRR 8.4 and SONiC, at exit status 0 (Phase 2 pre-main
      repairs, lab probe record 01, §3 and §5). The others are made here: no device was seen to give them. Another
      release may word a warning otherwise: no reader looks for the words, they are only kept.
+  15. Leg ADDR's networks are stand-ins that answer by address. The four of ruling 10 were run on two real FRR routers,
+     10.7.1 and 8.4, before the repair and with it (WI-6's commit); none was on a sonic-vm guest. An address that no node
+     declares is not met here (WI-7).
 
 usage: python tests/unusable_read_sweep_proof.py           (the proof; PYTHONPATH=src, from the repo root)
        python tests/unusable_read_sweep_proof.py --cells   (prints the implemented cells, for FORMAT)
@@ -179,6 +192,7 @@ import contextlib
 import inspect
 import io
 import os
+import re
 import subprocess
 import sys
 import textwrap
@@ -190,6 +204,7 @@ sys.path.insert(0, str(SRC))
 
 import cassian_catalogue as C  # noqa: E402
 import cassian_engine as E  # noqa: E402
+import cassian_model as M  # noqa: E402
 import cassian_nos_frr as NOS_FRR  # noqa: E402
 import cassian_nos_sonic as NOS_SONIC  # noqa: E402
 import cassian_tests as T  # noqa: E402
@@ -805,11 +820,12 @@ def v6_render(rec):
                                    "tests": [t], "scenarios": [], "events": []}).splitlines()
 
 
-def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), said=None, scenarios=None):
+def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), said=None, scenarios=None, links=None, ids=None):
     """`cassian test --keep-going` in process over a mock lab of one frr and one sonic-vm node, neither declaring a
     BGP session, whose every read answers `reply`, or `rt` if one is given. Returns (exit code, results.json's document
     or None); `said`, a list, takes what the command printed. `f2` has no link (leg X3). With `scenarios`, they are
-    declared too and run in place of the tests (`--all-scenarios`; leg ADV)."""
+    declared too and run in place of the tests (`--all-scenarios`; leg ADV). `links`: the address pairs of the links between
+    the two nodes, in the file's order, in place of `ipv4`; `ids`: the router_id of a node, by name (leg ADDR)."""
     import json as _json
     import shutil
     import tempfile
@@ -822,8 +838,11 @@ def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), 
             "nodes": [{"name": "f1", "type": "frr", "runtime": "container"},
                       {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405"},
                       {"name": "f2", "type": "frr", "runtime": "container"}],
-            "links": [{"endpoints": ["f1:eth1", "s1:eth1"], "ipv4": list(ipv4)}], "tests": tests,
+            "links": [{"endpoints": ["f1:eth%d" % k, "s1:eth%d" % k], "ipv4": list(pair)}
+                      for k, pair in enumerate((ipv4,) if links is None else links, 1)], "tests": tests,
             **({"scenarios": scenarios} if scenarios else {})}
+    for n in topo["nodes"]:
+        n.update({"router_id": ids[n["name"]]} if n["name"] in (ids or {}) else {})
     resolved = work / "topology.resolved.yaml"
     resolved.write_text(_json.dumps(topo), encoding="utf-8")   # JSON is YAML
     names = {"topo_path_for_lab": lambda lab: resolved, "get_runtime": lambda *a, **k: rt or ModeRT("answer", reply),
@@ -1336,13 +1355,22 @@ def adv_untimed(value):
     return [adv_untimed(v) for v in value] if isinstance(value, list) else value
 
 
-def adv_record_bad(rec, node, address, cid, exp, rc, why):
+ADV_CMD = "vtysh -c 'show ip bgp neighbor %s advertised-routes json'"
+
+
+def adv_read(address, rc, state, why, prefixes=()):
+    """One entry of `reads` (the handover's §7.1, ruling 27)."""
+    return {"address": address, "cmd": ADV_CMD % address, "declared": True, "list_state": state, "parse_error": why,
+            "prefixes": list(prefixes), "rc": rc}
+
+
+def adv_record_bad(rec, node, address, cid, exp, rc, state, why):
     """What is wrong with one failed record of leg ADV, or "" (the handover's U-14; S1D2-S17-R1)."""
     reason = "neighbor %s: %s" % (address, why)
     want = {"kind": "invariant", "from": node, "expected": exp, "observed": "fail", "verdict": "fail",
             "error": "%s collection failed on '%s': %s" % (cid, node, reason),
-            "evidence": {"cmd": "vtysh -c 'show ip bgp neighbor %s advertised-routes json'" % address, "rc": rc,
-                         "parse_error": why, "read_unusable": reason}}
+            "evidence": {"cmd": ADV_CMD % address, "rc": rc, "parse_error": why, "read_unusable": reason,
+                         "reads": [adv_read(address, rc, state, why)]}}
     wrong = [k for k in want if rec.get(k) != want[k]]
     wrong += ["observed_state"] if rec.get("observed_state") is not None else []
     wrong += ["misuse"] if (rec.get("meta") or {}).get("misuse") else []
@@ -1375,7 +1403,7 @@ def leg_adv():
 
     tests, bad, bad_step, n, twice = adv_tests(), [], [], 0, []
     silent = {label: r for label, r in ADV_REPLIES.items() if r[2] != "list"}
-    for label, (rc, out, _state, why) in silent.items():
+    for label, (rc, out, state, why) in silent.items():
         rt = lambda: SeqRT([CP(rc, out, "")])  # noqa: E731
         code, doc = v6_command(list(tests.values()), rt=rt())
         recs = adv_records(doc)
@@ -1393,14 +1421,14 @@ def leg_adv():
                     name = "%s-%s-%s" % (node, cid, exp)
                     n += 1
                     for got, into in ((recs, bad), (s_recs, bad_step)):
-                        wrong = adv_record_bad(got.get(name) or {}, node, address, cid, exp, rc, why)
+                        wrong = adv_record_bad(got.get(name) or {}, node, address, cid, exp, rc, state, why)
                         if wrong:
                             into.append((label, wrong))
                     if [s.get("verdict") for s in steps.get("run-" + name, ())] != ["fail"]:
                         bad_step.append((label, name, "step"))
                 step = (steps.get("wait-%s-%s" % (node, exp)) or [{}])[0]
                 if (step.get("verdict"), step.get("error")) != (
-                        "fail", "wait_for route_advertised_to: collection failed on '%s': %s" % (node, why)):
+                        "fail", "wait_for route_advertised_to: collection failed on '%s': neighbor %s: %s" % (node, address, why)):
                     bad_step.append((label, node, exp, "wait", step.get("verdict"), step.get("error")))
         if label == "device: not a neighbour":
             again = v6_command(list(tests.values()), rt=rt())
@@ -1429,11 +1457,15 @@ def leg_adv():
         waits = {s["id"]: s["steps"][0]["verdict"] for s in (s_doc or {}).get("scenarios") or [] if s["id"].startswith("wait-")}
         if waits != {"wait-%s-%s" % (nd[0], exp): "pass" if there == (exp == "pass") else "fail" for nd in ADV_NODES for exp in EXPECTS}:
             bad.append((reply, waits))
-        bad += [(reply, word) for word in ("list_state", "probe_ok") for d in (doc, s_doc) if word in str(d) or not d]
+        waits = [s["steps"][0]["meta"] for s in (s_doc or {}).get("scenarios") or [] if s["id"].startswith("wait-")]
+        for ev in [r["evidence"] for d in (doc, s_doc) for r in adv_records(d).values()] + [m["evidence"] for m in waits]:
+            if "list_state" in ev or [e["list_state"] for e in ev.get("reads") or ()] != ["list"]:
+                bad.append((reply, "list_state", ev))
+        bad += [(reply, "probe_ok") for d in (doc, s_doc) if "probe_ok" in str(d) or not d]
         if (code, s_code) != (1, 1):
             bad.append((reply, code, s_code))
-    check("ADV ANSWER a list, an empty one too, keeps its verdict in every form, and no record holds `list_state` or `probe_ok` "
-          "(PB-5; REQ-PMR-12)", not bad, bad[:3])
+    check("ADV ANSWER a list, an empty one too, keeps its verdict in every form; no record holds `probe_ok`, and `list_state` stands "
+          "in the entry of its read alone (PB-5; REQ-PMR-12)", not bad, bad[:3])
 
     obeys = {}
     for says, reply in ((("list", [], ""), "{}"), (("no-list", [], "the stand-in's word"), ADV_HAS)):
@@ -1462,6 +1494,170 @@ def leg_adv():
                 bad.append((cid, exp, out, rt.calls, rec.get("verdict"), rec["meta"]))
     check("ADV UNDECLARED on a node type that does not declare the two types, no read is sent and the evaluation stops at exit 2 "
           "(BL-P2-4.5c-44; PB-10)", not bad, bad[:2])
+
+
+# Leg ADDR (PO-17). The links between f1 and s1 (f1's address, s1's address), and the two router_ids.
+ADDR_LINKS = {"low": ("10.0.0.0/31", "10.0.0.1/31"), "high": ("10.0.0.2/31", "10.0.0.3/31"),
+              "eight": ("10.0.0.8/31", "10.0.0.9/31"), "ten": ("10.0.0.10/31", "10.0.0.11/31")}
+ADDR_IDS = {"f1": "192.0.2.11", "s1": "192.0.2.12"}
+_ADDR_OTHER = '{"advertisedRoutes": {"%s": {"prefix": "%s"}}}'
+# What a neighbour's read gives: (exit status, reply, list_state, reason, prefixes).
+ADDR_SAYS = {"route": (0, ADV_HAS, "list", "", ["10.9.9.0/24"]), "none": (0, ADV_NONE, "list", "", []),
+             "other": (0, _ADDR_OTHER % (("10.8.8.0/24",) * 2), "list", "", ["10.8.8.0/24"]),
+             "another": (0, _ADDR_OTHER % (("10.7.7.0/24",) * 2), "list", "", ["10.7.7.0/24"]),
+             "idle": (0, ADV_DEVICE[0], "no-list", ADV_REPLIES["device: not a neighbour"][3], []),
+             "failed": (1, "", "failed", "vtysh exited 1", [])}
+# A network: (its links in the file's order, whether the nodes have a router_id, what the read toward each of the peer's
+# addresses gives, in the order of the reads, is the route advertised (None: no answer), the read that decides).
+ADDR_CASES = {
+    "one link, the session on it, the route": (("low",), True, (("low", "route"), ("id", "idle")), True, "low"),
+    "one link, the session on it, not the route": (("low",), True, (("low", "none"), ("id", "idle")), False, "low"),
+    "two links, the higher listed first and the session on it, the route":
+        (("high", "low"), True, (("low", "idle"), ("high", "route"), ("id", "idle")), True, "high"),
+    "two links, the higher listed first, not the route":
+        (("high", "low"), True, (("low", "idle"), ("high", "none"), ("id", "idle")), False, "high"),
+    "a session on each link, the export filter missing on the second":
+        (("low", "high"), True, (("low", "none"), ("high", "route"), ("id", "idle")), True, "high"),
+    "a session on each link, the export filter missing on the first":
+        (("low", "high"), True, (("low", "route"), ("high", "none"), ("id", "idle")), True, "low"),
+    "a session on each link, the route on neither":
+        (("low", "high"), True, (("low", "other"), ("high", "another"), ("id", "idle")), False, "low"),
+    "one link, the session between the loopbacks, the route": (("low",), True, (("low", "idle"), ("id", "route")), True, "id"),
+    "one link, the session between the loopbacks, not the route": (("low",), True, (("low", "idle"), ("id", "none")), False, "id"),
+    "no link, the session between the loopbacks, the route": ((), True, (("id", "route"),), True, "id"),
+    "no link, no session": ((), True, (("id", "idle"),), None, "id"),
+    "no router_id, two links, the route on the higher": (("low", "high"), False, (("low", "none"), ("high", "route")), True, "high"),
+    "no session at any address": (("low", "high"), True, (("low", "idle"), ("high", "idle"), ("id", "idle")), None, "low"),
+    "a failed read beside a list without the route":
+        (("low", "high"), True, (("low", "none"), ("high", "failed"), ("id", "idle")), None, "high"),
+    "a failed read after an address with no session, no list":
+        (("low", "high"), False, (("low", "idle"), ("high", "failed")), None, "high"),
+    "a failed read beside a list with the route":
+        (("low", "high"), True, (("low", "failed"), ("high", "route"), ("id", "failed")), True, "high"),
+    "read in the order of the addresses' text": (("eight", "ten"), True, (("ten", "none"), ("eight", "route"), ("id", "idle")), True, "eight"),
+}
+
+
+class AddrRT(ModeRT):
+    """Each neighbour's advertised-routes read gets the reply that `says` holds for its address; `asked` lists them."""
+
+    def __init__(self, says):
+        super().__init__("answer", "{}")
+        self.says, self.asked = says, []
+
+    def exec(self, lab, node, argv, *a, **k):
+        m = re.search(r"neighbor (\S+) advertised-routes", argv[-1])
+        if not m:
+            return super().exec(lab, node, argv, *a, **k)
+        self.asked.append((node, m[1]))
+        return CP(self.says[m[1]][0], self.says[m[1]][1], "")
+
+
+def addr_at(node, where):
+    """The address of `node` at `where`: on that link, or its router_id."""
+    return ADDR_IDS[node] if where == "id" else ADDR_LINKS[where][node == "s1"].split("/")[0]
+
+
+def addr_want(case, node, peer, cid, exp):
+    """What the handover's §7.1 has in the record of one test: (verdict, error, evidence, observed_state)."""
+    _links, _ids, says, there, decides = case
+    reads = [adv_read(addr_at(peer, w), ADDR_SAYS[k][0], *ADDR_SAYS[k][2:]) for w, k in says]
+    own = next(e for e in reads if e["address"] == addr_at(peer, decides))
+    if there is None:
+        reason = "neighbor %s: %s" % (own["address"], own["parse_error"])
+        return ("fail", "%s collection failed on '%s': %s" % (cid, node, reason),
+                {"cmd": own["cmd"], "rc": own["rc"], "parse_error": own["parse_error"], "read_unusable": reason, "reads": reads}, None)
+    seen = "pass" if there == (cid == "route_advertised_to") else "fail"
+    ev = {"cmd": own["cmd"], "rc": own["rc"], "prefixes": own["prefixes"], "reads": reads}
+    if seen == exp:
+        return "pass", "", ev, None
+    all_ = sorted({p for e in reads for p in e["prefixes"]})
+    rows = all_ if cid == "route_advertised_to" else ["10.9.9.0/24"] if there else []
+    state = {"type": cid, "prefix": "10.9.9.0/24", "peer": peer, "source_node": node, "advertised_routes": [
+        {"prefix": p, "next_hop": "", "protocol": "", "metric": None, "as_path": ""} for p in rows]}
+    return ("fail", "%s mismatch (expected %s, observed %s)" % (cid, exp, seen), ev,
+            dict(state, none_advertised=not rows) if cid == "route_advertised_to" else state)
+
+
+def leg_addr():
+    """Leg ADDR: the two advertised-routes checks read every declared address of the peer. See the header."""
+    tests, bad, bad_step, bad_wait, bad_reads, n, twice = adv_tests(), [], [], [], [], 0, []
+    for label, case in ADDR_CASES.items():
+        links, ids, says, there, _decides = case
+        rt = lambda: AddrRT({addr_at(p, w): ADDR_SAYS[k] for p in ADDR_IDS for w, k in says})  # noqa: E731
+        kw = {"links": [ADDR_LINKS[k] for k in links], "ids": ADDR_IDS if ids else {}}
+        run = lambda r, **more: v6_command(list(tests.values()), rt=r, **kw, **more)  # noqa: E731
+        asked = rt()
+        code, doc = run(asked)
+        with own_clock([]):
+            s_code, s_doc = run(rt(), scenarios=adv_scenarios(tests))
+        steps = {s["id"]: s["steps"][0] for s in (s_doc or {}).get("scenarios") or []}
+        if (code, s_code) != (1, 1):
+            bad.append((label, code, s_code))
+        order = []
+        for node, _nt, peer, _a in ADV_NODES:
+            for exp in EXPECTS:
+                for cid in ADV_TYPES:
+                    name, want = "%s-%s-%s" % (node, cid, exp), addr_want(case, node, peer, cid, exp)
+                    n += 1
+                    for d, into in ((doc, bad), (s_doc, bad_step)):
+                        rec = adv_records(d).get(name) or {}
+                        got = tuple(rec.get(k) for k in ("verdict", "error", "evidence", "observed_state"))
+                        if got != want:
+                            into.append((label, name, got, want))
+                    if (steps.get("run-" + name) or {}).get("verdict") != want[0]:
+                        bad_step.append((label, name, "step"))
+                step, want = steps.get("wait-%s-%s" % (node, exp)) or {}, addr_want(case, node, peer, "route_advertised_to", exp)
+                ev = dict(want[2], parse_error="", observed_state={"norm_prefix": "10.9.9.0/24", "present": bool(there),
+                                                                   "advertised_prefixes": sorted({p for e in want[2]["reads"] for p in e["prefixes"]})})
+                said = "wait_for route_advertised_to: collection failed on '%s': %s" % (node, want[2].get("read_unusable"))
+                if ((step.get("verdict"), step.get("error")) != ("fail", said) if there is None
+                        else (step.get("verdict"), (step.get("meta") or {}).get("evidence")) != (want[0], ev)):
+                    bad_wait.append((label, node, exp, step, ev))
+            order += [(node, addr_at(peer, w)) for w, _k in says] * 4
+        if sorted(asked.asked) != sorted(order) or any(asked.asked[k:k + len(says)] != [
+                (asked.asked[k][0], addr_at("s1" if asked.asked[k][0] == "f1" else "f1", w)) for w, _k in says]
+                for k in range(0, len(asked.asked), len(says))):
+            bad_reads.append((label, asked.asked))
+        if label.startswith("a session on each link, the route on neither"):
+            again = run(rt())
+            with own_clock([]):
+                s_again = run(rt(), scenarios=adv_scenarios(tests))
+            twice = [(adv_untimed((a or {}).get(k)), adv_untimed((b or {}).get(k)))
+                     for a, b, keys in ((doc, again[1], ("tests",)), (s_doc, s_again[1], ("events", "scenarios"))) for k in keys]
+    check("ADDR TEST the route counts as advertised if any declared address of the peer has it; a failed read, or no list at any of "
+          "them, is no answer; the record is §7.1's (%d records; REQ-PMR-35 to -37)" % n, n == 8 * len(ADDR_CASES) == 136 and not bad, bad[:2])
+    check("ADDR STEP so it is in a scenario step", not bad_step, bad_step[:2])
+    check("ADDR WAIT so it is in a wait_for, whose reason names the neighbour (B20, U-14)", not bad_wait, bad_wait[:2])
+    check("ADDR READS each check makes one read toward each declared address, in the order of their text, and no other (B17; DS-1)",
+          not bad_reads, bad_reads[:2])
+    check("ADDR TWICE the records made twice are the same, timing apart (ruling 24)", len(twice) == 3 and all(a and a == b for a, b in twice),
+          [k for k, (a, b) in enumerate(twice) if not a or a != b])
+
+    rt, said = AddrRT({}), []
+    code, doc = v6_command(list(tests.values()), rt=rt, links=(), said=said)
+    with own_clock([]):
+        s_code, s_doc = v6_command([], rt=rt, links=(), scenarios=adv_scenarios(tests)[len(tests):])
+    errors = {s["steps"][0]["error"] for s in (s_doc or {}).get("scenarios") or []}
+    want = {"wait_for route_advertised_to: unsupported peer mapping for node='%s' peer='%s' (no direct IPv4 link)" % (nd, p)
+            for nd, _nt, p, _a in ADV_NODES}
+    check("ADDR NOWHERE a peer with no addressed link and no router_id keeps today's stop: exit 2 and no results.json, a wait_for "
+          "that fails with today's text, and no read (B22; LD-G)",
+          (code, doc, s_code, errors, rt.asked) == (2, None, 1, want, []), (code, doc and sorted(doc), s_code, errors, rt.asked))
+
+    out = {}
+    for links in (("low", "high"), ("high", "low")):
+        topo = {"name": "gen", "nodes": [dict({"name": x, "type": ty, "asn": a, "router_id": ADDR_IDS[x],
+                                               "bgp": {"neighbors": [{"peer": q, "remote_as": b}]}})
+                                         for x, ty, a, q, b in (("f1", "frr", 65001, "s1", 65002), ("s1", "sonic-vm", 65002, "f1", 65001))],
+                "links": [{"endpoints": ["f1:eth%d" % k, "s1:eth%d" % k], "ipv4": list(ADDR_LINKS[w])} for k, w in enumerate(links, 1)]}
+        topo = M.resolve_topology(topo, topo_path=None)
+        f1, s1 = topo["nodes"]
+        conf = M.gen_frr_conf(f1, topo)
+        table = NOS_SONIC.gen_node_config(s1, topo, {"port_order": ("Ethernet0", "Ethernet4")})["config_db.json"]["BGP_NEIGHBOR"]
+        out[links] = (sorted(set(re.findall(r"neighbor (\S+) remote-as", conf))), sorted(table))
+    check("ADDR GENERATOR one session with a peer, on the link the file lists first, on frr and on sonic-vm: unchanged (REQ-PMR-39; B21)",
+          out == {("low", "high"): (["10.0.0.1"], ["10.0.0.0"]), ("high", "low"): (["10.0.0.3"], ["10.0.0.2"])}, out)
 
 
 def main():
@@ -1591,6 +1787,7 @@ def main():
     leg_k()
     leg_poll()
     leg_adv()
+    leg_addr()
 
     for name in MUTANTS:
         r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--mutant", name],

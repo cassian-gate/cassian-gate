@@ -46,7 +46,8 @@ Legs:
                 No-answer rows (Phase 2 pre-main repairs WI-4, REQ-PMR-33, PO-15): with core's read
                 scripted, a route_advertised_to wait polls through reads with no answer at the step's
                 interval, is judged from an answer, and fails under both expects when the last read gave
-                none, an earlier "not there" or a found route in a failed read's output included. The
+                none, an earlier "not there" or a found route in a failed read's output included; the
+                reason then names the neighbour (WI-6, REQ-PMR-35). The
                 control: each of the other six read-backed types ends at its first such read. The
                 providers' own reads are in tests/unusable_read_sweep_proof.py, leg POLL.
                 V and W also check every reason text as ruled (D3 as amended by (a)): the
@@ -758,6 +759,63 @@ PMR4_EDITS = {
 for _n, _p in PMR4_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
+# Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, U-14; ruling 22): that wait asks for every declared address of the peer, and
+# its reason names the neighbour. As (bbb0e8b text, WI-6 text) pairs, reversed first of all.
+PMR6_EDITS = {
+    "wait_for_predicate": [
+        (r'''                # Resolve peer-IP from topology links (TEST-path-equivalent policy).
+                node_s = str(src).strip()
+                peer_s = peer.strip()
+                peer_ips: list = []
+                for link in (topo.get("links") or []):
+                    endpoints = list(link.get("endpoints") or [])
+                    if len(endpoints) != 2:
+                        continue
+                    try:
+                        a_node, _ = str(endpoints[0]).split(":", 1)
+                        b_node, _ = str(endpoints[1]).split(":", 1)
+                    except Exception:
+                        continue
+                    ips = list(link.get("ipv4") or [])
+                    if len(ips) != 2:
+                        continue
+                    if a_node == node_s and b_node == peer_s:
+                        try:
+                            peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
+                        except Exception:
+                            continue
+                    elif b_node == node_s and a_node == peer_s:
+                        try:
+                            peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
+                        except Exception:
+                            continue
+                peer_ips = sorted(set(peer_ips))
+''',
+         r'''                # The peer's declared addresses, as in the test form (REQ-PMR-35; B20).
+                node_s = str(src).strip()
+                peer_s = peer.strip()
+                peer_ips = _peer_declared_ips(topo, node_s, peer_s)
+'''),
+        (r'''                    "node": node_s,
+                    "_peer_ip": peer_ips[0],
+''',
+         r'''                    "node": node_s,
+                    "_peer_ips": peer_ips,
+                    "_peer_ip": peer_ips[0],
+'''),
+        (r'''                # fails at the end of the window, whatever expect says.
+                _wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)
+''',
+         r'''                # fails at the end of the window, whatever expect says. The reason begins with the neighbour whose read left
+                # the step without an answer, as in the test form.
+                _why = _read_unusable(vtysh_ok, evidence)
+                _wf_no_answer[0] = None if _why is None else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
+'''),
+    ],
+}
+for _n, _p in PMR6_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
 ENG_SRC = open(os.path.join(_SRC, "cassian_engine.py"), encoding="utf-8").read()
 _LINES = ENG_SRC.splitlines(keepends=True)
 _FN = {n.name: n for n in ast.walk(ast.parse(ENG_SRC)) if isinstance(n, ast.FunctionDef)}
@@ -779,13 +837,13 @@ def _leg_o():
         for _k, (_before, _after) in enumerate(_pairs):
             _ok = _ok and _old.count(_after) == 1
             _old = _old.replace(_after, _before, 1)
-            if _k + 1 == len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
+            if _k + 1 == len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
                 PRE16[_name] = textwrap.dedent(_old)
         LIVE[_name] = textwrap.dedent(_live)
         OLD[_name] = textwrap.dedent(_old)
         check("O %s is the 02669cd extraction with exactly the WI-13 edits (and WI-15's wait_for raises, "
               "WI-16's through-the-lab check, the 4.5-e base's B06, §4.5-g WI-12's guest probe, PO-18 a, and Phase 2 "
-              "pre-main repairs WI-4's wait) "
+              "pre-main repairs WI-4's and WI-6's wait) "
               "applied (sha256 pinned)" % _name,
               _ok and sha(OLD[_name]) == ORACLE_SHA256[_name], sha(OLD[_name]))
 
@@ -1002,8 +1060,8 @@ def bypass_read_flag(text, kind):
     """The live form with the read flag's decision removed in `kind`'s branch only, or None when the line is
     not found exactly once."""
     if kind == "route_advertised_to":  # REQ-PMR-33: its raise is at the end of the window, not in the branch
-        at = "_wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)"
-        return text.replace(at, "_wf_no_answer[0] = None") if text.count(at) == 1 else None
+        at = "_why = _read_unusable(vtysh_ok, evidence)"
+        return text.replace(at, "_why = None") if text.count(at) == 1 else None
     lines = text.splitlines(keepends=True)
     hits = [i for i, ln in enumerate(lines) if ('raise RuntimeError(f"wait_for %s: collection failed' % kind) in ln]
     if len(hits) != 1 or "_unusable = _read_unusable(vtysh_ok, evidence)" not in lines[hits[0] - 2]:
@@ -1131,7 +1189,7 @@ leg("W", _leg_w)
 def _leg_w_no_answer():
     """PO-15 (REQ-PMR-33): (the reads, what expect: pass gives, what expect: fail gives, attempts)."""
     text = "wait_for %s: collection failed on 'n1': HS-7: no answer"
-    raised = ("RuntimeError", text % "route_advertised_to")
+    raised = ("RuntimeError", (text % "route_advertised_to").replace("HS-7", "neighbor 10.0.0.2: HS-7"))  # WI-6, U-14
     for label, reads, on_pass, on_fail, tries in (
             ("no answer, then the route is there", [NO, NO, YES], ("pass", ""), ("fail", ""), 3),
             ("no answer, then the route is not there", [NO, NO, NOT], ("fail", ""), ("pass", ""), 6),
