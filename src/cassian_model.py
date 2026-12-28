@@ -1124,6 +1124,22 @@ def _validate_fabric_evpn_presence_only(topo: dict) -> dict[str, Any] | None:
         "host_attachments": host_attachments,
     }
 
+def _refuse_non_ipv4_router_id(node: dict, i: int, name: str) -> None:
+    """`router_id` is optional metadata; if present, it must be an IPv4 literal. One text for `frr` and `sonic-vm` nodes."""
+    if node.get("router_id") is None:
+        return
+    rid = str(node.get("router_id") or "").strip()
+    try:
+        ip = ipaddress.ip_address(rid)
+        if ip.version != 4:
+            raise ValueError("router_id must be IPv4")
+    except Exception:
+        die(
+            f"Topology invalid: nodes[{i}] '{name}': field 'router_id' must be an IPv4 literal if provided "
+            f"(e.g. 1.1.1.1)."
+        )
+
+
 def ensure_valid_topology(topo: dict) -> None:
     if not isinstance(topo, dict):
         die("Topology YAML must be a mapping.", code=2)
@@ -1317,10 +1333,12 @@ def ensure_valid_topology(topo: dict) -> None:
     for i, n in enumerate(topo["nodes"], start=1):
         if not isinstance(n, dict):
             continue
+        name = n.get("name") or f"nodes[{i}]"
+        if n.get("type") == "sonic-vm":
+            # REQ-PMR-6 (row BL-P2-4.5c-348): in a fabric and outside one, in both sonic_modes, as on an frr node.
+            _refuse_non_ipv4_router_id(n, i, name)
         if n.get("type") != "frr":
             continue
-
-        name = n.get("name") or f"nodes[{i}]"
 
         # Reject topology-encoded routing mechanics (locked boundary)
         if "static_routes" in n and n.get("static_routes") not in (None, [], {}):
@@ -1340,18 +1358,7 @@ def ensure_valid_topology(topo: dict) -> None:
                     f"(e.g. 65001)."
                 )
 
-        # router_id is optional metadata; if present, must be IPv4 literal
-        if "router_id" in n and n.get("router_id") is not None:
-            rid = str(n.get("router_id") or "").strip()
-            try:
-                ip = ipaddress.ip_address(rid)
-                if ip.version != 4:
-                    raise ValueError("router_id must be IPv4")
-            except Exception:
-                die(
-                    f"Topology invalid: nodes[{i}] '{name}': field 'router_id' must be an IPv4 literal if provided "
-                    f"(e.g. 1.1.1.1)."
-                )
+        _refuse_non_ipv4_router_id(n, i, name)
 
         # H4: node-level 'ospf:' schema validation (FRR-only by virtue of the
         # enclosing 'if n.get("type") != "frr": continue' guard at the start of

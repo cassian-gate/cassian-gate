@@ -103,6 +103,21 @@ Additional obligations:
            is refused. Two forms also run through `cassian validate`. Coverage
            limits (PBE-P2-8): the four messages were found by reading the
            source for the mode's name; one added later is not found here.
+  PO-3     Phase 2 pre-main repairs WI-2 (REQ-PMR-6, -7; B06, B07; row
+           BL-P2-4.5c-348): a router_id that is not an IPv4 literal is
+           refused on a sonic-vm node with the text and the exit code an frr
+           node gets in the same place. Seven forms: the six the scope names
+           (IPv6, a /32, 300.1.1.1, abc, an empty text, a number) and a blank
+           text. The places: a node outside a fabric, a leaf of
+           `fabric.evpn`, and a node beside the fabric, the first and the
+           last in both sonic_modes; a preconfigured leaf is refused for its
+           mode. The texts are pinned as literals, frr's too (PB-3). One form
+           runs through every command that reads a topology, on both types,
+           at the exits handover §6.2 gives for frr. A router_id that is
+           admitted has its own loopback, `<router_id>/32`, admitted in
+           `networks`; an absent or null one stays admitted outside a fabric.
+           Coverage limits (PBE-P2-8): the forms and the commands are lists
+           by hand, and `replay` is not among the commands run.
 
 Exit 0 on all-pass; exit 1 on any failed assertion.
 """
@@ -508,6 +523,87 @@ def po23():
             check("PO-23 `cassian validate`, %s: exit 2, the same text, the same bytes twice" % label,
                   r1.returncode == 2 and r1.stderr == want
                   and (r1.returncode, r1.stdout, r1.stderr) == (r2.returncode, r2.stdout, r2.stderr))
+
+
+# ---------------------------------------------------------------- PO-3 (Phase 2 pre-main repairs WI-2)
+PMR_BAD_IDS = ("2001:db8::1", "192.0.2.1/32", "300.1.1.1", "abc", "", 7, " ")
+_PMR_NODE = "ERROR: Topology invalid: nodes[%d] '%s': field 'router_id' must be an IPv4 literal if provided (e.g. 1.1.1.1).\n"
+_PMR_LEAF = "ERROR: Topology invalid: node '%s': router_id must be a valid IP literal\n"
+_PMR_NONE = "ERROR: Topology invalid: node '%s': router_id is required for EVPN participants\n"
+
+
+# What an frr node's wrong router_id ends each command at (handover §6.2, measured at ed80003), and so a sonic-vm node's.
+PMR_FRR_EXITS = {"validate": 2, "test <topology>": 2, "run": 2, "test --two-run, two topologies": 2, "up": 1,
+                 "up <topology.resolved.yaml>": 1, "gen": 1, "preflight": 1, "test <lab>": 1, "collect": 1,
+                 "test --two-run, one topology": 1}
+
+
+def pmr_commands(bad, good):
+    """Every command that reads a topology, on `bad`, through the CLI and without a lab: {command: (exit, what it printed,
+    whether the folder it ran in is as it was)}. `good` is the baseline of the two-run with two topologies."""
+    import yaml as _yaml
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="pmr-") as tmp:
+        lab = os.path.join(tmp, "labs", "clab-" + bad["name"])
+        for d in (lab, os.path.join(tmp, "kept"), os.path.join(tmp, "candidate")):
+            os.makedirs(d)
+        f, g, kept = (os.path.join(tmp, n) for n in ("bad.yaml", "good.yaml", os.path.join("kept", "topology.resolved.yaml")))
+        for path, td in ((f, bad), (g, good), (kept, bad), (os.path.join(lab, "topology.resolved.yaml"), bad)):
+            with open(path, "w", encoding="utf-8") as fh:
+                _yaml.safe_dump(td, fh, sort_keys=False)
+        two = ["test", "--two-run", "--two-run-topology", f]
+        files = lambda: {os.path.join(d, n): os.path.getmtime(os.path.join(d, n)) for d, _s, ns in os.walk(tmp) for n in ns}
+        for cmd, argv in (("validate", ["validate", f]), ("test <topology>", ["test", f]), ("run", ["run", f]),
+                          ("test --two-run, two topologies", two + ["--two-run-baseline-topology", g]), ("up", ["up", f]),
+                          ("up <topology.resolved.yaml>", ["up", kept]), ("gen", ["gen", f]), ("preflight", ["preflight", f]),
+                          ("test <lab>", ["test", bad["name"]]), ("collect", ["collect", bad["name"]]),
+                          ("test --two-run, one topology", two + ["--candidate-config", os.path.join(tmp, "candidate")])):
+            before = files()
+            r = subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py")] + argv, cwd=tmp,
+                               capture_output=True, text=True, timeout=120)
+            out[cmd] = (r.returncode, r.stdout + r.stderr, files() == before)
+    return out
+
+
+def po3():
+    cfg = os.path.join(os.path.dirname(_HERE), "topologies", "sonic-preconfigured-boot-config-db.json")
+    modes = (("generated", {}), ("preconfigured", dict(sonic_mode="preconfigured", sonic_config_db=cfg)))
+    places = [("outside a fabric", _w14_topo, "r1", 1, "s1", 2), ("beside a fabric", _w15_topo, "ext1", 5, "s9", 6)]
+    for where, topo, frr, i, vm, j in places:
+        for rid in PMR_BAD_IDS:
+            check("PO-3 router_id %r on an frr node %s: frr's text, code 1 (PB-3)" % (rid, where),
+                  _w14(topo(on=frr, router_id=rid)) == (1, _PMR_NODE % (i, frr)))
+        for mode, keys in modes:
+            check("PO-3 a %s sonic-vm node %s with an IPv4 router_id is admitted (the control)" % (mode, where),
+                  _w14(topo(on=vm, **keys)) == (None, ""))
+            for rid in PMR_BAD_IDS:
+                check("PO-3 router_id %r on a %s sonic-vm node %s: frr's text, frr's code" % (rid, mode, where),
+                      _w14(topo(on=vm, router_id=rid, **keys)) == (1, _PMR_NODE % (j, vm)))
+            for rid in (None, _DROP):
+                td = topo(on=vm, **dict(keys, router_id=rid))
+                for n in td["nodes"]:
+                    if n.get("router_id") is _DROP:
+                        n.pop("router_id")
+                check("PO-3 %s router_id on a %s sonic-vm node %s is admitted: it stays optional"
+                      % ("a null" if rid is None else "no", mode, where), _w14(td) == (None, ""))
+    for rid in PMR_BAD_IDS:
+        want = _PMR_NONE if not str(rid).strip() or not isinstance(rid, str) else _PMR_LEAF
+        both = [(1, _PMR_NODE % (i, on)) if rid == "2001:db8::1" else (1, want % on) for i, on in ((3, "leaf2"), (2, "leaf1"))]
+        check("PO-3 router_id %r on the frr leaf and on the SONiC leaf: one text, one code" % (rid,),
+              [_w14(_w15_topo(on, router_id=rid)) for on in ("leaf2", "leaf1")] == both)
+        check("PO-3 router_id %r on a preconfigured SONiC leaf: refused" % (rid,),
+              _w14(_w15_topo("leaf1", router_id=rid, **modes[1][1]))[0] is not None)
+    for rid in ("192.0.2.72", " 192.0.2.72 ", "0.0.0.1", "255.255.255.255"):
+        for mode, keys in modes:
+            check("PO-3 router_id %r on a %s sonic-vm node: admitted, and its own loopback with it" % (rid, mode),
+                  _w14(_w14_topo(router_id=rid, networks=["%s/32" % rid.strip()], **keys)) == (None, ""))
+        check("PO-3 router_id %r on the SONiC leaf: admitted, and its own loopback with it" % rid,
+              _w14(_w15_topo(router_id=rid, networks=["%s/32" % rid.strip()])) == (None, ""))
+    for on, i in (("r1", 1), ("s1", 2)):
+        got = pmr_commands(_w14_topo(on=on, router_id="2001:db8::1"), _w14_topo())
+        for cmd, (code, said, left) in got.items():
+            check("PO-3 `%s` with an IPv6 router_id on %s: exit %d, the text whole, no lab touched" % (cmd, on, PMR_FRR_EXITS[cmd]),
+                  code == PMR_FRR_EXITS[cmd] and _PMR_NODE % (i, on) in said and left)
 
 
 def main():
@@ -1107,6 +1203,7 @@ def main():
 
     po21()
     po23()
+    po3()
 
     failed = [n for n, ok in checks if not ok]
     for n, ok in checks:

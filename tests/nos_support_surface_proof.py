@@ -51,9 +51,10 @@ LEGS (from §4.5-g WI-10)
              number when `asn` is not declared; a link of a sonic-vm node without `ipv4` gets one from 10.0.0.0/16, from
              10.0.0.0 on, which validate passes; the smoke example's link is in that range; and validate refuses
              `route_absent` on each prefix of the image on a preconfigured node too (rows BL-P2-4.5c-9, BL-P2-S1D2-15).
-  P17-CHECK  T-41: validate admits a malformed `router_id` on a sonic-vm node outside `fabric.evpn`, and refuses it on a
-             SONiC leaf inside; it admits a `prefix` without a mask in every check that takes one (row BL-P2-4.5c-249);
-             and no topology file git tracks runs a test with `src_if` from a sonic-vm node.
+  P17-CHECK  T-41: validate admits a `prefix` without a mask in every check that takes one (row BL-P2-4.5c-249); and no
+             topology file git tracks runs a test with `src_if` from a sonic-vm node. What the page no longer says: a
+             malformed `router_id` is refused on a sonic-vm node outside `fabric.evpn` as on a SONiC leaf inside
+             (Phase 2 pre-main repairs, REQ-PMR-6; its proof is PO-3, tests/vm_runtime_validate_rejection_proof.py).
   P17-POINT  T-42: the two documents state what the page points to.
   P17-WINDOW T-43: the readiness window has one value, written once in src/, and one reader, which takes it from no
              argument.
@@ -315,9 +316,8 @@ W17_TEXTS = (
      "addresses. A node with `bgp.neighbors` and no `asn` keeps the image's AS number, `65100`. In either `sonic_mode`, "
      "`route_absent` on a prefix the image installs is rejected at validation time with exit code `2`.\n"),
     ("page", "T-41, S-29, not checked or not proven",
-     "\n- **Not checked, or not proven:** outside `fabric.evpn`, `validate` does not check the form of a `sonic-vm` "
-     "node's `router_id`. A test's `src_if` is not proven on a `sonic-vm` node. `validate` accepts a `prefix` without a "
-     "mask and reads it as a `/32`: a must-not on `192.0.2.0` can pass while `192.0.2.0/24` is there.\n"),
+     "\n- **Not checked, or not proven:** a test's `src_if` is not proven on a `sonic-vm` node. `validate` accepts a "
+     "`prefix` without a mask and reads it as a `/32`: a must-not on `192.0.2.0` can pass while `192.0.2.0/24` is there.\n"),
     ("page", "T-42, S-30, stated elsewhere",
      "\n- **Stated elsewhere:** the limits of `cassian status` on a `sonic-vm` node, and the `show` commands an `exec` "
      "test refuses, are in the [CLI reference](cli-reference-v1.md). What a candidate must restate, and may not carry, "
@@ -887,7 +887,7 @@ def preconfigured_absent(prefixes):
 BAD_IDS = ("not-an-address", "300.1.1.1", "192.0.2.1/32", 17)
 
 
-def unchecked_ids():
+def malformed_ids():
     """P17-CHECK: per malformed router_id, whether validate admits it on (a sonic-vm node outside a fabric, an SONiC leaf)."""
     leaf, out = dict(load(LEAF_FX), tests=[]), {}
     leaf.pop("scenarios", None)
@@ -1223,9 +1223,9 @@ def main():
     left = preconfigured_absent(S.SONIC_STOCK_PREFIXES)
     check("P17-IMAGE validate refuses route_absent on each prefix of the image on a preconfigured node (%d; T-40)"
           % len(S.SONIC_STOCK_PREFIXES), set(IMAGE_PORTS) | {IMAGE_LOOPBACK} <= S.SONIC_STOCK_PREFIXES and not left, left)
-    ids = unchecked_ids()
-    check("P17-CHECK validate admits a malformed router_id on a sonic-vm node outside a fabric, and refuses it on a SONiC leaf "
-          "(%d forms; T-41)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(True, False)}, ids)
+    ids = malformed_ids()
+    check("P17-CHECK validate refuses a malformed router_id on a sonic-vm node outside a fabric, as on a SONiC leaf "
+          "(%d forms; REQ-PMR-6)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(False, False)}, ids)
     takes, admitted_bare = maskless(cat)
     check("P17-CHECK validate admits a prefix without a mask in every check that takes one (%d; T-41; row BL-P2-4.5c-249)"
           % len(takes), len(takes) == 9 and admitted_bare == takes, sorted(takes - admitted_bare))
