@@ -23,8 +23,8 @@ from cassian_runtime_container import (
     scenario_clear_fault_state,
 )
 
-# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol.
-from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection
+# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol, REQ-PMR-3 the third.
+from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection, refuse_noncanonical_prefix
 # §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
 from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
 
@@ -1615,7 +1615,16 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
 
                     if not isinstance(prefix, str) or not prefix.strip():
                         die(f"{sctx}.fault.{action}.prefix: must be a non-empty string")
-                    _normalize_prefix(prefix.strip())
+                    # REQ-PMR-4 (B03; U-18, U-19): the one prefix rule, and a value that names no network is refused.
+                    refuse_noncanonical_prefix(
+                        prefix, f"{sctx}.fault.{action}.prefix", ipv4_only=f"the fault {action} is IPv4 only"
+                    )
+                    if _normalize_prefix(prefix.strip()) is None:
+                        die(
+                            f"{sctx}.fault.{action}.prefix: '{prefix}' is not a prefix. Why: the fault drops one network, "
+                            "and this names none. Valid: an IPv4 prefix with its mask, for example '192.0.2.0/24'.",
+                            code=2,
+                        )
 
                 else:
                     # interface_down / interface_up
@@ -1932,6 +1941,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -1974,6 +1986,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -1992,6 +2007,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")

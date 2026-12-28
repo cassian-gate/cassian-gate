@@ -4669,6 +4669,8 @@ def cmd_test(args: argparse.Namespace) -> None:
 
     topo = load_yaml(tpath)
     ensure_valid_topology(topo)
+    # PMR-S1-R1: the scenarios too, as `up` judges them, so that a kept lab is refused by the same texts.
+    validate_scenarios(topo)
 
     # Candidate config fail-fast validation (no runtime actions required)
     # Normalize to absolute + resolved (same semantics as two-run)

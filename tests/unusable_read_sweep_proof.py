@@ -79,8 +79,9 @@ Legs
               node: exit 2, no results.json, and not one character printed. Legs S and X2 fail the first read only,
               so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
               this leg red, and the page's sentence changes with it.
-  K  KNOWN    §4.5-g WI-17 (T-37, T-39 and T-41). These cells hold KNOWN DEFECTS, as the documents state them. Each row
-              stays OPEN for its repair; the repair turns its cell red, and the documents change with it.
+  K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells hold KNOWN DEFECTS, as the documents state them. Each row
+              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. MASK is
+              repaired, and holds the repair.
               ADDRESS  (Chat 4's C4-F13, whose row §4.5-g's closure opens) on frr and on sonic-vm, the EVPN session up
                        between loopbacks: no link between the two nodes, a link, a link with an idle session on it.
                        `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
@@ -91,8 +92,10 @@ Legs
                        wait_for_bgp step calls polls on, and returns once bgpd answers.
               LIST     (row BL-P2-S1D2-58) on sonic-vm, wait_for route_advertised_to with expect: fail passes on a
                        JSON reply without a list of advertised routes.
-              MASK     (row BL-P2-4.5c-249) on frr and on sonic-vm, with 192.0.2.0/24 in the reply, a must-not on
-                       192.0.2.0 passes; with the mask it gives the right verdict.
+              MASK     (row BL-P2-4.5c-249; Phase 2 pre-main repairs, REQ-PMR-1, PO-1) on frr and on sonic-vm, with
+                       192.0.2.0/24 in the reply: a must-not on 192.0.2.0, which the check's own read would pass, is
+                       refused by the whole command, exit 2, the missing mask named, no read sent and no
+                       results.json; with the mask it fails, as it should.
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -1151,16 +1154,22 @@ def leg_k():
     check("K LIST a wait_for on route_advertised_to with expect: fail passes on a reply without a list (T-37; KNOWN DEFECT, row "
           "BL-P2-S1D2-58)", len(listless) == 2 and all(v == ["fail", "pass"] for v in listless.values()), listless)
     there = {"route_present": RIB_HAS, "route_absent": RIB_HAS, "route_advertised_to": ADV_HAS, "route_not_advertised_to": ADV_HAS}
-    passes, right = [], []
+    passes, right, refused = [], [], []
     for nt in ("frr", "sonic-vm"):
         for cid, reply in sorted(there.items()):
             rep, must_not = reply.replace("10.9.9.0", "192.0.2.0"), "pass" if "_not_" in cid or "absent" in cid else "fail"
             for prefix, into in (("192.0.2.0", passes), ("192.0.2.0/24", right)):
                 into.append((nt, cid, v6_run(cid, nt, ModeRT("answer", rep), must_not, prefix)[0]))
-    check("K MASK a must-not on 192.0.2.0 passes while 192.0.2.0/24 is there, and with the mask it fails (%d checks; T-41; KNOWN "
-          "DEFECT, row BL-P2-4.5c-249)" % len(passes),
-          len(passes) == 8 and all(v == "pass" for *_c, v in passes) and all(v == "fail" for *_c, v in right),
-          "bare=%s masked=%s" % ([p for p in passes if p[2] != "pass"], [p for p in right if p[2] != "fail"]))
+            node, peer = ("f1", "s1") if nt == "frr" else ("s1", "f1")
+            rt, said = ModeRT("answer", rep), []
+            code, doc = v6_command([v6_test(cid, must_not, "192.0.2.0", node=node, peer=peer)], rt=rt, said=said)
+            refused.append((nt, cid, (code, doc, len(rt.calls), "%s.prefix: '192.0.2.0' has no mask." % cid in said[0])))
+    check("K MASK a must-not on 192.0.2.0, which would pass while 192.0.2.0/24 is there, is refused by the command, and with the "
+          "mask it fails (%d checks; row BL-P2-4.5c-249, REQ-PMR-1)" % len(refused),
+          len(refused) == 8 and all(v == (2, None, 0, True) for *_c, v in refused) and all(v == "pass" for *_c, v in passes)
+          and all(v == "fail" for *_c, v in right),
+          "refused=%s bare=%s masked=%s" % ([p for p in refused if p[2] != (2, None, 0, True)],
+                                            [p for p in passes if p[2] != "pass"], [p for p in right if p[2] != "fail"]))
 
 
 def main():

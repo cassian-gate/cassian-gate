@@ -51,10 +51,11 @@ LEGS (from §4.5-g WI-10)
              number when `asn` is not declared; a link of a sonic-vm node without `ipv4` gets one from 10.0.0.0/16, from
              10.0.0.0 on, which validate passes; the smoke example's link is in that range; and validate refuses
              `route_absent` on each prefix of the image on a preconfigured node too (rows BL-P2-4.5c-9, BL-P2-S1D2-15).
-  P17-CHECK  T-41: validate admits a `prefix` without a mask in every check that takes one (row BL-P2-4.5c-249); and no
-             topology file git tracks runs a test with `src_if` from a sonic-vm node. What the page no longer says: a
-             malformed `router_id` is refused on a sonic-vm node outside `fabric.evpn` as on a SONiC leaf inside
-             (Phase 2 pre-main repairs, REQ-PMR-6; its proof is PO-3, tests/vm_runtime_validate_rejection_proof.py).
+  P17-CHECK  T-41: no topology file git tracks runs a test with `src_if` from a sonic-vm node. What the page no longer
+             says (Phase 2 pre-main repairs): a malformed `router_id` is refused on a sonic-vm node outside
+             `fabric.evpn` as on a SONiC leaf inside (REQ-PMR-6; PO-3, tests/vm_runtime_validate_rejection_proof.py), and
+             a `prefix` without a mask is refused in every check that takes one (REQ-PMR-1; PO-1,
+             tests/prefix_canonical_rejection_proof.py).
   P17-POINT  T-42: the two documents state what the page points to.
   P17-WINDOW T-43: the readiness window has one value, written once in src/, and one reader, which takes it from no
              argument.
@@ -266,6 +267,8 @@ W16_TEXTS = (
      "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value, and when "
      "`route_advertised_to` or `route_not_advertised_to` gets a JSON reply without a list of advertised routes, as it does "
      "for a peer that is not a BGP neighbour of the node.\n"),
+    ("schema", "D-8, the missing mask", "non-canonical values are rejected at validation time, a missing mask among them: "
+     "write `192.0.2.0/24`, or `192.0.2.0/32` for that one address, never `192.0.2.0`."),
     ("schema", "T-31, the IPv6 rule", "An IPv6 prefix (e.g. `2001:db8::/32`) validates. Every invariant type that takes a "
      "`prefix` (`route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_med_equals`, "
      "`bgp_localpref_equals`, `bgp_community` and `bgp_as_path`) then fails it explicitly on `frr` and on `sonic-vm`, "
@@ -316,8 +319,7 @@ W17_TEXTS = (
      "addresses. A node with `bgp.neighbors` and no `asn` keeps the image's AS number, `65100`. In either `sonic_mode`, "
      "`route_absent` on a prefix the image installs is rejected at validation time with exit code `2`.\n"),
     ("page", "T-41, S-29, not checked or not proven",
-     "\n- **Not checked, or not proven:** a test's `src_if` is not proven on a `sonic-vm` node. `validate` accepts a "
-     "`prefix` without a mask and reads it as a `/32`: a must-not on `192.0.2.0` can pass while `192.0.2.0/24` is there.\n"),
+     "\n- **Not checked, or not proven:** a test's `src_if` is not proven on a `sonic-vm` node.\n"),
     ("page", "T-42, S-30, stated elsewhere",
      "\n- **Stated elsewhere:** the limits of `cassian status` on a `sonic-vm` node, and the `show` commands an `exec` "
      "test refuses, are in the [CLI reference](cli-reference-v1.md). What a candidate must restate, and may not carry, "
@@ -899,7 +901,7 @@ def malformed_ids():
 
 
 def maskless(cat, prefix="192.0.2.0"):
-    """P17-CHECK: (checks that take a prefix, those on which validate admits one without a mask)."""
+    """P17-CHECK: (checks that take a prefix, those on which validate admits `prefix`, by default one without a mask)."""
     takes = [c for c in cat["checks"] if (c["status"].get(NTYPE) or {}).get("state") == "implemented"
              and any(p["name"] == "prefix" for p in c["parameters"]["params"])]
     return ({c["id"] for c in takes},
@@ -1227,8 +1229,9 @@ def main():
     check("P17-CHECK validate refuses a malformed router_id on a sonic-vm node outside a fabric, as on a SONiC leaf "
           "(%d forms; REQ-PMR-6)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(False, False)}, ids)
     takes, admitted_bare = maskless(cat)
-    check("P17-CHECK validate admits a prefix without a mask in every check that takes one (%d; T-41; row BL-P2-4.5c-249)"
-          % len(takes), len(takes) == 9 and admitted_bare == takes, sorted(takes - admitted_bare))
+    masked = maskless(cat, "192.0.2.0/24")[1]
+    check("P17-CHECK validate refuses a prefix without a mask in every check that takes one, and admits it with its mask (%d; "
+          "REQ-PMR-1)" % len(takes), len(takes) == 9 and not admitted_bare and masked == takes, (sorted(admitted_bare), sorted(takes - masked)))
     bad = ["the %s does not state %r once" % (d, t) for d, t in POINTS if docs[d].count(t) != 1]
     check("P17-POINT the CLI reference and the cheatsheet state what the page points to (T-42)", not bad, "; ".join(bad))
     sources = {p.name: p.read_text(encoding="utf-8") for p in sorted(SRC.glob("*.py"))}

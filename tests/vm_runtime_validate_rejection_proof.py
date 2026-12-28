@@ -538,19 +538,30 @@ PMR_FRR_EXITS = {"validate": 2, "test <topology>": 2, "run": 2, "test --two-run,
                  "test --two-run, one topology": 1}
 
 
-def pmr_commands(bad, good):
-    """Every command that reads a topology, on `bad`, through the CLI and without a lab: {command: (exit, what it printed,
-    whether the folder it ran in is as it was)}. `good` is the baseline of the two-run with two topologies."""
+def pmr_commands(bad, good, only=None):
+    """Every command that reads a topology, or those named in `only`, on `bad`, through the CLI: {command: (exit, what it
+    printed, what it touched)}. `good` is the baseline of the two-run with two topologies. No lab can start: `sudo`,
+    `containerlab` and `docker` are stand-ins that write their call down and fail, so a command that is not refused ends
+    there. What it touched: those calls, and the files that changed."""
     import yaml as _yaml
     out = {}
     with tempfile.TemporaryDirectory(prefix="pmr-") as tmp:
         lab = os.path.join(tmp, "labs", "clab-" + bad["name"])
-        for d in (lab, os.path.join(tmp, "kept"), os.path.join(tmp, "candidate")):
+        for d in (lab, os.path.join(tmp, "kept"), os.path.join(tmp, "candidate", "frr")):
             os.makedirs(d)
         f, g, kept = (os.path.join(tmp, n) for n in ("bad.yaml", "good.yaml", os.path.join("kept", "topology.resolved.yaml")))
         for path, td in ((f, bad), (g, good), (kept, bad), (os.path.join(lab, "topology.resolved.yaml"), bad)):
             with open(path, "w", encoding="utf-8") as fh:
                 _yaml.safe_dump(td, fh, sort_keys=False)
+        with open(os.path.join(tmp, "candidate", "frr", "r1.conf"), "w", encoding="utf-8") as fh:
+            fh.write("hostname r1\n")
+        os.makedirs(os.path.join(tmp, "bin"))
+        for tool in ("sudo", "containerlab", "docker"):
+            with open(os.path.join(tmp, "bin", tool), "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\necho "%s $*" >> "$PMR_CALLED"\nexit 97\n' % tool)
+            os.chmod(os.path.join(tmp, "bin", tool), 0o755)
+        called = os.path.join(tmp, "called")
+        env = dict(os.environ, PMR_CALLED=called, PATH=os.path.join(tmp, "bin") + os.pathsep + os.environ.get("PATH", ""))
         two = ["test", "--two-run", "--two-run-topology", f]
         files = lambda: {os.path.join(d, n): os.path.getmtime(os.path.join(d, n)) for d, _s, ns in os.walk(tmp) for n in ns}
         for cmd, argv in (("validate", ["validate", f]), ("test <topology>", ["test", f]), ("run", ["run", f]),
@@ -558,10 +569,17 @@ def pmr_commands(bad, good):
                           ("up <topology.resolved.yaml>", ["up", kept]), ("gen", ["gen", f]), ("preflight", ["preflight", f]),
                           ("test <lab>", ["test", bad["name"]]), ("collect", ["collect", bad["name"]]),
                           ("test --two-run, one topology", two + ["--candidate-config", os.path.join(tmp, "candidate")])):
+            if only and cmd not in only:
+                continue
             before = files()
-            r = subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py")] + argv, cwd=tmp,
+            r = subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py")] + argv, cwd=tmp, env=env,
                                capture_output=True, text=True, timeout=120)
-            out[cmd] = (r.returncode, r.stdout + r.stderr, files() == before)
+            calls = open(called, encoding="utf-8").read().splitlines() if os.path.exists(called) else []
+            if calls:
+                os.remove(called)
+            after = files()
+            out[cmd] = (r.returncode, r.stdout + r.stderr,
+                        calls + sorted(os.path.relpath(n, tmp) for n in set(before) | set(after) if before.get(n) != after.get(n)))
     return out
 
 
@@ -601,9 +619,9 @@ def po3():
               _w14(_w15_topo(router_id=rid, networks=["%s/32" % rid.strip()])) == (None, ""))
     for on, i in (("r1", 1), ("s1", 2)):
         got = pmr_commands(_w14_topo(on=on, router_id="2001:db8::1"), _w14_topo())
-        for cmd, (code, said, left) in got.items():
-            check("PO-3 `%s` with an IPv6 router_id on %s: exit %d, the text whole, no lab touched" % (cmd, on, PMR_FRR_EXITS[cmd]),
-                  code == PMR_FRR_EXITS[cmd] and _PMR_NODE % (i, on) in said and left)
+        for cmd, (code, said, touched) in got.items():
+            check("PO-3 `%s` with an IPv6 router_id on %s: exit %d, the text whole, nothing touched" % (cmd, on, PMR_FRR_EXITS[cmd]),
+                  code == PMR_FRR_EXITS[cmd] and _PMR_NODE % (i, on) in said and not touched)
 
 
 def main():
@@ -1128,12 +1146,13 @@ def main():
     _o1, _m1 = _validate(_ra("10.1.0.1/32"))
     _o2, _m2 = _validate(_ra("10.1.0.1/32"))
     check("D-2 deterministic bytes", _o1 == "die" and _m1 == _m2)
+    # Phase 2 pre-main repairs WI-1 (REQ-PMR-1): the one prefix rule refuses both before the stock check is reached.
     _oh, _mh = _validate(_ra("10.0.0.1/31"))
-    check("D-2 host bits normalise to the stock network and are rejected naming it",
-          _oh == "die" and _is_stock_reject(_mh, "10.0.0.0/31"))
+    check("D-2 host bits do not evade the check: refused by the prefix rule, naming the stock network",
+          _oh == "die" and "route_absent.prefix: '10.0.0.1/31' has host bits set." in _mh and "Valid: '10.0.0.0/31'" in _mh)
     _ow, _mw = _validate(_ra(" 10.1.0.1/32 "))
-    check("D-2 surrounding whitespace does not evade the check", _ow == "die"
-          and _is_stock_reject(_mw, "10.1.0.1/32"))
+    check("D-2 surrounding whitespace does not evade the check: refused by the prefix rule", _ow == "die"
+          and "route_absent.prefix: ' 10.1.0.1/32 ' is not in canonical form." in _mw and _mw.endswith("Valid: '10.1.0.1/32'."))
     for _lbl, _t in (("non-stock absent control 198.18.1.0/24 (capture §1)", _ra("198.18.1.0/24")),
                      ("route_present on a stock prefix", _ra("10.1.0.1/32", ty="route_present")),
                      ("route_absent on an frr src, stock-shaped prefix (no FRR delta)",

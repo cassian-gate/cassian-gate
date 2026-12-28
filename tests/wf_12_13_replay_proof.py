@@ -369,7 +369,8 @@ for _p in ("summary_failed_list_proof.py",  # PO-5, REQ-45G-24
 
 # Phase 2 pre-main repairs (handover §14.2, Annex A S-21; REQ-PMR-31; PO-19): the item's new proofs, each entered with
 # the lab-free step that runs it (REQ-45E-15), and read as its invocation.
-for _p in ("scenario_isolation_proof.py",):  # PO-11's part for REQ-PMR-27; the other legs as they land
+for _p in ("scenario_isolation_proof.py",  # PO-11's part for REQ-PMR-27; the other legs as they land
+           "prefix_canonical_rejection_proof.py"):  # PO-1, PO-2
     check(f"Phase 2 pre-main repairs entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
     LISTED.append(_p)
 
