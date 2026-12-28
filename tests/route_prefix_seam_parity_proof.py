@@ -639,7 +639,11 @@ try:
     # Re-baselined by §4.5-g WI-16 (amendment 03; REQ-45G-40, -59 and -61; PBE-1b-10, 2026-12-24): the oracle now also
     # carries the refusal of an IPv6 prefix on the six IPv4 BGP read types, before any read, and the failed route
     # check's `routes`, which hold the prefix exactly when it was found; nothing else in the function changed.
-    RIT_ORACLE_SHA256 = "d406c1e1fa2017b3f9b8efb700622f4608e23e3c64af6837503aa2d94f4ee1a7"
+    # Re-baselined by Phase 2 pre-main repairs WI-3 (REQ-PMR-11, PBE-1b-10, ruling 22, 2026-12-28): the oracle no longer carries
+    # the two blocks that stopped the run for route_advertised_to / route_not_advertised_to; the collection-failure
+    # record after them takes their cases, names the neighbour, and keeps exit 2 for a kind the node's provider does
+    # not declare. Nothing else in the function changed.
+    RIT_ORACLE_SHA256 = "4dc872d7df468fa82d0fa111be56c37d3635ae9d3086f5b1123cc4f6d90006e0"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.

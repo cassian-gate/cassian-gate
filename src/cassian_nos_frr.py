@@ -974,6 +974,33 @@ def _collect_route_prefix(rt, lab, node, req: ObservationRequest) -> Observation
     )
 
 
+def _advertised_reply(rc, out) -> "tuple[str, list, str]":
+    """(list_state, sorted prefixes, parse_error) of one advertised-routes read (Phase 2 pre-main repairs WI-3; REQ-PMR-10,
+    -12; ruling 26). `list`: a JSON object under `advertisedRoutes`, an empty one included, whose every key is a prefix.
+    `no-list`: a JSON object without one, as for a neighbour the daemon cannot speak for; its `warning` goes into the
+    reason. `failed`: every other reply. Only `list` is an answer. The other provider's reader holds this same text."""
+    if rc != 0:
+        return "failed", [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return "failed", [], "vtysh printed nothing"
+    try:
+        doc = json.loads(text)
+    except Exception:
+        return "failed", [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return "failed", [], "vtysh output is not a JSON object"
+    routes = doc.get("advertisedRoutes")
+    if not isinstance(routes, dict):
+        warning = str(doc.get("warning") or "").strip()
+        return "no-list", [], ("advertisedRoutes not present in advertised-routes json"
+                               + (f" (device warning: {warning})" if warning else ""))
+    for key in sorted(routes):
+        if not _normalize_prefix(key):
+            return "failed", [], f"advertised route key is not an IPv4 prefix: {key!r}"
+    return "list", sorted({_normalize_prefix(key) for key in routes}), ""
+
+
 def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observation:
     """Probe + normalize FRR routing state for route_advertised_to, route_not_advertised_to."""
     peer_ip = str(req.params.get("peer_ip") or "").strip()
@@ -993,47 +1020,7 @@ def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observ
         except Exception:
             out = str(out)
 
-    probe_ok = (rc == 0)
-
-    raw = str(out or "").strip()
-    parse_error = ""
-    advertised_prefixes: list = []
-
-    def _collect_adv_prefixes(obj):
-        found = []
-        if isinstance(obj, dict):
-            for container_key in ("advertisedRoutes", "routes"):
-                container = obj.get(container_key)
-                if isinstance(container, dict):
-                    for k, v in container.items():
-                        if isinstance(v, (dict, list)):
-                            nk = _normalize_prefix(str(k)) or str(k)
-                            if nk:
-                                found.append(nk)
-            for k, v in obj.items():
-                if isinstance(v, (dict, list)):
-                    nk = _normalize_prefix(str(k)) or str(k)
-                    if nk and "/" in nk:
-                        found.append(nk)
-            for key in ("prefix", "network"):
-                val = obj.get(key)
-                nk = _normalize_prefix(str(val)) or str(val or "")
-                if nk:
-                    found.append(nk)
-            paths = obj.get("paths")
-            if isinstance(paths, list):
-                for path in paths:
-                    found.extend(_collect_adv_prefixes(path))
-        elif isinstance(obj, list):
-            for item in obj:
-                found.extend(_collect_adv_prefixes(item))
-        return found
-
-    try:
-        doc = json.loads(raw) if raw else {}
-        advertised_prefixes = sorted(set(_collect_adv_prefixes(doc)))
-    except Exception as e:
-        parse_error = str(e)
+    list_state, advertised_prefixes, parse_error = _advertised_reply(rc, out)
 
     present = prefix in advertised_prefixes
 
@@ -1049,13 +1036,10 @@ def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observ
         "parse_error": parse_error,
     }
 
-    # S1D2-S9-R2: output that is not JSON is no answer (probe_ok False).
-    if _output_is_not_json(out):
-        probe_ok = False
     return Observation(
         kind=req.kind,
         data=observed_state,
-        evidence=dict(evidence, probe_ok=probe_ok),
+        evidence=dict(evidence, probe_ok=(list_state == "list"), list_state=list_state),
     )
 
 

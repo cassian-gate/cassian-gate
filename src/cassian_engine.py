@@ -6414,7 +6414,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
             vtysh_ok = bool(_obs.evidence.get("probe_ok"))
             observed_state = dict(_obs.data)
-            evidence = {k: v for k, v in _obs.evidence.items() if k != "probe_ok"}
+            # `probe_ok` and `list_state` speak of the read, not of the network (REQ-PMR-12): neither is recorded.
+            evidence = {k: v for k, v in _obs.evidence.items() if k not in ("probe_ok", "list_state")}
 
             _present = bool(observed_state.get("present"))
             if inv_type == "route_advertised_to":
@@ -7687,61 +7688,14 @@ def cmd_test(args: argparse.Namespace) -> None:
             advertised_prefixes = list(last_state.get("advertised_prefixes") or [])
             present = bool(last_state.get("present"))
 
-            if rc != 0:
-                record_fn(
-                    name=test_name,
-                    kind="invariant",
-                    src=node,
-                    dst="",
-                    expected=expected,
-                    observed="fail",
-                    verdict="fail",
-                    duration_ms=0,
-                    error="unsupported route advertisement evidence provider capability",
-                    evidence={
-                        "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
-                        "rc": rc,
-                    },
-                    meta={
-                        "type": inv_type,
-                        "prefix": prefix,
-                        "peer": peer,
-                        "misuse": True,
-                    },
-                )
-                raise SystemExit(2)
-
-            if parse_error and not advertised_prefixes:
-                record_fn(
-                    name=test_name,
-                    kind="invariant",
-                    src=node,
-                    dst="",
-                    expected=expected,
-                    observed="fail",
-                    verdict="fail",
-                    duration_ms=0,
-                    error="unsupported route advertisement evidence normalization",
-                    evidence={
-                        "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
-                        "rc": rc,
-                        "parse_error": parse_error,
-                    },
-                    meta={
-                        "type": inv_type,
-                        "prefix": prefix,
-                        "peer": peer,
-                        "misuse": True,
-                    },
-                )
-                raise SystemExit(2)
-
-            # S1D2-S9-R1 to -R3, S1D2-S13-R1, -R2, S1D2-S17-R1 (WI-15 script 1b-ii): a read that produced no answer (the read
-            # raised, exited outside its answer codes, or its output is not in the reader's format, empty output
-            # included for a JSON reader) fails whatever expect says, where the site has not already stopped on it
-            # above: no observed_state, so the summary renders the absence block. An answer is judged below as before.
+            # S1D2-S9-R1 to -R3, S1D2-S17-R1; REQ-PMR-11 (B12, B13): a read that produced no answer, by the reader's own
+            # word, is a failed record whatever expect says, and the run goes on. No observed_state, so the summary renders
+            # the absence block. The reason begins with the neighbour that was asked. An answer is judged below as before.
+            # A kind that the node's provider does not declare is no read: it keeps exit 2 (BL-P2-4.5c-44; PB-10).
             _unusable = _read_unusable(_vtysh_ok, last_evidence)
             if _unusable is not None:
+                _undeclared = bool(last_state.get("unsupported"))
+                _unusable = f"neighbor {peer_ips[0]}: {_unusable}"
                 _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'", "rc": rc}
                 if str(last_evidence.get("parse_error") or ""):
                     _cf_evidence["parse_error"] = str(last_evidence.get("parse_error") or "")
@@ -7757,8 +7711,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                     error=f"{inv_type} collection failed on '{node}': {_unusable}",
                     duration_ms=int((time.time() - start) * 1000),
                     evidence=_cf_evidence,
-                    meta={"type": inv_type, "prefix": prefix, "peer": peer},
+                    meta={"type": inv_type, "prefix": prefix, "peer": peer, **({"misuse": True} if _undeclared else {})},
                 )
+                if _undeclared:
+                    raise SystemExit(2)
                 return "fail"
 
             observed = "pass" if present else "fail"

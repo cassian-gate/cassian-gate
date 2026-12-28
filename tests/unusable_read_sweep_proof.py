@@ -61,13 +61,12 @@ Legs
               and `route_prefix` on sonic-vm, no read sent; on frr, `route_prefix` reads IPv6 itself, and that read
               is sent. And in a scenario: validation refuses an IPv6 prefix in each of the three wait types that
               take one, on both node types, under both expects, and admits the same wait with an IPv4 prefix.
-  X2 EXIT 2   §4.5-g WI-16 (rows BL-P2-4.5c-251's IPv4 half, BL-P2-S1D2-53 and -58; the limitations page's sentence):
+  X2 EXIT 2   §4.5-g WI-16 (rows BL-P2-4.5c-251's IPv4 half and BL-P2-S1D2-53; the limitations page's sentence):
               what stays a stop at exit 2 on a sonic-vm node, with an IPv4 prefix. `bgp_med_equals` and
-              `bgp_localpref_equals` on a missing route and on a route without the value, `route_advertised_to` and
-              `route_not_advertised_to` on a JSON reply without a list of advertised routes, the guest's captured
-              reply for a peer that is not its neighbour among them: each stops the evaluation, and the whole command
-              ends with exit 2 and writes no results.json. The control is an answer that holds the value, or the
-              list: a verdict. If one of these becomes a failed record, the page's sentence changes with it.
+              `bgp_localpref_equals` on a missing route and on a route without the value: each stops the evaluation,
+              and the whole command ends with exit 2 and writes no results.json. The control is an answer that holds
+              the value: a verdict. If one of these becomes a failed record, the page's sentence changes with it.
+              `route_advertised_to` and `route_not_advertised_to` left this leg for leg ADV (REQ-PMR-11).
   X3 EVERY READ §4.5-g WI-17 (T-36; the limitations page's "Other stops of that kind"; rows BL-P2-4.5c-251,
               BL-P2-S1D2-45 and -53): every check that reads routing state on a sonic-vm node, each read it makes
               failed in turn with the reads before it answered: the command fails; it prints nothing; it prints
@@ -80,8 +79,8 @@ Legs
               so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
               this leg red, and the page's sentence changes with it.
   K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells hold KNOWN DEFECTS, as the documents state them. Each row
-              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. MASK is
-              repaired, and holds the repair.
+              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. LIST and
+              MASK are repaired, and hold the repair.
               ADDRESS  (Chat 4's C4-F13, whose row §4.5-g's closure opens) on frr and on sonic-vm, the EVPN session up
                        between loopbacks: no link between the two nodes, a link, a link with an idle session on it.
                        `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
@@ -91,20 +90,32 @@ Legs
                        first read; one of type route_advertised_to polls on and passes once bgpd answers (Phase 2
                        pre-main repairs, REQ-PMR-33); the convergence wait that the engine's wait_for_bgp step calls
                        polls on, and returns once bgpd answers.
-              LIST     (row BL-P2-S1D2-58) on sonic-vm, wait_for route_advertised_to with expect: fail passes on a
-                       JSON reply without a list of advertised routes.
+              LIST     (row BL-P2-S1D2-58; Phase 2 pre-main repairs, REQ-PMR-10) on frr and on sonic-vm, a wait_for
+                       on route_advertised_to whose every reply is JSON without a list of advertised routes fails,
+                       with expect: fail too.
               MASK     (row BL-P2-4.5c-249; Phase 2 pre-main repairs, REQ-PMR-1, PO-1) on frr and on sonic-vm, with
                        192.0.2.0/24 in the reply: a must-not on 192.0.2.0, which the check's own read would pass, is
                        refused by the whole command, exit 2, the missing mask named, no read sent and no
                        results.json; with the mask it fails, as it should.
   POLL       Phase 2 pre-main repairs WI-4 (REQ-PMR-33; PO-15; row BL-P2-4.5c-320): a wait_for on route_advertised_to, on
               frr and on sonic-vm, through the providers' own readers and the real retry on a clock of this file's. A
-              read gives no answer in four ways: the command exits 1; it exits 1 with the route in its output; it
-              prints nothing; it prints something that is not JSON. No answer twice and then the route: judged at the
+              read gives no answer in six ways: the command exits 1; it exits 1 with the route in its output; it
+              prints nothing; it prints something that is not JSON; its JSON has no list of advertised routes; its
+              list holds a key that is no prefix. No answer twice and then the route: judged at the
               third read. No answer twice and then an empty list: judged at the end of the window. No answer to the
               end, after an answer too: fails under both expects, with today's text. Each read comes at the step's
               interval. The control: every other wait type that has a reader ends at its first read with no answer.
-              A JSON reply without a list is still an answer here (leg K LIST).
+  ADV        Phase 2 pre-main repairs WI-3 (REQ-PMR-10 to -12; PO-4; row BL-P2-S1D2-58): what a read of advertised
+              routes is, on frr and on sonic-vm. Its replies: ADV_REPLIES, three of them as a device gave them. READER:
+              the two readers give the same data and the same evidence for the same reply, `list_state`, `probe_ok`
+              and the reason as the handover's §7.3 has them. TEST: the whole command, both types under both expects
+              on both node types, on every reply that is no answer: exit 1, each a failed record whose error and
+              `read_unusable` name the neighbour asked and the reason, with no observed_state and the absence block.
+              STEP: the same in a scenario, as a test that a step runs and as a wait. ANSWER: a list, an empty one
+              too, keeps its verdict, and no record holds `list_state` or `probe_ok`. OBEYS: a stand-in reader's word
+              decides, against the reply, both ways: core does not look into the reply. TWICE: the records made twice
+              are the same, timing apart. UNDECLARED: on an nft-fw node, whose provider does not declare the two types,
+              no read is sent and the evaluation stops at exit 2, as it did (row BL-P2-4.5c-44; PB-10).
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -143,14 +154,17 @@ Coverage limits (PBE-P2-8), stated so a PASS is not read as more than it is:
      that takes a prefix fails the leg until it is placed. Its replies are stand-ins: with no read sent, the
      verdict does not depend on them.
   9. JSON in the wrong shape is not a sweep mode. Whether it is an answer is the reader's own declaration
-     (probe_ok, S1D2-S18-R5); this proof meets it in leg A2 for interface_state, and where ANSWERS avoids `{}`
-     because a reader's format rules it out.
+     (probe_ok, S1D2-S18-R5); this proof meets it in leg A2 for interface_state, in leg ADV for the advertised
+     routes, and where ANSWERS avoids `{}` because a reader's format rules it out.
 
   12. Leg X3 fails one read for good and answers the others from this file's tables. Which states of a real guest
      fail a later read and not the first is not shown. JSON of the wrong shape is not a mode (limit 9).
   13. Leg K's WAIT shows that a guest in that state fails the step. That a healthy guest passes through it after `up`
      was seen once, in the gate (run 50006826167, attempt 2, 2026-12-17), and is not shown here. That the engine's
      step calls the provider's wait is tests/sonic_wait_for_bgp_proof.py's.
+  14. Leg ADV's replies marked "device" were measured on FRR 10.7.1, FRR 8.4 and SONiC, at exit status 0 (Phase 2 pre-main
+     repairs, lab probe record 01, §3 and §5). The others are made here: no device was seen to give them. Another
+     release may word a warning otherwise: no reader looks for the words, they are only kept.
 
 usage: python tests/unusable_read_sweep_proof.py           (the proof; PYTHONPATH=src, from the repo root)
        python tests/unusable_read_sweep_proof.py --cells   (prints the implemented cells, for FORMAT)
@@ -281,8 +295,9 @@ ANSWERS = {
     # reaches a verdict
     ("bgp_med_equals", "frr"): ("{}", BGP_PFX), ("bgp_med_equals", "sonic-vm"): ("{}", BGP_PFX),
     ("bgp_localpref_equals", "frr"): ("{}", BGP_PFX), ("bgp_localpref_equals", "sonic-vm"): ("{}", BGP_PFX),
-    ("route_advertised_to", "sonic-vm"): ("{}", ADV_HAS, ADV_NONE),
-    ("route_not_advertised_to", "sonic-vm"): ("{}", ADV_HAS, ADV_NONE),
+    # a JSON reply without a list of advertised routes, `{}` included, is no answer (REQ-PMR-10; leg ADV)
+    ("route_advertised_to", "frr"): (ADV_HAS, ADV_NONE), ("route_advertised_to", "sonic-vm"): (ADV_HAS, ADV_NONE),
+    ("route_not_advertised_to", "frr"): (ADV_HAS, ADV_NONE), ("route_not_advertised_to", "sonic-vm"): (ADV_HAS, ADV_NONE),
     # §4.5-e addendum 01: the read after FIXED's (the neighbour read; the route JSON read)
     ("evpn_bgp_session_up", "sonic-vm"): (NEI_NEG, NEI_ADV),
     ("evpn_vni_route_present", "sonic-vm"): (ROUTE_HAS, ROUTE_OTHER),
@@ -787,10 +802,11 @@ def v6_render(rec):
                                    "tests": [t], "scenarios": [], "events": []}).splitlines()
 
 
-def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), said=None):
+def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), said=None, scenarios=None):
     """`cassian test --keep-going` in process over a mock lab of one frr and one sonic-vm node, neither declaring a
     BGP session, whose every read answers `reply`, or `rt` if one is given. Returns (exit code, results.json's document
-    or None); `said`, a list, takes what the command printed. `f2` has no link (leg X3)."""
+    or None); `said`, a list, takes what the command printed. `f2` has no link (leg X3). With `scenarios`, they are
+    declared too and run in place of the tests (`--all-scenarios`; leg ADV)."""
     import json as _json
     import shutil
     import tempfile
@@ -803,7 +819,8 @@ def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), 
             "nodes": [{"name": "f1", "type": "frr", "runtime": "container"},
                       {"name": "s1", "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405"},
                       {"name": "f2", "type": "frr", "runtime": "container"}],
-            "links": [{"endpoints": ["f1:eth1", "s1:eth1"], "ipv4": list(ipv4)}], "tests": tests}
+            "links": [{"endpoints": ["f1:eth1", "s1:eth1"], "ipv4": list(ipv4)}], "tests": tests,
+            **({"scenarios": scenarios} if scenarios else {})}
     resolved = work / "topology.resolved.yaml"
     resolved.write_text(_json.dumps(topo), encoding="utf-8")   # JSON is YAML
     names = {"topo_path_for_lab": lambda lab: resolved, "get_runtime": lambda *a, **k: rt or ModeRT("answer", reply),
@@ -811,7 +828,7 @@ def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), 
     kept = {k: getattr(E, k) for k in names}
     labs = {m: m.LABS_DIR for m in (CM, A, RCT, E)}
     ns = argparse.Namespace(lab="hs8-v6", candidate_config=None, capture_config=False, list_scenarios=False, name=None,
-                            kind=None, tag=None, keep_going=True, json=False, scenario=None, all_scenarios=False,
+                            kind=None, tag=None, keep_going=True, json=False, scenario=None, all_scenarios=bool(scenarios),
                             scenario_verbose=False, precheck_controlplane=False, two_run=False)
     code, buf = 0, io.StringIO()
     try:
@@ -964,12 +981,9 @@ def v6_wait_admitted(wtype, nt, exp, prefix):
 
 # Leg X2. What the limitations page says still stops a run, on a sonic-vm node.
 X2_NO_VALUE = '{"prefix": "10.9.9.0/24", "paths": [{"bestpath": {"overall": true}}]}'
-X2_NO_NEIGHBOR = (ROOT / "tests" / "fixtures" / "sonic-4_5d-h1b2" / "h1b2_adv_noneighbor.out").read_text(encoding="utf-8")
 X2_CELLS = {
     "bgp_med_equals": ((("the route is missing", "{}"), ("the route is there without the value", X2_NO_VALUE)), BGP_PFX),
     "bgp_localpref_equals": ((("the route is missing", "{}"), ("the route is there without the value", X2_NO_VALUE)), BGP_PFX),
-    "route_advertised_to": ((("no list", "{}"), ("a peer that is not a neighbour", X2_NO_NEIGHBOR)), ADV_NONE),
-    "route_not_advertised_to": ((("no list", "{}"), ("a peer that is not a neighbour", X2_NO_NEIGHBOR)), ADV_NONE),
 }
 
 
@@ -993,8 +1007,8 @@ def leg_x2():
 # Leg X3. (check, which of its reads, counted from 1): the ways that read may fail that stop the run.
 X3_MODES = {"exits 1": CP(1, "", "vtysh: failed"), "empty": CP(0, "", ""), "not JSON": CP(0, "<<not JSON>>", "")}
 _ALL, _LOUD = frozenset(X3_MODES), frozenset(("exits 1", "not JSON"))
-X3_STOPS = {("bgp_med_equals", 1): _ALL, ("bgp_localpref_equals", 1): _ALL, ("route_advertised_to", 1): _ALL,
-            ("route_not_advertised_to", 1): _ALL, ("bgp_community", 1): {"exits 1"}, ("bgp_as_path", 1): {"exits 1"},
+X3_STOPS = {("bgp_med_equals", 1): _ALL, ("bgp_localpref_equals", 1): _ALL,
+            ("bgp_community", 1): {"exits 1"}, ("bgp_as_path", 1): {"exits 1"},
             ("evpn_bgp_session_up", 2): _ALL, ("evpn_vni_route_present", 2): _LOUD,
             ("evpn_mac_route_present", 2): _LOUD, ("evpn_mac_route_absent", 2): _LOUD,
             ("evpn_mac_route_present", 3): {"exits 1"}, ("evpn_mac_route_absent", 3): {"exits 1"}}
@@ -1080,6 +1094,28 @@ def leg_x3(cells):
           "loud=%s control=%s" % (loud[:3], code))
 
 
+# Leg ADV's replies: (exit code, output, list_state, the reason; "" for an answer). "device": as a device gave it
+# (coverage limit 14); the first is the committed capture.
+_NOLIST = "advertisedRoutes not present in advertised-routes json"
+ADV_WARNINGS = ("No such neighbor in this view/vrf", "No such neighbor or address family", "Default BGP instance not found")
+ADV_DEVICE = ((ROOT / "tests" / "fixtures" / "sonic-4_5d-h1b2" / "h1b2_adv_noneighbor.out").read_text(encoding="utf-8"),
+              '{ "warning": "No such neighbor or address family" }', '{ "warning":"Default BGP instance not found" }')
+ADV_REPLIES = {
+    "device: not a neighbour": (0, ADV_DEVICE[0], "no-list", "%s (device warning: %s)" % (_NOLIST, ADV_WARNINGS[0])),
+    "device: not in the family": (0, ADV_DEVICE[1], "no-list", "%s (device warning: %s)" % (_NOLIST, ADV_WARNINGS[1])),
+    "device: no BGP": (0, ADV_DEVICE[2], "no-list", "%s (device warning: %s)" % (_NOLIST, ADV_WARNINGS[2])),
+    "an empty object": (0, "{}", "no-list", _NOLIST),
+    "a JSON list where the list belongs": (0, '{"advertisedRoutes": ["10.9.9.0/24"]}', "no-list", _NOLIST),
+    "a key that is no prefix": (0, '{"advertisedRoutes": {"10.9.9.0/24": {}, "not-a-prefix": {}}}', "failed",
+                                "advertised route key is not an IPv4 prefix: 'not-a-prefix'"),
+    "exit 1, the route in its output": (1, ADV_HAS, "failed", "vtysh exited 1"),
+    "text": (0, "<<not JSON>>", "failed", "vtysh output not parseable as JSON"),
+    "nothing": (0, "", "failed", "vtysh printed nothing"),
+    "a JSON array": (0, "[]", "failed", "vtysh output is not a JSON object"),
+    "the route": (0, ADV_HAS, "list", ""), "an empty list": (0, ADV_NONE, "list", ""),
+}
+
+
 K_LOOP = "192.0.2.22"
 
 
@@ -1162,10 +1198,15 @@ def leg_k():
           rib.bgp == 0 and ends == {"bgp_session_up": (0, "RAISE", 1), "route_advertised_to": (0, "pass", 4)}
           and set(control.values()) == {"pass"} and polled_ok,
           "ends=%s control=%s polled=%s" % (ends, control, polled_ok))
-    listless = {r[:12]: [run_wait("route_advertised_to", "sonic-vm", ModeRT("answer", r), e) for e in EXPECTS]
-                for r in ("{}", X2_NO_NEIGHBOR)}
-    check("K LIST a wait_for on route_advertised_to with expect: fail passes on a reply without a list (T-37; KNOWN DEFECT, row "
-          "BL-P2-S1D2-58)", len(listless) == 2 and all(v == ["fail", "pass"] for v in listless.values()), listless)
+    listless = {}
+    for nt in ("frr", "sonic-vm"):
+        for label, (_rc, reply, _state, _why) in ADV_REPLIES.items():
+            if _state == "no-list":
+                with own_clock([]):
+                    listless[(nt, label)] = [run_wait("route_advertised_to", nt, ModeRT("answer", reply), e) for e in EXPECTS]
+    check("K LIST a wait_for on route_advertised_to whose every reply has no list of advertised routes fails, with expect: fail too "
+          "(row BL-P2-S1D2-58, REQ-PMR-10)", len(listless) == 10 and all(v == ["RAISE", "RAISE"] for v in listless.values()),
+          {k: v for k, v in listless.items() if v != ["RAISE", "RAISE"]})
     there = {"route_present": RIB_HAS, "route_absent": RIB_HAS, "route_advertised_to": ADV_HAS, "route_not_advertised_to": ADV_HAS}
     passes, right, refused = [], [], []
     for nt in ("frr", "sonic-vm"):
@@ -1213,7 +1254,9 @@ def own_clock(naps):
         _time.time, _time.sleep = real
 
 
-POLL_NONE = dict(X3_MODES, **{"exits 1 with the route in its output": CP(1, ADV_HAS, "vtysh: failed")})
+POLL_NONE = dict(X3_MODES, **{"exits 1 with the route in its output": CP(1, ADV_HAS, "vtysh: failed"),
+                              "no list": CP(0, ADV_DEVICE[0], ""),
+                              "a key that is no prefix": CP(0, ADV_REPLIES["a key that is no prefix"][1], "")})
 # (the reads: None is one with no answer; what expect: pass and expect: fail give; how many reads: 6 is the whole window)
 POLL_CASES = {"no answer, then the route": ((None, None, ADV_HAS), ("pass", "fail"), 3),
               "no answer, then an empty list": ((None, None, ADV_NONE), ("fail", "pass"), 6),
@@ -1237,7 +1280,7 @@ def leg_poll():
                             or told != said):
                         bad.append((nt, how, label, exp, got, len(rt.calls), said))
     check("POLL a wait_for on route_advertised_to polls through a read with no answer at its interval, is judged by an answer, "
-          "and fails under both expects when its last read gave none (%d waits; REQ-PMR-33, PO-15)" % n, n == 64 and not bad, bad[:3])
+          "and fails under both expects when its last read gave none (%d waits; REQ-PMR-33, PO-15)" % n, n == 96 and not bad, bad[:3])
     ends = {}
     for wtype in sorted(set(WF) - {"route_advertised_to"}):
         for nt in ("frr", "sonic-vm"):
@@ -1248,6 +1291,168 @@ def leg_poll():
                         ends[(wtype, nt, exp)] = (run_wait(wtype, nt, rt, exp), len(rt.calls))
     check("POLL control: each of the other wait types with a reader ends at its first read with no answer (%d waits; PB-7)" % len(ends),
           len(ends) == 24 and set(ends.values()) == {("RAISE", 1)}, {k: v for k, v in ends.items() if v != ("RAISE", 1)})
+
+
+ADV_TYPES = ("route_advertised_to", "route_not_advertised_to")
+# The two nodes of v6_command's lab, each asked about the other: (node, node type, peer, the neighbour's address).
+ADV_NODES = (("f1", "frr", "s1", "10.0.0.1"), ("s1", "sonic-vm", "f1", "10.0.0.0"))
+ADV_READERS = {"frr": NOS_FRR, "sonic-vm": NOS_SONIC}
+
+
+def adv_tests():
+    """Every (node, type, expect) of leg ADV as a declared test, by name."""
+    return {"%s-%s-%s" % (n, cid, exp): v6_test(cid, exp, "10.9.9.0/24", name="%s-%s-%s" % (n, cid, exp), node=n, peer=p)
+            for n, _nt, p, _a in ADV_NODES for cid in ADV_TYPES for exp in EXPECTS}
+
+
+def adv_scenarios(tests):
+    """One scenario per declared test, whose one step runs it, and one per wait: with --keep-going each step has its record."""
+    return ([{"id": "run-" + name, "steps": [{"run": name}]} for name in tests]
+            + [{"id": "wait-%s-%s" % (n, exp), "steps": [{"wait_for": {
+                "type": "route_advertised_to", "from": n, "peer": p, "prefix": "10.9.9.0/24", "expect": exp, "timeout": 1,
+                "interval_s": 0.5}}]}
+               for n, _nt, p, _a in ADV_NODES for exp in EXPECTS])
+
+
+def adv_records(doc):
+    """The test records of a results.json document, by name: a declared test's, or those of the scenario steps that ran it."""
+    ran = [e for e in (doc or {}).get("events") or [] if e.get("type") == "scenario_test_run"]
+    return {r["name"]: r for r in ((doc or {}).get("tests") or []) + ran}
+
+
+def adv_untimed(value):
+    """`value` without its times: what must be the same when a record is made twice."""
+    if isinstance(value, dict):
+        return {k: adv_untimed(v) for k, v in value.items() if not k.endswith("_ms")}
+    return [adv_untimed(v) for v in value] if isinstance(value, list) else value
+
+
+def adv_record_bad(rec, node, address, cid, exp, rc, why):
+    """What is wrong with one failed record of leg ADV, or "" (the handover's U-14; S1D2-S17-R1)."""
+    reason = "neighbor %s: %s" % (address, why)
+    want = {"kind": "invariant", "from": node, "expected": exp, "observed": "fail", "verdict": "fail",
+            "error": "%s collection failed on '%s': %s" % (cid, node, reason),
+            "evidence": {"cmd": "vtysh -c 'show ip bgp neighbor %s advertised-routes json'" % address, "rc": rc,
+                         "parse_error": why, "read_unusable": reason}}
+    wrong = [k for k in want if rec.get(k) != want[k]]
+    wrong += ["observed_state"] if rec.get("observed_state") is not None else []
+    wrong += ["misuse"] if (rec.get("meta") or {}).get("misuse") else []
+    lines = v6_render(dict(rec, src=rec.get("from"), dst=rec.get("to")))
+    wrong += ["render"] if not any(ABSENCE in line for line in lines) else []
+    return "" if not wrong else "%s: %s" % (rec.get("name"), {k: rec.get(k) for k in wrong})
+
+
+def leg_adv():
+    """Leg ADV: a read of advertised routes that has no list is no answer, and a failed record. See the header."""
+    from cassian_nos_types import ObservationRequest
+    keys, bad = {"cmd", "rc", "parse_error", "probe_ok", "list_state"}, []
+    for label, (rc, out, state, why) in ADV_REPLIES.items():
+        got = []
+        for nt in ADV_READERS:
+            for cid in ADV_TYPES:
+                obs = E.NOS_PROVIDERS[nt].collect(SeqRT([CP(rc, out, "")]), "lab", "n1", ObservationRequest(
+                    kind=cid, params={"prefix": "10.9.9.0/24", "peer_ip": "10.0.0.2"}))
+                got.append((obs.data, obs.evidence))
+        data, ev = got[0]
+        there = label == "the route"
+        if (any(g != got[0] for g in got) or set(ev) != keys or (ev["list_state"], ev["probe_ok"], ev["parse_error"], ev["rc"])
+                != (state, state == "list", why, rc)
+                or data != {"norm_prefix": "10.9.9.0/24", "present": there, "advertised_prefixes": ["10.9.9.0/24"] if there else []}):
+            bad.append((label, got))
+    same = [getattr(m, "_advertised_reply", None) for m in ADV_READERS.values()]
+    check("ADV READER the two readers give the same data and evidence for the same reply, `list_state`, `probe_ok` and the reason as "
+          "§7.3 has them (%d replies; REQ-PMR-10, -12)" % len(ADV_REPLIES),
+          not bad and all(same) and len({inspect.getsource(f) for f in same}) == 1, bad[:2])
+
+    tests, bad, bad_step, n, twice = adv_tests(), [], [], 0, []
+    silent = {label: r for label, r in ADV_REPLIES.items() if r[2] != "list"}
+    for label, (rc, out, _state, why) in silent.items():
+        rt = lambda: SeqRT([CP(rc, out, "")])  # noqa: E731
+        code, doc = v6_command(list(tests.values()), rt=rt())
+        recs = adv_records(doc)
+        with own_clock([]):
+            s_code, s_doc = v6_command(list(tests.values()), rt=rt(), scenarios=adv_scenarios(tests))
+        s_recs = adv_records(s_doc)
+        steps = {s["id"]: s["steps"] for s in (s_doc or {}).get("scenarios") or []}
+        if code != 1 or set(recs) != set(tests):
+            bad.append((label, code, sorted(recs)))
+        if s_code != 1 or set(s_recs) != set(tests) or len(steps) != len(tests) + 4:
+            bad_step.append((label, s_code, sorted(s_recs), len(steps)))
+        for node, _nt, _peer, address in ADV_NODES:
+            for exp in EXPECTS:
+                for cid in ADV_TYPES:
+                    name = "%s-%s-%s" % (node, cid, exp)
+                    n += 1
+                    for got, into in ((recs, bad), (s_recs, bad_step)):
+                        wrong = adv_record_bad(got.get(name) or {}, node, address, cid, exp, rc, why)
+                        if wrong:
+                            into.append((label, wrong))
+                    if [s.get("verdict") for s in steps.get("run-" + name, ())] != ["fail"]:
+                        bad_step.append((label, name, "step"))
+                step = (steps.get("wait-%s-%s" % (node, exp)) or [{}])[0]
+                if (step.get("verdict"), step.get("error")) != (
+                        "fail", "wait_for route_advertised_to: collection failed on '%s': %s" % (node, why)):
+                    bad_step.append((label, node, exp, "wait", step.get("verdict"), step.get("error")))
+        if label == "device: not a neighbour":
+            again = v6_command(list(tests.values()), rt=rt())
+            with own_clock([]):
+                s_again = v6_command(list(tests.values()), rt=rt(), scenarios=adv_scenarios(tests))
+            twice = [(adv_untimed((a or {}).get(k)), adv_untimed((b or {}).get(k)))
+                     for a, b, keys in ((doc, again[1], ("tests",)), (s_doc, s_again[1], ("events", "scenarios"))) for k in keys]
+    check("ADV TEST a read with no answer is a failed record that names the neighbour and the reason, whatever expect says, and the "
+          "command ends at exit 1 (%d records; REQ-PMR-11)" % n, n == 80 and not bad, bad[:2])
+    check("ADV STEP so it is in a scenario: the step that runs the test, and the wait at its end", not bad_step, bad_step[:2])
+    check("ADV TWICE the records made twice are the same, timing apart (ruling 24)", len(twice) == 3 and all(a and a == b for a, b in twice),
+          [k for k, (a, b) in enumerate(twice) if not a or a != b])
+
+    bad = []
+    for reply, there in ((ADV_HAS, True), (ADV_NONE, False)):
+        code, doc = v6_command(list(tests.values()), reply)
+        with own_clock([]):
+            s_code, s_doc = v6_command(list(tests.values()), reply, scenarios=adv_scenarios(tests))
+        for d in (doc, s_doc):
+            if set(adv_records(d)) != set(tests):
+                bad.append((reply, sorted(adv_records(d))))
+            for r in adv_records(d).values():
+                held = there if "-route_advertised_to-" in str(r.get("name")) else not there
+                if r.get("verdict") != ("pass" if held == (r.get("expected") == "pass") else "fail") or "read_unusable" in str(r):
+                    bad.append((reply, r.get("name"), r.get("verdict")))
+        waits = {s["id"]: s["steps"][0]["verdict"] for s in (s_doc or {}).get("scenarios") or [] if s["id"].startswith("wait-")}
+        if waits != {"wait-%s-%s" % (nd[0], exp): "pass" if there == (exp == "pass") else "fail" for nd in ADV_NODES for exp in EXPECTS}:
+            bad.append((reply, waits))
+        bad += [(reply, word) for word in ("list_state", "probe_ok") for d in (doc, s_doc) if word in str(d) or not d]
+        if (code, s_code) != (1, 1):
+            bad.append((reply, code, s_code))
+    check("ADV ANSWER a list, an empty one too, keeps its verdict in every form, and no record holds `list_state` or `probe_ok` "
+          "(PB-5; REQ-PMR-12)", not bad, bad[:3])
+
+    obeys = {}
+    for says, reply in ((("list", [], ""), "{}"), (("no-list", [], "the stand-in's word"), ADV_HAS)):
+        kept = {m: getattr(m, "_advertised_reply", None) for m in ADV_READERS.values()}
+        try:
+            for m in kept:
+                m._advertised_reply = lambda rc, out, says=says: says
+            for nt in ADV_READERS:
+                with own_clock([]):
+                    obeys[(says[0], nt)] = (tuple(v6_run(cid, nt, ModeRT("answer", reply), exp, "10.9.9.0/24")[0]
+                                                  for cid in ADV_TYPES for exp in EXPECTS),
+                                            tuple(run_wait("route_advertised_to", nt, ModeRT("answer", reply), exp) for exp in EXPECTS))
+        finally:
+            for m, f in kept.items():
+                m._advertised_reply = f
+    want = {"list": (("fail", "pass", "pass", "fail"), ("fail", "pass")), "no-list": (("fail",) * 4, ("RAISE", "RAISE"))}
+    check("ADV OBEYS core takes the reader's word against the reply, both ways (REQ-PMR-12)",
+          len(obeys) == 4 and all(v == want[k[0]] for k, v in obeys.items()), {k: v for k, v in obeys.items() if v != want[k[0]]})
+
+    bad = []
+    for cid in ADV_TYPES:
+        for exp in EXPECTS:
+            rt = ModeRT("answer", ADV_HAS)
+            out, rec = v6_run(cid, "nft-fw", rt, exp, "10.9.9.0/24")
+            if (out, rt.calls, rec.get("verdict"), rec["meta"].get("misuse")) != ("EXIT(2)", [], "fail", True):
+                bad.append((cid, exp, out, rt.calls, rec.get("verdict"), rec["meta"]))
+    check("ADV UNDECLARED on a node type that does not declare the two types, no read is sent and the evaluation stops at exit 2 "
+          "(BL-P2-4.5c-44; PB-10)", not bad, bad[:2])
 
 
 def main():
@@ -1376,6 +1581,7 @@ def main():
     leg_x3(cells)
     leg_k()
     leg_poll()
+    leg_adv()
 
     for name in MUTANTS:
         r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--mutant", name],

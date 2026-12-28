@@ -2426,8 +2426,8 @@ def _sonic_collect_bgp_as_path(rt, lab, node, req: "ObservationRequest") -> "Obs
 # `advertisedRoutes`: that, like any other shape, is a COLLECTION FAILURE --
 # `evidence["parse_error"]` named, the advertised set empty -- and never an
 # empty advertised set, which would let route_not_advertised_to pass against a
-# neighbour that does not exist (session-14 rulings note §3). Core turns a
-# parse_error with an empty set into its existing deterministic failure.
+# neighbour that does not exist (session-14 rulings note §3). The reader says so
+# itself: `probe_ok` False, and `list_state` for what it got (REQ-PMR-10, -12).
 #
 # Capability tokens for these two kinds are declared IMPL in
 # _SONIC_CAPABILITIES since H1-b2 script 2 (founder ruling 1 of 2026-09-29).
@@ -2440,26 +2440,31 @@ def _advertised_argv(peer_ip: str) -> tuple:
     return ("vtysh", "-c", f"show ip bgp neighbor {peer_ip} advertised-routes json")
 
 
-def _advertised_prefixes(raw: str) -> "tuple[list, str]":
-    """(sorted advertised prefixes, parse_error) from one advertised-routes read."""
+def _advertised_reply(rc, out) -> "tuple[str, list, str]":
+    """(list_state, sorted prefixes, parse_error) of one advertised-routes read (Phase 2 pre-main repairs WI-3; REQ-PMR-10,
+    -12; ruling 26). `list`: a JSON object under `advertisedRoutes`, an empty one included, whose every key is a prefix.
+    `no-list`: a JSON object without one, as for a neighbour the daemon cannot speak for; its `warning` goes into the
+    reason. `failed`: every other reply. Only `list` is an answer. The other provider's reader holds this same text."""
+    if rc != 0:
+        return "failed", [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return "failed", [], "vtysh printed nothing"
     try:
-        doc = json.loads((raw or "").strip() or "{}")
+        doc = json.loads(text)
     except Exception:
-        return [], "vtysh output not parseable as JSON"
-    routes = doc.get("advertisedRoutes") if isinstance(doc, dict) else None
+        return "failed", [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return "failed", [], "vtysh output is not a JSON object"
+    routes = doc.get("advertisedRoutes")
     if not isinstance(routes, dict):
-        warning = doc.get("warning") if isinstance(doc, dict) else None
-        if isinstance(warning, str) and warning.strip():
-            return [], ("advertisedRoutes not present in advertised-routes json "
-                        f"(device warning: {warning.strip()})")
-        return [], "advertisedRoutes not present in advertised-routes json"
-    found = set()
-    for key in routes:
-        norm = _normalize_prefix(str(key))
-        if not norm:
-            return [], "advertised route key is not an IPv4 prefix"
-        found.add(norm)
-    return sorted(found), ""
+        warning = str(doc.get("warning") or "").strip()
+        return "no-list", [], ("advertisedRoutes not present in advertised-routes json"
+                               + (f" (device warning: {warning})" if warning else ""))
+    for key in sorted(routes):
+        if not _normalize_prefix(key):
+            return "failed", [], f"advertised route key is not an IPv4 prefix: {key!r}"
+    return "list", sorted({_normalize_prefix(key) for key in routes}), ""
 
 
 def _sonic_collect_advertised_routes(rt, lab, node, req: "ObservationRequest") -> "Observation":
@@ -2467,18 +2472,15 @@ def _sonic_collect_advertised_routes(rt, lab, node, req: "ObservationRequest") -
     peer_ip = str(req.params.get("peer_ip") or "").strip()
     prefix = str(req.params.get("prefix") or "").strip()
     rc, out = _sonic_read(rt, lab, node, _advertised_argv(peer_ip))
-    probe_ok = (rc == 0)
-    advertised, parse_error = _advertised_prefixes(out)
-    # S1D2-S9-R2: output that is not JSON is no answer (probe_ok False).
-    if _output_is_not_json(out):
-        probe_ok = False
+    list_state, advertised, parse_error = _advertised_reply(rc, out)
     return Observation(
         kind=req.kind,
         data={"norm_prefix": prefix, "present": prefix in advertised, "advertised_prefixes": advertised},
         evidence=dict(
             {"cmd": f"vtysh -c 'show ip bgp neighbor {peer_ip} advertised-routes json'", "rc": rc,
              "parse_error": parse_error},
-            probe_ok=probe_ok,
+            probe_ok=(list_state == "list"),
+            list_state=list_state,
         ),
     )
 

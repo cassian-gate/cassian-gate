@@ -41,8 +41,8 @@ LEGS (from §4.5-g WI-10)
              `frr` and `sonic-vm` types is checked here.
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
-             T-37, T-39, T-41's prefix) and by its leg POLL (T-37's and D-12's wait on route_advertised_to; Phase 2 pre-main
-             repairs WI-4), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             T-37, T-39, T-41's prefix) and by its legs POLL and ADV (T-37's and D-12's wait on route_advertised_to; Phase 2
+             pre-main repairs WI-4 and WI-3), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -265,9 +265,7 @@ W16_TEXTS = (
     ("page", "T-29, S-23", "\n- **IPv6 prefixes:** a test on the node with an IPv6 `prefix` fails when it runs, whatever `expect` "
      "says, and names IPv6 as unsupported; a `wait_for` with one is rejected at validation time.\n"),
     ("page", "T-30, S-24", "\n- **Stops without a record:** the run stops at exit `2`, with no failed record, when "
-     "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value, and when "
-     "`route_advertised_to` or `route_not_advertised_to` gets a JSON reply without a list of advertised routes, as it does "
-     "for a peer that is not a BGP neighbour of the node.\n"),
+     "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value.\n"),
     ("schema", "D-8, the missing mask", "non-canonical values are rejected at validation time, a missing mask among them: "
      "write `192.0.2.0/24`, or `192.0.2.0/32` for that one address, never `192.0.2.0`."),
     ("schema", "T-31, the IPv6 rule", "An IPv6 prefix (e.g. `2001:db8::/32`) validates. Every invariant type that takes a "
@@ -288,13 +286,17 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             ("cheat", "(FRR-typed)"),
             # Phase 2 pre-main repairs WI-4 (REQ-PMR-29, -41): this type no longer fails at its first read with no answer.
             ("schema", "condition types `bgp_session_up`, `route_present`, `route_advertised_to`,"),
-            ("page", "`bgp_session_up` or `route_advertised_to`, run straight after"))
+            ("page", "`bgp_session_up` or `route_advertised_to`, run straight after"),
+            # Phase 2 pre-main repairs WI-3 (REQ-PMR-29; D-1 to D-3): a reply without a list is a failed record, not a stop
+            # and not a pass.
+            ("page", "gets a JSON reply without a list of advertised routes"),
+            ("page", "it passes when the JSON reply has no list of advertised routes"))
 # T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
 W17_TEXTS = (
     ("page", "T-36, S-25, the other stops",
-     "\n- **Other stops of that kind:** the ones above are not all. For the same four types, and for `bgp_community` and "
+     "\n- **Other stops of that kind:** the ones above are not all. For the same two types, and for `bgp_community` and "
      "`bgp_as_path`, a command that fails stops the run in the same way. So does a reply that cannot be read, for the "
-     "first four, and a `peer` that shares no addressed link with the node, for `route_advertised_to` and "
+     "first two, and a `peer` that shares no addressed link with the node, for `route_advertised_to` and "
      "`route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
      "the run too. None of these stops, here or above, prints a reason or writes a `results.json`.\n"),
     ("page", "T-37, S-26, the known limits",
@@ -303,11 +305,13 @@ W17_TEXTS = (
      "`expect: fail` can pass while the session is up. A `wait_for` of type `bgp_session_up`, run straight after "
      "`cassian up`, can fail on a healthy network: it ends at the first read that gets no answer, where `wait_for_bgp` "
      "keeps polling. A `wait_for` on `route_advertised_to` keeps polling too, and fails if its last read gets no answer. "
-     "With `expect: fail`, it passes when the JSON reply has no list of advertised routes.\n"),
+     "A JSON reply without a list of advertised routes, as for a peer that is not a BGP neighbour of the node, is no "
+     "answer.\n"),
     ("schema", "D-12, the wait on advertised routes",
-     " For `route_advertised_to`, a read that gives no answer means \"not yet\": the step reads again at its interval until "
-     "its timeout, and only an answer can pass it. If its last read gave no answer, it fails with the same text, whatever "
-     "`expect:` says. An answer, an empty table included, is polled as before."),
+     " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, and a read that "
+     "gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
+     "it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. An answer, an empty table "
+     "included, is polled as before."),
     ("page", "T-38, S-27, the image's version",
      " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
     ("schema", "T-39, the session's address",
