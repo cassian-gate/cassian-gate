@@ -9734,6 +9734,9 @@ def cmd_test(args: argparse.Namespace) -> None:
         # S1D2-S25-R1/-R2 (WI-16, F-S1D2-C3-8): ping and tcp under expect: pass keep the last answered
         # attempt's reason when its answer did not come through the lab.
         _wf_egress = [None]
+        # Phase 2 pre-main repairs WI-4 (REQ-PMR-33, B14, B15): route_advertised_to keeps the reason why its last read
+        # gave no answer, for the end of the window.
+        _wf_no_answer = [None]
 
         start = time.time()
 
@@ -10041,13 +10044,12 @@ def cmd_test(args: argparse.Namespace) -> None:
                         src=node_s,
                     )
                 )
-                # S1D2-S9-R1 to -R3 (WI-15, F-S1D2-C3-12; rulings note 4 ruling 3): a read that produced no
-                # answer fails the step whatever expect says, as route_present's does.
-                _unusable = _read_unusable(vtysh_ok, evidence)
-                if _unusable is not None:
-                    raise RuntimeError(f"wait_for route_advertised_to: collection failed on '{node_s}': {_unusable}")
+                # S1D2-S9-R1 to -R3 (WI-15): a read that produced no answer is no verdict on the network. REQ-PMR-33
+                # (B14): for this type it is "not yet", so the wait polls on; if the last read gave none, the step
+                # fails at the end of the window, whatever expect says.
+                _wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)
                 last_cp = None
-                last_obs = "pass" if predicate_ok else "fail"
+                last_obs = "pass" if predicate_ok and _wf_no_answer[0] is None else "fail"
                 last_evidence = dict(evidence or {})
                 last_evidence["observed_state"] = dict(observed_state or {})
                 attempt_success = (last_obs == "pass")
@@ -10143,6 +10145,8 @@ def cmd_test(args: argparse.Namespace) -> None:
         last_cp, last_obs = last_val  # type: ignore[misc]
         if not ok and _wf_egress[0] is not None:
             raise ValueError(f"wait_for {wtype}: probe unusable: {_wf_egress[0]}")
+        if not ok and _wf_no_answer[0] is not None:
+            raise RuntimeError(f"wait_for {wtype}: collection failed on '{str(src).strip()}': {_wf_no_answer[0]}")
 
         # First success timing (for bounds)
         if ok:

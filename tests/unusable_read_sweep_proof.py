@@ -87,15 +87,24 @@ Legs
                        `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
                        session on the link.
               WAIT     (row BL-P2-4.5c-320) a sonic-vm guest whose routing table answers and whose bgpd does not yet:
-                       the provider's own wait after `up` returns; a wait_for of type bgp_session_up or
-                       route_advertised_to ends at its first read; the convergence wait that the engine's
-                       wait_for_bgp step calls polls on, and returns once bgpd answers.
+                       the provider's own wait after `up` returns; a wait_for of type bgp_session_up ends at its
+                       first read; one of type route_advertised_to polls on and passes once bgpd answers (Phase 2
+                       pre-main repairs, REQ-PMR-33); the convergence wait that the engine's wait_for_bgp step calls
+                       polls on, and returns once bgpd answers.
               LIST     (row BL-P2-S1D2-58) on sonic-vm, wait_for route_advertised_to with expect: fail passes on a
                        JSON reply without a list of advertised routes.
               MASK     (row BL-P2-4.5c-249; Phase 2 pre-main repairs, REQ-PMR-1, PO-1) on frr and on sonic-vm, with
                        192.0.2.0/24 in the reply: a must-not on 192.0.2.0, which the check's own read would pass, is
                        refused by the whole command, exit 2, the missing mask named, no read sent and no
                        results.json; with the mask it fails, as it should.
+  POLL       Phase 2 pre-main repairs WI-4 (REQ-PMR-33; PO-15; row BL-P2-4.5c-320): a wait_for on route_advertised_to, on
+              frr and on sonic-vm, through the providers' own readers and the real retry on a clock of this file's. A
+              read gives no answer in four ways: the command exits 1; it exits 1 with the route in its output; it
+              prints nothing; it prints something that is not JSON. No answer twice and then the route: judged at the
+              third read. No answer twice and then an empty list: judged at the end of the window. No answer to the
+              end, after an answer too: fails under both expects, with today's text. Each read comes at the step's
+              interval. The control: every other wait type that has a reader ends at its first read with no answer.
+              A JSON reply without a list is still an answer here (leg K LIST).
   M  MUTANTS  the S and W sweep again, each in a subprocess, with one decision disabled in memory:
               `_read_unusable` returns None; the providers' `_output_is_not_json` returns False; the probe
               helpers `_probe_unusable` and `_probe_exit_unexplained` return None; and FRR's route_prefix reader
@@ -451,7 +460,7 @@ def wait_types():
     return out
 
 
-def run_wait(wtype, nt, rt, expect):
+def run_wait(wtype, nt, rt, expect, said=None):
     ns = make_ns(rt, nt, {}, real_retry=True)
     wf = {"type": wtype, "from": "n1", "expect": expect, "timeout": 1, "interval_s": 0.2, **WF[wtype]}
     buf = io.StringIO()
@@ -460,7 +469,9 @@ def run_wait(wtype, nt, rt, expect):
             res = ns["wait_for_predicate"](wf)
     except NameError as e:
         return "HARNESS(%s)" % e
-    except (ValueError, RuntimeError):
+    except (ValueError, RuntimeError) as e:
+        if said is not None:
+            said.append(str(e))
         return "RAISE"
     except TypeError:
         return "TYPEERR"
@@ -1145,9 +1156,11 @@ def leg_k():
         polled_ok = prov.convergence_wait(polled, "lab", "n1", 30, ["10.0.0.2"]) is None and polled.left == 0
     finally:
         NOS_SONIC.time.sleep = nap
-    check("K WAIT with the routing table answered and bgpd not yet, the wait after `up` returns, a wait_for ends at its first "
-          "read, and the convergence wait polls on (T-37; row BL-P2-4.5c-320)",
-          rib.bgp == 0 and set(ends.values()) == {(0, "RAISE", 1)} and set(control.values()) == {"pass"} and polled_ok,
+    check("K WAIT with the routing table answered and bgpd not yet, the wait after `up` returns, a wait_for on bgp_session_up "
+          "ends at its first read, one on route_advertised_to polls on and passes, and so does the convergence wait (T-37; row "
+          "BL-P2-4.5c-320; REQ-PMR-33)",
+          rib.bgp == 0 and ends == {"bgp_session_up": (0, "RAISE", 1), "route_advertised_to": (0, "pass", 4)}
+          and set(control.values()) == {"pass"} and polled_ok,
           "ends=%s control=%s polled=%s" % (ends, control, polled_ok))
     listless = {r[:12]: [run_wait("route_advertised_to", "sonic-vm", ModeRT("answer", r), e) for e in EXPECTS]
                 for r in ("{}", X2_NO_NEIGHBOR)}
@@ -1170,6 +1183,71 @@ def leg_k():
           and all(v == "fail" for *_c, v in right),
           "refused=%s bare=%s masked=%s" % ([p for p in refused if p[2] != (2, None, 0, True)],
                                             [p for p in passes if p[2] != "pass"], [p for p in right if p[2] != "fail"]))
+
+
+class SeqRT(ModeRT):
+    """Its reads get `results` in turn; the last one repeats."""
+
+    def __init__(self, results):
+        super().__init__("answer", "{}")
+        self.results = results
+
+    def exec(self, lab, node, argv, *a, **k):
+        self.calls.append(argv)
+        return self.results[min(len(self.calls), len(self.results)) - 1]
+
+
+@contextlib.contextmanager
+def own_clock(naps):
+    """time.time() and time.sleep() on a clock that only sleeping moves; `naps` gets each sleep."""
+    import time as _time
+    real, now = (_time.time, _time.sleep), [1000.0]
+
+    def nap(s):
+        naps.append(s)
+        now[0] += s
+    _time.time, _time.sleep = (lambda: now[0]), nap
+    try:
+        yield
+    finally:
+        _time.time, _time.sleep = real
+
+
+POLL_NONE = dict(X3_MODES, **{"exits 1 with the route in its output": CP(1, ADV_HAS, "vtysh: failed")})
+# (the reads: None is one with no answer; what expect: pass and expect: fail give; how many reads: 6 is the whole window)
+POLL_CASES = {"no answer, then the route": ((None, None, ADV_HAS), ("pass", "fail"), 3),
+              "no answer, then an empty list": ((None, None, ADV_NONE), ("fail", "pass"), 6),
+              "no answer to the end": ((None,), ("RAISE", "RAISE"), 6),
+              "an empty list, then no answer to the end": ((ADV_NONE, None), ("RAISE", "RAISE"), 6)}
+
+
+def leg_poll():
+    """Leg POLL: a wait_for on route_advertised_to polls through a read with no answer. See the header."""
+    bad, n = [], 0
+    for nt in ("frr", "sonic-vm"):
+        for how, none in POLL_NONE.items():
+            for label, (reads, want, count) in POLL_CASES.items():
+                for exp, verdict in zip(EXPECTS, want):
+                    rt, said, naps = SeqRT([none if r is None else CP(0, r, "") for r in reads]), [], []
+                    with own_clock(naps):
+                        got = run_wait("route_advertised_to", nt, rt, exp, said)
+                    n += 1
+                    told = [s for s in said if s.startswith("wait_for route_advertised_to: collection failed on 'n1': ")]
+                    if ((got, len(rt.calls), naps) != (verdict, count, [0.2] * (count - 1)) or len(said) != (verdict == "RAISE")
+                            or told != said):
+                        bad.append((nt, how, label, exp, got, len(rt.calls), said))
+    check("POLL a wait_for on route_advertised_to polls through a read with no answer at its interval, is judged by an answer, "
+          "and fails under both expects when its last read gave none (%d waits; REQ-PMR-33, PO-15)" % n, n == 64 and not bad, bad[:3])
+    ends = {}
+    for wtype in sorted(set(WF) - {"route_advertised_to"}):
+        for nt in ("frr", "sonic-vm"):
+            if FORMAT.get((wtype, nt)) in ("json", "text"):
+                for exp in EXPECTS:
+                    rt = ModeRT("rc255")
+                    with own_clock([]):
+                        ends[(wtype, nt, exp)] = (run_wait(wtype, nt, rt, exp), len(rt.calls))
+    check("POLL control: each of the other wait types with a reader ends at its first read with no answer (%d waits; PB-7)" % len(ends),
+          len(ends) == 24 and set(ends.values()) == {("RAISE", 1)}, {k: v for k, v in ends.items() if v != ("RAISE", 1)})
 
 
 def main():
@@ -1297,6 +1375,7 @@ def main():
     leg_x2()
     leg_x3(cells)
     leg_k()
+    leg_poll()
 
     for name in MUTANTS:
         r = subprocess.run([sys.executable, "-B", str(Path(__file__).resolve()), "--mutant", name],

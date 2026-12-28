@@ -648,7 +648,10 @@ try:
     # Re-baselined by Stage-1 gap item (d)(2) WI-16 (S1D2-S25-R1, -R2, -R4, 2026-11-07): the oracle now also
     # carries the ping and tcp branches' through-the-lab check under expect: pass and its end-of-window raise.
     # Re-baselined by §4.5-g WI-12 (45G-S9-R2, DC §14 item 8, 2026-12-20): now also the tcp branch's guest probe (REQ-45G-45).
-    WFP_ORACLE_SHA256 = "d4ae650721e1e4f62a5ddcb78a2db7afcf523e941375ac6be5215ea0d01b9d21"
+    # Re-baselined by Phase 2 pre-main repairs WI-4 (REQ-PMR-33, PBE-1b-10, ruling 22, 2026-12-28): the oracle now also
+    # carries the route_advertised_to wait's three edits: it keeps its last read's reason, a read with no answer is "not
+    # yet" and no longer raises, and the raise is at the end of the window. Nothing else in the function changed.
+    WFP_ORACLE_SHA256 = "0bffcc60b36570e3d83b3a830e58a0132869d54301fcbbd7d46f890310dbfd0b"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)
