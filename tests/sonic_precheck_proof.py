@@ -46,6 +46,20 @@ guest with no tunnel table, or a tunnel under another name (S2-11), returns as
 at 9663477. Non-vacuity: in-file, each failing leg goes red with its part of
 the rule taken out.
 
+Phase 2 pre-main repairs, WI-5 (REQ-PMR-8; PO-6; row BL-P2-4.5c-320). req9 also
+judges the first BGP read after `up`, on each sonic-vm node that declares a peer,
+the node provisioned last first: it must be answered. Beside it, it records the
+first read of advertised routes toward a declared peer (D-13); that record judges
+nothing. Both reads are made at the top of this file, before the lab-free legs:
+those take about seven seconds, and in that time every late `bgpd` the lab saw had
+answered, so a read made after them could never be red. COVERAGE LIMIT (PBE-P2-8):
+on a generated node the lab saw one late boot in ten, by 1.0 s at most (lab probe
+record 01 §4.1), so CI's read can be green without the repair. On a preconfigured
+node every boot was late, by 3.4 s or more; CI boots none that declares BGP. There
+the check was run by hand on ai-netsim (2026-12-28): red on two boots with the wait
+taken out of `_provision_preconfigured`, and green on two with it; in each pair one
+node declared BGP in its config_db.json only.
+
 Coverage limit (PBE-P2-8), rule B29: the stand-in prints the present tunnel
 table as a JSON object; the guest's own form under `--var-json` is not in probe
 record 01 (L87), and the live proof's P-15 reads it.
@@ -67,10 +81,13 @@ Coverage limits (PBE-P2-8), stated rather than implied:
   3. Nothing here observes a device. Rendering-to-acceptance is REQ-45C-22.
 """
 import ast
+import io
+import json
 import os
 import sys
 import time
 
+_STARTED = time.monotonic()
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _ROOT = os.path.dirname(_HERE)
 sys.path.insert(0, os.path.join(_ROOT, "src"))
@@ -83,6 +100,71 @@ _checks = []
 
 def check(name, ok, detail=""):
     _checks.append((name, bool(ok), detail))
+
+
+def _declared_peers(topo_path):
+    """[(node, peer_ip)] declared under bgp.neighbors, matched to link ipv4.
+
+    Read from the topology, not from the device: the point of REQ-45C-8 is
+    that every DECLARED peer reached Established, so the declared set is the
+    subject and the device is the observation.
+    """
+    import yaml
+    doc = yaml.safe_load(io.open(topo_path, encoding="utf-8").read()) or {}
+    by_pair = {}
+    for link in doc.get("links") or []:
+        if not isinstance(link, dict):
+            continue
+        eps = [str(e).split(":")[0] for e in (link.get("endpoints") or [])]
+        ips = [str(i).split("/")[0] for i in (link.get("ipv4") or [])]
+        if len(eps) == 2 and len(ips) == 2:
+            by_pair[(eps[0], eps[1])] = ips[1]
+            by_pair[(eps[1], eps[0])] = ips[0]
+    out = []
+    for n in doc.get("nodes") or []:
+        if not isinstance(n, dict):
+            continue
+        name = n.get("name")
+        bgp = n.get("bgp") if isinstance(n.get("bgp"), dict) else {}
+        for nbr in bgp.get("neighbors") or []:
+            if not isinstance(nbr, dict):
+                continue
+            ip = by_pair.get((name, nbr.get("peer")))
+            if ip:
+                out.append((name, ip))
+    return sorted(out)
+
+
+def _bgpd_answered(rc, out):
+    """LD-O: exit 0 and a JSON object, `{}` included."""
+    try:
+        return rc == 0 and isinstance(json.loads(out), dict)
+    except ValueError:
+        return False
+
+
+def _first_reads(topo_path, lab, rt=None):
+    """PO-6 (REQ-PMR-8). LIVE DEVICE, READS ONLY. The first BGP read of each sonic-vm node that declares a peer, the node
+    provisioned last first, and then its first read of advertised routes toward that peer (D-13):
+    [(node, rc, stdout, seconds since this file started, peer, list_state, reason)]."""
+    import yaml
+    doc = yaml.safe_load(io.open(topo_path, encoding="utf-8").read()) or {}
+    if rt is None:
+        import cassian_runtime_vm
+        rt = cassian_runtime_vm.build_runtime(doc)
+    peers = dict(reversed(_declared_peers(topo_path)))
+    out = []
+    for node in [n["name"] for n in reversed(doc.get("nodes") or []) if n.get("type") == S.SONIC_NODE_TYPE]:
+        if node in peers:
+            at = time.monotonic() - _STARTED
+            rc, text = S._sonic_read(rt, lab, node, S._BGP_SUMMARY_ARGV)
+            state, _prefixes, why = S._advertised_reply(*S._sonic_read(rt, lab, node, S._advertised_argv(peers[node])))
+            out.append((node, rc, text, round(at, 2), peers[node], state, why))
+    return out
+
+
+# Before everything else in this file: see the docstring.
+_FIRST = _first_reads(sys.argv[2], sys.argv[3]) if sys.argv[1:2] == ["req9"] and len(sys.argv) == 4 else []
 
 
 class _Cp:
@@ -207,7 +289,6 @@ check("REQ-45C-29 a non-zero rc while starting is NOT-YET, not a fault",
       "polls: %d" % len(_rt6.calls))
 
 # --- timeout evidence names EVERY non-established declared peer -------------
-import io  # noqa: E402
 _err = io.StringIO()
 _saved, sys.stderr = sys.stderr, _err
 _rt7 = _Rt([(_summary({"192.0.2.1": "Active", "192.0.2.5": "Established"}), 0)])
@@ -336,8 +417,9 @@ check("REQ-45C-2 the reconcile reaches the guest via the single-sourced argv",
 # wait follows it in provision (founder ruling S29-R7, 2026-10-13) ------------
 check("REQ-45C-29 reconcile does NOT re-poll for readiness",
       "_CONVERGENCE_POLL_INTERVAL_S" not in ast.dump(_fns["_reconcile_bgp"]),
-      "the reconcile issues one restart; the bounded wait is "
-      "_await_routing_daemon, which provision calls after it (S29-R7)")
+      "the reconcile issues one restart; the bounded waits are "
+      "_await_routing_daemon (S29-R7) and, where BGP is declared, "
+      "_await_bgpd (REQ-PMR-8), which provision calls after it")
 check("REQ-45C-2 the during-boot limit is stated in-file, not implied",
       "DURING-BOOT RESTART, MEASURED ONCE" in (_fns["_reconcile_bgp"].body[0].value.value
                                                if isinstance(_fns["_reconcile_bgp"].body[0], ast.Expr)
@@ -735,6 +817,31 @@ check("(VM) seam: cassian_nos_sonic._guest_stdout is callable",
       "stderr (F-45C-C3-20) and merging it breaks every parse")
 
 
+# --- PO-6's judgement, on a stand-in (REQ-PMR-8) ----------------------------
+def _po6_stand_in(first):
+    """The first reads of req9's own topology, on guests that answer the summary read with `first`: (reads, calls)."""
+    calls = []
+
+    class _G:
+        def exec(self, lab, node, argv, check=False, capture_output=False):
+            calls.append((node, tuple(argv)))
+            return _Cp(*(first if tuple(argv) == S._BGP_SUMMARY_ARGV
+                         else ('{ "warning":"No such neighbor in this view/vrf" }', 0)))
+    return _first_reads(os.path.join(_ROOT, "topologies", "sonic-bgp-daemon-stop.yaml"), "lab", rt=_G()), calls
+
+
+_po6, _po6_calls = _po6_stand_in(("{}", 0))
+check("REQ-PMR-8 PO-6 the first guest calls are the summary read and the advertised-routes read of the node provisioned "
+      "last, then the other's",
+      _po6_calls == [("s2", S._BGP_SUMMARY_ARGV), ("s2", S._advertised_argv("203.0.113.0")),
+                     ("s1", S._BGP_SUMMARY_ARGV), ("s1", S._advertised_argv("203.0.113.1"))], "%r" % (_po6_calls,))
+check("REQ-PMR-8 PO-6 NON-VACUITY: `{}` is judged an answer; exit 1, nothing printed and `[]` are not",
+      [_bgpd_answered(r[1], r[2]) for r in _po6] == [True, True]
+      and not any(_bgpd_answered(r[1], r[2]) for f in (("", 1), ("{}", 1), ("", 0), ("[]", 0)) for r in _po6_stand_in(f)[0]))
+check("REQ-PMR-8 PO-6 a reply without a list is recorded as `no-list`, with the device's words (D-13)",
+      [(r[5], "No such neighbor" in r[6]) for r in _po6] == [("no-list", True)] * 2, "%r" % (_po6,))
+
+
 # --- (VM) legs --------------------------------------------------------------
 # Founder ruling LD-45C-R1 (2026-08-26, `e8da5c4`), extended GENERALLY the same
 # day: a (VM) leg observes the device itself through the product's runtime
@@ -771,39 +878,6 @@ _START_BGP_ARGV = ("sudo", "systemctl", "start", "bgp")
 # bgp`, a 20s settle returned is-active=active and a full 13867-byte summary.
 # One observation, not a bound (LD-45C-R4 §8).
 _RESTORE_SETTLE_S = 20
-
-
-def _declared_peers(topo_path):
-    """[(node, peer_ip)] declared under bgp.neighbors, matched to link ipv4.
-
-    Read from the topology, not from the device: the point of REQ-45C-8 is
-    that every DECLARED peer reached Established, so the declared set is the
-    subject and the device is the observation.
-    """
-    import yaml
-    doc = yaml.safe_load(io.open(topo_path, encoding="utf-8").read()) or {}
-    by_pair = {}
-    for link in doc.get("links") or []:
-        if not isinstance(link, dict):
-            continue
-        eps = [str(e).split(":")[0] for e in (link.get("endpoints") or [])]
-        ips = [str(i).split("/")[0] for i in (link.get("ipv4") or [])]
-        if len(eps) == 2 and len(ips) == 2:
-            by_pair[(eps[0], eps[1])] = ips[1]
-            by_pair[(eps[1], eps[0])] = ips[0]
-    out = []
-    for n in doc.get("nodes") or []:
-        if not isinstance(n, dict):
-            continue
-        name = n.get("name")
-        bgp = n.get("bgp") if isinstance(n.get("bgp"), dict) else {}
-        for nbr in bgp.get("neighbors") or []:
-            if not isinstance(nbr, dict):
-                continue
-            ip = by_pair.get((name, nbr.get("peer")))
-            if ip:
-                out.append((name, ip))
-    return sorted(out)
 
 
 def _leg_req8(topo_path, lab):
@@ -855,9 +929,15 @@ def _leg_req9(topo_path, lab):
     import time as _time
     import yaml
     doc = yaml.safe_load(io.open(topo_path, encoding="utf-8").read()) or {}
-    declared = _declared_peers(topo_path)
+    for _n, _rc, _out, _at, _peer, _state, _why in _FIRST:
+        check("REQ-PMR-8 (VM) PO-6 the first BGP read of %s after `up` is answered" % _n, _bgpd_answered(_rc, _out),
+              "rc %r, %d B, read %.2f s after this file started" % (_rc, len(_out), _at))
+        print("RECORD PO-6 (D-13): the first advertised-routes read of %s toward %s after `up`: list_state %s%s"
+              % (_n, _peer, _state, "; " + _why if _why else ""))
+    _sonic = [n.get("name") for n in doc.get("nodes") or [] if n.get("type") == S.SONIC_NODE_TYPE]
+    declared = [d for d in _declared_peers(topo_path) if d[0] in _sonic]
     check("REQ-45C-9 (VM) NON-VACUITY: the topology declares at least one peer",
-          bool(declared), "declared: %r" % (declared,))
+          bool(declared) and {r[0] for r in _FIRST} == {n for n, _ip in declared}, "declared: %r" % (declared,))
     if not declared:
         return
     rt = _RV.build_runtime(doc)
@@ -980,6 +1060,8 @@ if not _vm_args:
             "named",
             "no (VM) argv supplied; run: req9 <topology> <lab>. Wired at "
             "Unit A packet 2")
+    blocked("REQ-PMR-8 (VM) PO-6 the first BGP read after `up` is answered",
+            "no (VM) argv supplied; run straight after `up`: req9 <topology> <lab>")
 elif _vm_args[0] == "req8" and len(_vm_args) == 3:
     _leg_req8(_vm_args[1], _vm_args[2])
 elif _vm_args[0] == "req9" and len(_vm_args) == 3:

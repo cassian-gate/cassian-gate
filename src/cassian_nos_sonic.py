@@ -939,6 +939,10 @@ def _reconcile_bgp(rt: "Runtime", lab: str, node: str) -> None:
 # the equality instead.
 _ROUTING_DAEMON_WAIT_S = 30
 
+# Phase 2 pre-main repairs (REQ-PMR-8, -9; LD-N; DS-2): the bound of the wait for `bgpd`, its own. The longest wait a
+# lab has seen for an answer is 3.7 s after `up` returned, on a preconfigured node (the item's lab probe record 01).
+_BGPD_WAIT_S = 30
+
 
 def _declared_connected_prefixes(overlay: "Mapping[str, Any] | None") -> "list[str]":
     """The connected prefixes an applied overlay declares (S37-R9; BL-P2-4.5c-236).
@@ -1007,15 +1011,16 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
 
     COVERAGE LIMITS (PBE-P2-8), stated rather than implied:
       1. The read proves zebra answers and carries the declared connected
-         prefixes. It does not prove staticd or bgpd do; bgpd's readiness for
-         declared peers stays `convergence_wait`'s, and routes learned from a
-         peer are not waited for.
+         prefixes. It does not prove staticd or bgpd do: `_await_bgpd` follows
+         it on a node on which BGP is declared (REQ-PMR-8). The declared peers'
+         sessions stay `convergence_wait`'s, and routes learned from a peer are
+         not waited for.
       2. The daemons' gap was measured once, between 0 and 15 s; the declared
          prefixes' gap is measured by the S37-R10 pre-run. The 30 s bound is
          the precheck's, not a measured distribution.
-      3. Generated mode only. `_provision_preconfigured` applies with
-         `config reload`, which also restarts bgp; that path is unmeasured
-         and carries no wait.
+      3. Not made by `_provision_preconfigured`, which applies with `config
+         reload`: that also restarts bgp, and the path's own wait is
+         `_await_bgpd`, where BGP is declared (REQ-PMR-8).
     """
     want = sorted(set(expected or ()))
     deadline = time.time() + max(int(timeout), 0)
@@ -1064,6 +1069,80 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
         t.get("required") or (
             "report this with the guest's `systemctl status bgp` and `docker ps -a` "
             "output"),
+    )
+
+
+def _bgp_declared(node_d: dict, *config_dbs: "Any") -> bool:
+    """Whether BGP is declared on the node (LD-M; REQ-PMR-8, -9). Any of these declares it:
+
+    - the node's topology entry has a `bgp` mapping, in either `sonic_mode`;
+    - the node is a participant of `fabric.evpn`: the engine handed it its session-set peers;
+    - one of `config_dbs`, the operator's own files, has an entry in `BGP_NEIGHBOR`: the `config_db.json` a preconfigured
+      node was given, and, after a candidate apply, the candidate.
+
+    No device is asked: the image has BGP neighbours of its own, which nobody declared."""
+    if isinstance(node_d.get("bgp"), dict) or _EVPN_SESSION_PEERS_KEY in node_d:
+        return True
+    tables = [doc.get("BGP_NEIGHBOR") for doc in config_dbs if isinstance(doc, dict)]
+    return any(isinstance(table, dict) and table for table in tables)
+
+
+def _given_config_db(node_d: dict) -> "Any":
+    """The `config_db.json` a preconfigured node was given; None on a generated node. None too if the file has gone or
+    does not parse since `up` read it: it then declares nothing here, and the topology and the candidate still can."""
+    if str(node_d.get("sonic_mode") or "generated") != "preconfigured":
+        return None
+    try:
+        with open(str(node_d.get("sonic_config_db") or ""), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _await_bgpd(rt: "Runtime", lab: str, node: str, timeout: int = _BGPD_WAIT_S, after: str = "`up`") -> None:
+    """Bounded wait until the guest's `bgpd` answers one read (REQ-PMR-8, -9; B08 to B10; row BL-P2-4.5c-320).
+
+    WHY THIS EXISTS. Neither `systemctl restart bgp` nor `config reload` waits for `bgpd`, and the routing table can
+    answer before it does: in one generated boot of ten the first BGP read after `up` found `bgpd` not running, in the
+    same quarter of a second in which the table was served; on a preconfigured node every boot was so (lab probe record
+    01 §4.1). A test that reads BGP straight after `up` then read a daemon that was not answering.
+
+    PREDICATE: `_BGP_SUMMARY_ARGV`, the read of the convergence precheck and of the BGP kinds (PBE-P2-6), exits 0 and
+    prints a JSON object. `{}` is one: `bgpd` answers so before it has its neighbours (LD-O). Neither neighbours nor
+    `Established` are waited for. Any other exit, empty output, output that is not JSON, and JSON that is no object are
+    NOT-YET.
+
+    BOUND: `timeout` seconds (`_BGPD_WAIT_S`), polled every `_CONVERGENCE_POLL_INTERVAL_S`; at least one read is made.
+    At the bound the failure names the node, the daemon and the last result (U-7). `after` names what was waited after:
+    `up`, or a candidate apply. The callers ask `_bgp_declared` first, so a node that declares no BGP is not read (PB-4).
+
+    COVERAGE LIMIT (PBE-P2-8): an answer shows that `bgpd` answers, not that it has the declared neighbours. A read of
+    advertised routes in that moment can still find no list."""
+    deadline = time.time() + max(int(timeout), 0)
+    while True:
+        rc, out = _sonic_read(rt, lab, node, _BGP_SUMMARY_ARGV)
+        if rc != 0:
+            last = f"BGP summary read failed (rc {rc})"
+        elif not out.strip():
+            last = "empty BGP summary read"
+        else:
+            try:
+                if isinstance(json.loads(out), dict):
+                    return
+                last = "BGP summary read is no JSON object"
+            except ValueError:
+                last = "BGP summary read is not JSON"
+        if time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    _fail(
+        f"SONiC BGP daemon did not answer after {after}",
+        node,
+        f"`{shlex.join(_BGP_SUMMARY_ARGV)}` gave no answer from bgpd within {max(int(timeout), 0)}s; last result: {last}",
+        "BGP is declared on this node, and bgpd did not answer, so a BGP or route test on it would read a daemon that is "
+        "not answering",
+        "report this with the guest's `systemctl status bgp` and `docker ps -a` output, then run `cassian up "
+        "<topology.yaml> --reconfigure` again",
     )
 
 
@@ -1596,6 +1675,11 @@ def _provision_preconfigured(rt: "Runtime", lab: str, node: str,
 
     _verify_preconfigured_applied(rt, lab, node, declared)
 
+    # REQ-PMR-8 (B08): the reload restarted `bgpd` too. After the read-back, so that a file that was not applied is
+    # reported as before.
+    if _bgp_declared(node_d, declared):
+        _await_bgpd(rt, lab, node)
+
     return {"config_db.json": declared}
 
 
@@ -2033,6 +2117,11 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     # prefix this overlay declares, which the stock routes alone do not.
     _await_routing_daemon(rt, lab, node,
                           expected=_declared_connected_prefixes(overlay))
+
+    # REQ-PMR-8 (B08; BL-P2-4.5c-320): the routing table can answer before `bgpd` does. Where BGP is declared, wait,
+    # bounded, until `bgpd` has answered too; no other node gets a read.
+    if _bgp_declared(node_d):
+        _await_bgpd(rt, lab, node)
 
     # §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; 45E-S11-R1 to -R3): an EVPN participant's mapping holds the
     # fragment's entry (rule B20). Wait until bgpd holds a neighbour for each of the node's session-set peers, which
@@ -3712,7 +3801,8 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
     load`, never `-l`; the return code is recorded and decides nothing alone,
     LD-11) -> ConfigDB answering -> the routing daemons answering
     (`_await_routing_daemon`, `expected` = the candidate's declared connected
-    prefixes in generated mode, `()` in preconfigured mode) -> the read-back
+    prefixes in generated mode, `()` in preconfigured mode), and `bgpd` where
+    BGP is declared (`_await_bgpd`; REQ-PMR-9) -> the read-back
     (generated: the two clauses against the file on the guest; preconfigured:
     `_verify_preconfigured_applied`) -> (EVPN participant) the first wait with
     its shipped text, the push and the fragment's read-back -> the session step,
@@ -3818,6 +3908,12 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
         if marker in failure:
             readiness["missing_prefixes"] = failure.split(marker, 1)[1].split("\n", 1)[0].strip().split(", ")
         return not_ready(failure)
+    # REQ-PMR-9 (B09, B10): `bgpd` too, where the topology, the file `up` was given or the candidate declares BGP.
+    if _bgp_declared(node_d, doc, _given_config_db(node_d)):
+        _value, failure = _captured(_await_bgpd, rt, lab, node, after="the candidate apply")
+        if failure is not None:
+            readiness["vtysh"] = "bound"
+            return not_ready(failure)
     readiness["vtysh"] = "ok"
 
     # REQ-45F-23, -24: the read-back.

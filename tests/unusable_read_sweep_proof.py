@@ -79,17 +79,20 @@ Legs
               so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
               this leg red, and the page's sentence changes with it.
   K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells hold KNOWN DEFECTS, as the documents state them. Each row
-              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. LIST and
-              MASK are repaired, and hold the repair.
+              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. WAIT, LIST
+              and MASK are repaired, and hold the repair.
               ADDRESS  (Chat 4's C4-F13, whose row §4.5-g's closure opens) on frr and on sonic-vm, the EVPN session up
                        between loopbacks: no link between the two nodes, a link, a link with an idle session on it.
                        `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
                        session on the link.
               WAIT     (row BL-P2-4.5c-320) a sonic-vm guest whose routing table answers and whose bgpd does not yet:
-                       the provider's own wait after `up` returns; a wait_for of type bgp_session_up ends at its
-                       first read; one of type route_advertised_to polls on and passes once bgpd answers (Phase 2
-                       pre-main repairs, REQ-PMR-33); the convergence wait that the engine's wait_for_bgp step calls
-                       polls on, and returns once bgpd answers.
+                       the provider's wait for the table returns, and its wait for bgpd, which `up` makes next where
+                       BGP is declared, polls on until bgpd answers, so that a wait_for of type bgp_session_up passes
+                       at its first read (Phase 2 pre-main repairs, REQ-PMR-8; that `up` makes the two waits in this
+                       order is tests/sonic_provision_supply_proof.py's). With bgpd silent again, that wait_for ends at
+                       its first read; one of type route_advertised_to polls on and passes once bgpd answers
+                       (REQ-PMR-33); the convergence wait that the engine's wait_for_bgp step calls polls on, and
+                       returns once bgpd answers.
               LIST     (row BL-P2-S1D2-58; Phase 2 pre-main repairs, REQ-PMR-10) on frr and on sonic-vm, a wait_for
                        on route_advertised_to whose every reply is JSON without a list of advertised routes fails,
                        with expect: fail too.
@@ -1178,7 +1181,7 @@ def leg_k():
           "wait_for, on frr and on sonic-vm (T-37, T-39; KNOWN DEFECT, C4-F13)", len(got) == 8 and got == want,
           {k: v for k, v in got.items() if v != want[k]})
     prov, naps, nap = E.NOS_PROVIDERS["sonic-vm"], [], NOS_SONIC.time.sleep
-    ends, control = {}, {}
+    ends, control, after_up = {}, {}, {}
     try:
         NOS_SONIC.time.sleep = naps.append
         rib = LateRT(99, "")
@@ -1187,14 +1190,20 @@ def leg_k():
             late = LateRT(3, good)
             NOS_SONIC._await_routing_daemon(late, "lab", "n1", timeout=0)
             ends[w] = (late.bgp, run_wait(w, "sonic-vm", late, "pass"), late.bgp)
+            late = LateRT(3, good)
+            NOS_SONIC._await_routing_daemon(late, "lab", "n1", timeout=0)
+            NOS_SONIC._await_bgpd(late, "lab", "n1")
+            after_up[w] = (late.bgp, run_wait(w, "sonic-vm", late, "pass"), late.bgp)
             control[w] = run_wait(w, "sonic-vm", LateRT(0, good), "pass")
         polled = LateRT(3, SUMMARY_UP)
         polled_ok = prov.convergence_wait(polled, "lab", "n1", 30, ["10.0.0.2"]) is None and polled.left == 0
     finally:
         NOS_SONIC.time.sleep = nap
-    check("K WAIT with the routing table answered and bgpd not yet, the wait after `up` returns, a wait_for on bgp_session_up "
-          "ends at its first read, one on route_advertised_to polls on and passes, and so does the convergence wait (T-37; row "
-          "BL-P2-4.5c-320; REQ-PMR-33)",
+    check("K WAIT with the routing table answered and bgpd not yet, the wait for bgpd polls on until it answers, and a wait_for "
+          "on bgp_session_up or on route_advertised_to then passes at its first read (row BL-P2-4.5c-320; REQ-PMR-8)",
+          after_up == {"bgp_session_up": (4, "pass", 5), "route_advertised_to": (4, "pass", 5)}, "after_up=%s" % after_up)
+    check("K WAIT with bgpd silent, a wait_for on bgp_session_up ends at its first read, one on route_advertised_to polls on and "
+          "passes, and so does the convergence wait (row BL-P2-4.5c-320; REQ-PMR-33)",
           rib.bgp == 0 and ends == {"bgp_session_up": (0, "RAISE", 1), "route_advertised_to": (0, "pass", 4)}
           and set(control.values()) == {"pass"} and polled_ok,
           "ends=%s control=%s polled=%s" % (ends, control, polled_ok))

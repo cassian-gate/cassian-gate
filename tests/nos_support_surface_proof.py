@@ -41,8 +41,8 @@ LEGS (from §4.5-g WI-10)
              `frr` and `sonic-vm` types is checked here.
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
-             T-37, T-39, T-41's prefix) and by its legs POLL and ADV (T-37's and D-12's wait on route_advertised_to; Phase 2
-             pre-main repairs WI-4 and WI-3), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             T-37, T-39, T-41's prefix) and by its legs POLL and ADV (the wait on route_advertised_to of T-37 and D-12, T-37's
+             step; Phase 2 pre-main repairs WI-4, WI-3), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -89,7 +89,8 @@ LEGS (from §4.5-g WI-10)
              boundary paragraph.
   P9-TEXTS   REQ-45G-11, -16, -18, -32, -36 (45G-S16-R1 to -R4, -R6): the page, the CLI reference and the README state
              the texts ratified for the declaration, each once. The refusal the spine sentence states is U2's, in
-             tests/evpn_gen_proof.py.
+             tests/evpn_gen_proof.py. The Lifecycle item's wait for bgpd (Phase 2 pre-main repairs WI-5, REQ-PMR-8) is
+             PO-5's, in tests/sonic_provision_supply_proof.py.
   P9-DECL    REQ-45G-36 (PO-9's single-carrier leg): of every line in every file git tracks, exactly one declares SONiC
              supported. It is the ratified line, and it is the first text on the page after the boundary paragraph.
   P9-HEADS   REQ-45G-18: the section right after the declaration is the checklist's, and it states what "supported"
@@ -122,6 +123,9 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - The sentence legs pin S-11's text, T-19 to T-21, T-25 to T-27, T-29 to T-34 and T-35 to T-43; a sentence restated
     elsewhere is not read, nor is an opposite one.
   - P17-TAG's tools are stand-ins: that no other part of the product reads the image's version is not shown.
+  - T-37's reply without a list straight after `cassian up` was read on real guests (Phase 2 pre-main repairs, WI-5, the
+    record of PO-6: on both generated boots that were read from the return of `up`, for under 0.3 s; not on the one
+    preconfigured boot read so). No guest is read here, and `frr` was not measured.
   - P17-IMAGE's captures are of one image and two boots (their folders' capture procedures); no guest is read here.
   - P17-CHECK reads `src_if` in topology files only, and not on a guest. P17-POINT reads that a sentence is there.
   - P8-ROUTES reads the derivation. That `status --routes` prints no ROUTES line for a `sonic-vm` node, and that
@@ -287,6 +291,8 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             # Phase 2 pre-main repairs WI-4 (REQ-PMR-29, -41): this type no longer fails at its first read with no answer.
             ("schema", "condition types `bgp_session_up`, `route_present`, `route_advertised_to`,"),
             ("page", "`bgp_session_up` or `route_advertised_to`, run straight after"),
+            # Phase 2 pre-main repairs WI-5 (REQ-PMR-8, -29; D-3): `up` waits for bgpd, so this wait's first read is answered.
+            ("page", "`bgp_session_up`, run straight after"),
             # Phase 2 pre-main repairs WI-3 (REQ-PMR-29; D-1 to D-3): a reply without a list is a failed record, not a stop
             # and not a pass.
             ("page", "gets a JSON reply without a list of advertised routes"),
@@ -302,11 +308,11 @@ W17_TEXTS = (
     ("page", "T-37, S-26, the known limits",
      "\n- **Known limits:** `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link "
      "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
-     "`expect: fail` can pass while the session is up. A `wait_for` of type `bgp_session_up`, run straight after "
-     "`cassian up`, can fail on a healthy network: it ends at the first read that gets no answer, where `wait_for_bgp` "
-     "keeps polling. A `wait_for` on `route_advertised_to` keeps polling too, and fails if its last read gets no answer. "
-     "A JSON reply without a list of advertised routes, as for a peer that is not a BGP neighbour of the node, is no "
-     "answer.\n"),
+     "`expect: fail` can pass while the session is up. A JSON reply without a list of advertised routes, as for a peer "
+     "that is not a BGP neighbour of the node, is no answer. Straight after `cassian up`, the read toward a neighbour that "
+     "is about to come up can give such a reply. A `wait_for` on `route_advertised_to` keeps polling through a read that "  # D-13
+     "gets no answer, and fails if its last read gets none. A test of `route_advertised_to` or `route_not_advertised_to` "
+     "that a scenario step runs at that moment fails, with a record.\n"),
     ("schema", "D-12, the wait on advertised routes",
      " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, and a read that "
      "gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
@@ -355,7 +361,8 @@ CHECKLIST = (  # v8's five headings, in its order, and what "supported" requires
     ("Lifecycle", "the topology schema recognizes the node type; the lab deploys, is destroyed, and starts clean; "
      "provisioning applies interfaces, addresses and routing configuration; Cassian Gate generates the configuration in the "
      "NOS's own format, or the documented preconfigured mode takes yours; and a readiness check waits for routing before the "
-     "tests run."),
+     "tests run. On a `sonic-vm` node with BGP declared, `cassian up` also waits until `bgpd` answers, for at most 30 "  # D-16
+     "seconds, and fails by name if it does not."),
     ("Validation", "`ping` and `tcp` tests work from and through the node; invariant types read the NOS's own state; a failed "
      "invariant shows the state that was observed; scenarios work, with faults, waits and grey failures; and your own `exec` "
      "checks run on the node."),
