@@ -4016,6 +4016,35 @@ def _peer_declared_ips(topo, node: str, peer: str) -> list:
     return sorted(out)
 
 
+def _sessions_beyond(topo, node: str, peer: str, keys) -> tuple:
+    """Phase 2 pre-main repairs WI-7 (REQ-PMR-38; B23; DS-8; change 5, ruling 33; PMR-S4-R2): of the keys of `node`'s Established
+    sessions, the two lists that a must-not about `peer` looks at beside the peer's declared addresses: the sessions at any
+    other address that the topology gives the peer and no other node, and those at an address that it gives no node. Each in
+    the order of its text. A key that is no address, an interface name, is at no node's address. A session with another node
+    is in neither list, and an address that the topology gives to that node and to the peer counts as that node's."""
+    held = {str(n.get("name") or ""): _probe_declared_addrs(topo, str(n.get("name") or ""))
+            for n in (topo or {}).get("nodes") or [] if isinstance(n, dict)}
+    others = set().union(*(addrs for name, addrs in held.items() if name != peer))
+    declared, peers, nobodys = _peer_declared_ips(topo, node, peer), [], []
+    for key in sorted({str(k) for k in keys}):
+        try:
+            addr = ipaddress.ip_address(key)
+        except ValueError:
+            nobodys.append(key)
+            continue
+        if str(addr) in declared or addr in others:
+            continue
+        (peers if addr in held.get(peer, ()) else nobodys).append(key)
+    return peers, nobodys
+
+
+def _undeclared_said(address) -> str:
+    """The end of a mismatch's error where an address that the topology gives no node decided it (U-15); else nothing."""
+    if not address:
+        return ""
+    return f": advertised to {address}, which the topology gives no node"
+
+
 def _probe_egress_unusable(rt, lab: str, node: str, dst_ip, topo, *, src_if=None, src_ip=None):
     """S1D2-S25-R1 to -R3 and -R8 (WI-16, F-S1D2-C3-8): after an answered expect: pass probe, why the
     answer did not come through the lab, or None when it did.
@@ -6412,43 +6441,69 @@ def cmd_test(args: argparse.Namespace) -> None:
             _prefix = str(t.get("_norm_prefix") or "").strip()
             # Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37; B17 to B20): one read toward each address in `_peer_ips`, the
             # peer's declared addresses, in their order. The first that answers does not end the reading: a session can be at
-            # any of them.
+            # any of them. WI-7 (REQ-PMR-38; B23, B24; LD-H, LD-I; PMR-S4-R2): if none of them lists the prefix, a must-not then
+            # asks for the node's Established sessions, and reads toward each that is at another address of the peer; if none
+            # of those lists it either, toward each that is at an address the topology gives no node.
             _reads: list = []
-            for _addr in list(t.get("_peer_ips") or []):
-                t["_peer_ip"] = _addr
+            _sessions = None
+
+            def _ask(**params):
                 # Provider seam (REQ-45b-4): one observation serves both members of
                 # the pair; the present/absent flip stays a core predicate decision.
-                try:
-                    _obs = _nos_collect(
-                        rt, lab, node, _nos_ntype(topo, node),
-                        ObservationRequest(kind=inv_type, params={"prefix": _prefix, "peer_ip": _addr}),
-                        "cmd_test invariant collection",
-                    )
-                except NosCapabilityUnsupported as _unsup:
-                    # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
-                    return (
-                        False,
-                        False,
-                        {"norm_prefix": _prefix, "unsupported": True},
-                        {
-                            "cmd": "",
-                            "rc": None,
-                            "parse_error": _unsup.message,
-                            "reason": "unsupported_provider_capability",
-                            "node_type": _unsup.ntype,
-                        },
-                    )
+                return _nos_collect(
+                    rt, lab, node, _nos_ntype(topo, node),
+                    ObservationRequest(kind=inv_type, params=dict({"prefix": _prefix}, **params)),
+                    "cmd_test invariant collection",
+                )
+
+            def _read(_addr, _declared, _session):
+                _o = _ask(peer_ip=_addr)
                 # The reader's own word (REQ-PMR-12, ruling 26): `list`, `no-list` or `failed`. A read without one is `failed`.
-                _reads.append((_addr, str(_obs.evidence.get("list_state") or "failed"), _obs))
-            _failed = [r for r in _reads if r[1] not in ("list", "no-list")]
-            _lists = [r for r in _reads if r[1] == "list"]
-            _with = [r for r in _lists if r[2].data.get("present")]
-            # B18: one list with the prefix, and the route is advertised, whatever the other reads did (LD-J). B19: else a
-            # failed read leaves the check without an answer, and so does a peer of which no address gave a list. A reply
-            # without a list beside a list is an address with no session: no fault of the read.
-            vtysh_ok = bool(_with) or (bool(_lists) and not _failed)
+                _reads.append((_addr, str(_o.evidence.get("list_state") or "failed"), _o, _declared, _session))
+
+            def _found():
+                return [r for r in _reads if r[1] == "list" and r[2].data.get("present")]
+
+            try:
+                for _addr in list(t.get("_peer_ips") or []):
+                    _read(_addr, True, False)
+                if t.get("_must_not") and not _found():
+                    _sessions = _ask(sessions=True)
+                    _peers, _nobodys = _sessions_beyond(topo, node, str(t.get("peer") or "").strip(), _sessions.data.get("established") or [])
+                    for _addr in _peers:
+                        _read(_addr, True, True)
+                    for _addr in [] if _found() else _nobodys:
+                        _read(_addr, False, True)
+            except NosCapabilityUnsupported as _unsup:
+                # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
+                return (
+                    False,
+                    False,
+                    {"norm_prefix": _prefix, "unsupported": True},
+                    {
+                        "cmd": "",
+                        "rc": None,
+                        "parse_error": _unsup.message,
+                        "reason": "unsupported_provider_capability",
+                        "node_type": _unsup.ntype,
+                    },
+                )
+            _with = _found()
+            # The peer's own lists. The list of a session at an address that no node holds says nothing about the peer: it can
+            # fail a must-not, and it is never what gives a check its answer (PMR-S1-R3).
+            _lists = [r for r in _reads if r[1] == "list" and r[3]]
+            # What leaves a check without an answer, in the order of §7.1 (B19, B24): a failed read, at any address; a reply
+            # without a list where the session list has a session; the session list itself. A reply without a list at one of the
+            # peer's declared addresses, beside a list, is an address with no session: no fault of the read.
+            _silent = [r for r in _reads if r[1] not in ("list", "no-list")] or [r for r in _reads if r[1] == "no-list" and r[4]]
+            if not _silent and _sessions is not None and not _sessions.evidence.get("probe_ok"):
+                _silent = [("", "", _sessions, False, False)]
+            # B18: one list with the prefix, and the route is advertised, whatever the other reads did (LD-J). B19: else the
+            # check has an answer only if no read left it without one and an address of the peer gave a list.
+            vtysh_ok = bool(_with) or (bool(_lists) and not _silent)
             # §7.1, ruling 27: the read that decided; `cmd`, `rc`, `parse_error` and `prefixes` are its own.
-            t["_peer_ip"], _, _obs = (_with or _failed or _lists or _reads)[0]
+            _at, _, _obs, _declared, _ = (_with or _silent or _lists or _reads)[0]
+            t["_decided_by"] = f"neighbor {_at}" if _at else "session list"
             # `probe_ok` speaks of a read, not of the network, and is not recorded; `list_state` stands in the read's entry.
             evidence = {k: v for k, v in _obs.evidence.items() if k not in ("probe_ok", "list_state")}
             evidence["prefixes"] = list(_obs.data.get("advertised_prefixes") or [])
@@ -6456,20 +6511,30 @@ def cmd_test(args: argparse.Namespace) -> None:
                 {
                     "address": _a,
                     "cmd": _o.evidence.get("cmd"),
-                    "declared": True,
+                    "declared": _d,
                     "list_state": _s,
                     "parse_error": str(_o.evidence.get("parse_error") or ""),
                     "prefixes": list(_o.data.get("advertised_prefixes") or []),
                     "rc": _o.evidence.get("rc"),
                 }
-                for _a, _s, _o in _reads
+                for _a, _s, _o, _d, _ in _reads
             ]
-            # What the node advertises to the peer: the lists of all its addresses together (D-17).
+            if _sessions is not None:
+                evidence["sessions"] = {
+                    "cmd": _sessions.evidence.get("cmd"),
+                    # null, not an empty list, where the read gave no answer: "none" would be a finding
+                    "established": list(_sessions.data.get("established") or []) if _sessions.evidence.get("probe_ok") else None,
+                    "rc": _sessions.evidence.get("rc"),
+                }
+            # What the node advertises to the peer: the lists of all its addresses together (D-17). `present` is the finding,
+            # and `undeclared_address` names the address where only a session that the topology does not have carries the route.
             observed_state = dict(
                 _obs.data,
                 present=bool(_with),
                 advertised_prefixes=sorted({_p for _r in _lists for _p in (_r[2].data.get("advertised_prefixes") or [])}),
             )
+            if _with and not _declared:
+                observed_state["undeclared_address"] = _at
 
             _present = bool(observed_state.get("present"))
             if inv_type == "route_advertised_to":
@@ -7709,8 +7774,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                 raise SystemExit(2)
 
             t["_peer_ips"] = peer_ips
-            t["_peer_ip"] = peer_ips[0]  # the evaluator puts the address whose read decides in its place
+            t["_decided_by"] = f"neighbor {peer_ips[0]}"  # the evaluator puts the read that decides in its place
             t["_norm_prefix"] = prefix
+            # A must-not (LD-H): the check whose pass says that the route is not advertised. Only it reads the node's sessions.
+            t["_must_not"] = expected == ("pass" if inv_type == "route_not_advertised_to" else "fail")
             _vtysh_ok, _pred_ok, last_state, last_evidence = (
                 _evaluate_invariant_attempt(inv_type=inv_type, t=t, src=node)
             )
@@ -7718,21 +7785,24 @@ def cmd_test(args: argparse.Namespace) -> None:
             parse_error = str(last_evidence.get("parse_error") or "")
             advertised_prefixes = list(last_state.get("advertised_prefixes") or [])
             present = bool(last_state.get("present"))
+            undeclared = str(last_state.get("undeclared_address") or "")
+            _extra = {"sessions": last_evidence["sessions"]} if "sessions" in last_evidence else {}
 
             # S1D2-S9-R1 to -R3, S1D2-S17-R1; REQ-PMR-11 (B12, B13): a read that produced no answer, by the reader's own
             # word, is a failed record whatever expect says, and the run goes on. No observed_state, so the summary renders
-            # the absence block. The reason begins with the neighbour whose read left the check without an answer (B19). An
+            # the absence block. The reason begins with the read that left the check without an answer (B19, B24). An
             # answer is judged below as before.
             # A kind that the node's provider does not declare is no read: it keeps exit 2 (BL-P2-4.5c-44; PB-10).
             _unusable = _read_unusable(_vtysh_ok, last_evidence)
             if _unusable is not None:
                 _undeclared = bool(last_state.get("unsupported"))
-                _unusable = f"neighbor {t['_peer_ip']}: {_unusable}"
-                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {t['_peer_ip']} advertised-routes json'", "rc": rc}
+                _unusable = f"{t['_decided_by']}: {_unusable}"
+                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp {t['_decided_by']} advertised-routes json'", "rc": rc}
                 if str(last_evidence.get("parse_error") or ""):
                     _cf_evidence["parse_error"] = str(last_evidence.get("parse_error") or "")
                 _cf_evidence["read_unusable"] = _unusable
                 _cf_evidence["reads"] = list(last_evidence.get("reads") or [])
+                _cf_evidence.update(_extra)
                 record_fn(
                     name=test_name,
                     kind="invariant",
@@ -7785,7 +7855,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                             "metric": None,
                             "as_path": "",
                         }
-                    ] if present else []
+                    ] if present and not undeclared else []
                     observed_state_payload = {
                         "type": "route_not_advertised_to",
                         "prefix": prefix,
@@ -7793,6 +7863,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "advertised_routes": advertised_routes_value,
                         "source_node": node,
                     }
+                if undeclared:
+                    observed_state_payload["undeclared_address"] = undeclared
                 if parse_error:
                     observed_state_payload["parse_error"] = str(parse_error)
 
@@ -7805,12 +7877,13 @@ def cmd_test(args: argparse.Namespace) -> None:
                 observed=observed,
                 verdict=verdict,
                 duration_ms=int((time.time() - start) * 1000),
-                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed})",
+                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(undeclared)}",
                 evidence={
-                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {t['_peer_ip']} advertised-routes json'",
+                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp {t['_decided_by']} advertised-routes json'",
                     "rc": rc,
                     "prefixes": list(last_evidence.get("prefixes") or []),
                     "reads": list(last_evidence.get("reads") or []),
+                    **_extra,
                 },
                 meta={
                     "type": inv_type,
@@ -10001,9 +10074,11 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 t_for_helper = {
                     "node": node_s,
+                    "peer": peer_s,
                     "_peer_ips": peer_ips,
-                    "_peer_ip": peer_ips[0],
+                    "_decided_by": f"neighbor {peer_ips[0]}",
                     "_norm_prefix": norm_prefix,
+                    "_must_not": expected == "fail",  # LD-H, as in the test form
                 }
                 vtysh_ok, predicate_ok, observed_state, evidence = (
                     _evaluate_invariant_attempt(
@@ -10014,10 +10089,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 # S1D2-S9-R1 to -R3 (WI-15): a read that produced no answer is no verdict on the network. REQ-PMR-33
                 # (B14): for this type it is "not yet", so the wait polls on; if the last read gave none, the step
-                # fails at the end of the window, whatever expect says. The reason begins with the neighbour whose read left
-                # the step without an answer, as in the test form.
+                # fails at the end of the window, whatever expect says. The reason begins with the read that left the step
+                # without an answer, as in the test form.
                 _why = _read_unusable(vtysh_ok, evidence)
-                _wf_no_answer[0] = None if _why is None else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
+                _wf_no_answer[0] = None if _why is None else f"{t_for_helper['_decided_by']}: {_why}"
                 last_cp = None
                 last_obs = "pass" if predicate_ok and _wf_no_answer[0] is None else "fail"
                 last_evidence = dict(evidence or {})
@@ -10500,6 +10575,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                 try:
                     _sv(f"[scenario {sid}] {step_idx:02d}. wait_for")
                     wtype, expected, observed, dur_ms, meta, verdict = wait_for_predicate(wf)
+                    # U-15 (REQ-PMR-38; B24): a wait that an address the topology gives no node failed names it in its error.
+                    _undeclared = (((meta or {}).get("evidence") or {}).get("observed_state") or {}).get("undeclared_address")
 
                     scen_step({
                         "type": "wait_for",
@@ -10516,6 +10593,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "time_to_success_ms": (meta or {}).get("time_to_success_ms"),
                         "time_to_first_success_ms": (meta or {}).get("time_to_first_success_ms"),
                         "meta": meta,
+                        "error": (f"{wtype} mismatch (expected {expected}, observed {observed}){_undeclared_said(_undeclared)}"
+                                  if verdict != "pass" and _undeclared else None),
                         "step": step_idx,
                     })
 

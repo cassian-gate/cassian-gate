@@ -646,7 +646,11 @@ try:
     # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37, PBE-1b-10, ruling 22, 2026-12-28): the peer's addresses
     # come from _peer_declared_ips, in place of this function's own walk over the links; the reason names the neighbour
     # whose read decided; and the evidence holds `reads`, with `prefixes` of the read that decided. Nothing else changed.
-    RIT_ORACLE_SHA256 = "4cfe3301a368224782b5f56be4fe35bb354d5d5af5d52f1cf98d31e30709b325"
+    # Re-baselined by Phase 2 pre-main repairs WI-7 (REQ-PMR-38, PBE-1b-10, ruling 22, PMR-S4-R1, -R2, 2026-12-29): the evaluator
+    # is told whether the check is a must-not; the reason names the read that decided, the session list too; the evidence
+    # holds `sessions` where that list was read; and an address of no node that failed a must-not is in the error and in
+    # the payload, whose advertised_routes then leaves the route out. Nothing else in the function changed.
+    RIT_ORACLE_SHA256 = "bc1cab8233ee5ab88810bfbaa779e25936ef1069f7366a73bd4be60919714235"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.
@@ -660,7 +664,9 @@ try:
     # yet" and no longer raises, and the raise is at the end of the window. Nothing else in the function changed.
     # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, PBE-1b-10, ruling 22, 2026-12-28): that wait takes the peer's
     # addresses from _peer_declared_ips, and its reason names the neighbour. Nothing else in the function changed.
-    WFP_ORACLE_SHA256 = "94ae259ca25de5e05d7cd2b6a033be675e932ed75997e599473258185669a00d"
+    # Re-baselined by Phase 2 pre-main repairs WI-7 (REQ-PMR-38, B24, PBE-1b-10, ruling 22, PMR-S4-R2, 2026-12-29): that wait hands
+    # over the peer and whether it is a must-not, and its reason names the read that decided. Nothing else changed.
+    WFP_ORACLE_SHA256 = "988a85cf296397c4cb6dcf52979b55ccae4f8302e33923cdafaed89fe34cfd26"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)

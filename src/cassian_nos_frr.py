@@ -1001,8 +1001,54 @@ def _advertised_reply(rc, out) -> "tuple[str, list, str]":
     return "list", sorted({_normalize_prefix(key) for key in routes}), ""
 
 
+def _established_sessions(rc, out) -> "tuple[list, str]":
+    """(sorted keys, parse_error) of the Established sessions in one `show bgp summary json` read: those of the IPv4 unicast
+    family's own list (Phase 2 pre-main repairs WI-7; REQ-PMR-38; B23, B24; change 5, ruling 32). A key is a neighbour's
+    address, or an interface name. A JSON object without that family is an answer: no such session. With a parse_error the
+    read gave no answer. The other provider's reader holds this same text.
+
+    COVERAGE LIMIT (PBE-P2-8): the family is read under `ipv4Unicast`, where FRR 8.4, 8.5.4 (sonic-vm:202405) and 10.7.1 print
+    it. Its list must be a `peers` object whose every entry has a `state`; any other form is no answer."""
+    if rc != 0:
+        return [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return [], "vtysh printed nothing"
+    try:
+        doc = json.loads(text)
+    except Exception:
+        return [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return [], "vtysh output is not a JSON object"
+    if "ipv4Unicast" not in doc:
+        return [], ""
+    family = doc["ipv4Unicast"]
+    peers = family.get("peers") if isinstance(family, dict) else None
+    if not isinstance(peers, dict):
+        return [], "the IPv4 unicast family of the BGP summary has no list of peers"
+    for key in sorted(peers):
+        if not isinstance(peers[key], dict) or not isinstance(peers[key].get("state"), str):
+            return [], f"the BGP summary gives no state for the peer {key!r}"
+    return sorted(key for key in peers if peers[key]["state"].strip().lower() == "established"), ""
+
+
 def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observation:
-    """Probe + normalize FRR routing state for route_advertised_to, route_not_advertised_to."""
+    """Probe + normalize FRR routing state for route_advertised_to, route_not_advertised_to.
+
+    With `sessions` in the request, which core puts there for a must-not only (LD-I), the read is the node's session list
+    and not a neighbour's advertised routes."""
+    if req.params.get("sessions"):
+        cp = rt.exec(lab, node, ["vtysh", "-c", "show bgp summary json"], check=False)
+        out = cp.stdout or ""
+        if isinstance(out, (bytes, bytearray)):
+            out = out.decode("utf-8", errors="replace")
+        established, parse_error = _established_sessions(cp.returncode, out)
+        return Observation(
+            kind=req.kind,
+            data={"established": established},
+            evidence={"cmd": "vtysh -c 'show bgp summary json'", "rc": cp.returncode, "parse_error": parse_error,
+                      "probe_ok": not parse_error},
+        )
     peer_ip = str(req.params.get("peer_ip") or "").strip()
     prefix = str(req.params.get("prefix") or "").strip()
 

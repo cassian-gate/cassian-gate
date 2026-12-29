@@ -42,7 +42,7 @@ LEGS (from §4.5-g WI-10)
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
              T-37, T-39, T-41's prefix) and by its legs POLL, ADV and ADDR (T-36's `router_id`, D-17; the wait on
-             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6, -7), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -298,7 +298,9 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             ("page", "gets a JSON reply without a list of advertised routes"),
             ("page", "it passes when the JSON reply has no list of advertised routes"),
             # Phase 2 pre-main repairs WI-6 (REQ-PMR-35, -29; D-2): the peer's `router_id` is read too.
-            ("page", "that shares no addressed link with the node, for"))
+            ("page", "that shares no addressed link with the node, for"),
+            # Phase 2 pre-main repairs WI-7 (REQ-PMR-38, -29): a must-not looks beyond the named peer.
+            ("cheat", "is not observed as advertised to the named peer.\n"))
 # T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
 W17_TEXTS = (
     ("page", "T-36, S-25, the other stops",
@@ -312,19 +314,42 @@ W17_TEXTS = (
      "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
      "`expect: fail` can pass while the session is up. If no address of the peer gives a JSON reply with a list of "
      "advertised routes, as for a peer that is not a BGP neighbour of the node, `route_advertised_to` and "
-     "`route_not_advertised_to` have no answer. Straight after `cassian up`, the read toward a neighbour that is about to "
+     "`route_not_advertised_to` have no answer. A check that passes only if the route is not advertised has one all the same "
+     "if the route goes out at an address that the topology gives no node: it fails. Straight after `cassian up`, the read toward a neighbour that is about to "
      "come up can give a reply without a list. A `wait_for` on `route_advertised_to` keeps polling through a read that "  # D-13
      "gets no answer, and fails if its last read gets none. A test of `route_advertised_to` or `route_not_advertised_to` "
      "that a scenario step runs at that moment fails, with a record.\n"),
     ("schema", "D-12, the wait on advertised routes",
      " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, unless another "
      "address of the peer gives a list, and a read that gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
-     "it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. An answer, an empty table "
-     "included, is polled as before."),
+     "it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. With `expect: fail` the step "
+     "can also read the node's other sessions (section 4.4); a reply without a list from one of those is no answer, unless "
+     "another read has the route. An answer, an empty table included, is polled as before."),
     ("schema", "D-17, every address of the peer",
      "\n* Every address that the topology gives the peer and that a session with the node can use is read: its IPv4 address "
      "on each link between the two nodes, and its `router_id`. `advertised_routes` holds what the node advertises to any "
      "of them.\n"),
+    ("schema", "D-17, the other sessions that a must-not reads",
+     "\n* A must-not is a check that passes only if the route is not advertised: `route_not_advertised_to` with `expect: "
+     "pass`, or `route_advertised_to` with `expect: fail`. If the route is at none of the addresses above, a must-not looks "
+     "at the node's other Established sessions of the IPv4 unicast family. A must-not also reads a session at any other "
+     "address that the topology gives the peer. `advertised_routes` then holds what the node advertises there too. If the "
+     "route is not there either, it reads each session at an address that the topology gives no node, or under an interface "
+     "name. If the route goes out on one of these, the check fails. If the list of sessions or one of these reads gives no "
+     "answer, and no read has the route, the check has no answer and fails.\n"),
+    ("schema", "D-17, the key undeclared_address",
+     "\n* `undeclared_address` is in the payload only where the route goes out at an address that the topology gives no node. "
+     "It holds that address, or the interface name, and the record's `error` names it too. `advertised_routes` does not hold "
+     "that route, because it is not advertised to an address of the peer.\n"),
+    ("schema", "D-17, whose an address is",
+     "\n* An address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not that "
+     "is right can fail because of it; one that is wrong never passes because of it. The way out is to give the node its "
+     "`router_id` in the topology. Any other address of the peer that the topology also gives to another node counts as that "
+     "node's, and a must-not does not read a session there.\n"),
+    ("cheat", "route_not_advertised_to's two outcomes",
+     "\n- It passes when the specified prefix is not observed as advertised to the named peer, nor at an address that the "
+     "topology gives no node.\n- It fails when the prefix is observed as advertised to that peer, or at such an address, "
+     "which the record then names.\n"),
     ("page", "T-38, S-27, the image's version",
      " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
     ("schema", "T-39, the session's address",

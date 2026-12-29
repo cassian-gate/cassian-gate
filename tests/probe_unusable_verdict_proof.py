@@ -760,7 +760,7 @@ for _n, _p in PMR4_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
 # Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, U-14; ruling 22): that wait asks for every declared address of the peer, and
-# its reason names the neighbour. As (bbb0e8b text, WI-6 text) pairs, reversed first of all.
+# its reason names the neighbour. As (bbb0e8b text, WI-6 text) pairs, reversed next.
 PMR6_EDITS = {
     "wait_for_predicate": [
         (r'''                # Resolve peer-IP from topology links (TEST-path-equivalent policy).
@@ -816,6 +816,37 @@ PMR6_EDITS = {
 for _n, _p in PMR6_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
+# Phase 2 pre-main repairs WI-7 (REQ-PMR-38, B23, B24, U-14; ruling 22; PMR-S4-R2): that wait hands over the peer and whether it is
+# a must-not, and its reason names the read that decided. As (118809f text, WI-7 text) pairs, reversed first of all.
+PMR7_EDITS = {
+    "wait_for_predicate": [
+        (r'''                    "node": node_s,
+                    "_peer_ips": peer_ips,
+                    "_peer_ip": peer_ips[0],
+                    "_norm_prefix": norm_prefix,
+''',
+         r'''                    "node": node_s,
+                    "peer": peer_s,
+                    "_peer_ips": peer_ips,
+                    "_decided_by": f"neighbor {peer_ips[0]}",
+                    "_norm_prefix": norm_prefix,
+                    "_must_not": expected == "fail",  # LD-H, as in the test form
+'''),
+        (r'''The reason begins with the neighbour whose read left
+                # the step without an answer, as in the test form.
+''',
+         r'''The reason begins with the read that left the step
+                # without an answer, as in the test form.
+'''),
+        (r''' else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
+''',
+         r''' else f"{t_for_helper['_decided_by']}: {_why}"
+'''),
+    ],
+}
+for _n, _p in PMR7_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
 ENG_SRC = open(os.path.join(_SRC, "cassian_engine.py"), encoding="utf-8").read()
 _LINES = ENG_SRC.splitlines(keepends=True)
 _FN = {n.name: n for n in ast.walk(ast.parse(ENG_SRC)) if isinstance(n, ast.FunctionDef)}
@@ -837,13 +868,13 @@ def _leg_o():
         for _k, (_before, _after) in enumerate(_pairs):
             _ok = _ok and _old.count(_after) == 1
             _old = _old.replace(_after, _before, 1)
-            if _k + 1 == len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
+            if _k + 1 == len(PMR7_EDITS.get(_name, ())) + len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
                 PRE16[_name] = textwrap.dedent(_old)
         LIVE[_name] = textwrap.dedent(_live)
         OLD[_name] = textwrap.dedent(_old)
         check("O %s is the 02669cd extraction with exactly the WI-13 edits (and WI-15's wait_for raises, "
               "WI-16's through-the-lab check, the 4.5-e base's B06, §4.5-g WI-12's guest probe, PO-18 a, and Phase 2 "
-              "pre-main repairs WI-4's and WI-6's wait) "
+              "pre-main repairs WI-4's, WI-6's and WI-7's wait) "
               "applied (sha256 pinned)" % _name,
               _ok and sha(OLD[_name]) == ORACLE_SHA256[_name], sha(OLD[_name]))
 

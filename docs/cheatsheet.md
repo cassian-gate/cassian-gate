@@ -1470,8 +1470,8 @@ tests:
 Behavior:
 
 - The invariant inspects supported structured advertisement evidence on the specified node.
-- It passes when the specified prefix is not observed as advertised to the named peer.
-- It fails when the prefix is observed as advertised to that peer.
+- It passes when the specified prefix is not observed as advertised to the named peer, nor at an address that the topology gives no node.
+- It fails when the prefix is observed as advertised to that peer, or at such an address, which the record then names.
 - If the invariant definition itself is invalid, the run fails with misuse exit code `2`.
 
 Typical exit semantics follow the standard Cassian Gate model:
