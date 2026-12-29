@@ -1163,6 +1163,26 @@ def _frr_exec_output(cp: "Any") -> "tuple[Any, str]":
     return getattr(cp, "returncode", None), out
 
 
+def _frr_evpn_neighbor_read(rt, lab, node, peer_ip: str) -> "tuple[Any, str, str]":
+    """Rule B27's neighbour read (REQ-45E-82) for the address or interface name `peer_ip`, as the summary keys it: (its
+    return code, the capability value, and, where it gave no answer, a reason that names the read and the peer)."""
+    rc, out = _frr_exec_output(rt.exec(
+        lab,
+        node,
+        _frr_evpn_neighbor_argv(peer_ip),
+        check=False,
+        capture_output=True,
+    ))
+    value = _frr_evpn_capability_value(rc, out, peer_ip)
+    if value != _FRR_EVPN_NO_ANSWER:
+        return rc, value, ""
+    if rc not in (0, None):
+        return rc, value, f"`vtysh` exited {rc} reading the EVPN neighbour {peer_ip}"
+    if not str(out or "").strip():
+        return rc, value, f"the EVPN neighbour read for {peer_ip} printed nothing"
+    return rc, value, f"the EVPN neighbour read for {peer_ip} printed output that is not a JSON object"
+
+
 def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observation:
     """Probe + normalize FRR EVPN state for evpn_bgp_session_up.
 
@@ -1177,7 +1197,20 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
     NO ANSWER (row 86; 45E-S14-R2, -R3 applied to FRR's half): a neighbour read with no answer is a collection
     failure -- `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the entry's
     `l2VpnEvpn` `no-answer`, and a reason that names the read and the peer. The summary read's handling is unchanged.
+
+    ONE NEIGHBOUR (Phase 2 pre-main repairs WI-8, REQ-PMR-14; B27; LD-K). A request with `neighbor`, an address or an
+    interface name that a summary gave, makes that one neighbour read and no other: `present` where it shows the family
+    negotiated, `l2VpnEvpn` the value read. Core asks so for a must-not only, and decides for which sessions.
     """
+    _neighbor = str(req.params.get("neighbor") or "").strip()
+    if _neighbor:
+        _rc, _value, _why = _frr_evpn_neighbor_read(rt, lab, node, _neighbor)
+        return Observation(
+            kind=req.kind,
+            data={"neighbor": _neighbor, "present": _value == _FRR_EVPN_NEGOTIATED, "l2VpnEvpn": _value},
+            evidence={"cmd": f"vtysh -c 'show bgp neighbors {_neighbor} json'", "rc": _rc, "parse_error": _why,
+                      "probe_ok": not _why},
+        )
     _peer_ips = set(req.params.get("peer_ips") or [])
     # Expectation set derived CORE-side from topology fields (design §5:
     # expectation-derivation is the invariant side and stays core); the
@@ -1241,16 +1274,9 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
                 matched = False
             if matched and probe_ok:
                 # Rule B27 (REQ-45E-82): the family must be negotiated, read for the address the summary keys it by.
-                nrc, nout = _frr_exec_output(rt.exec(
-                    lab,
-                    node,
-                    _frr_evpn_neighbor_argv(rec["neighbor"]),
-                    check=False,
-                    capture_output=True,
-                ))
-                rec["l2VpnEvpn"] = _frr_evpn_capability_value(nrc, nout, rec["neighbor"])
-                if rec["l2VpnEvpn"] == _FRR_EVPN_NO_ANSWER:
-                    _no_answer[rec["neighbor"]] = (nrc, bool(str(nout or "").strip()))
+                _, rec["l2VpnEvpn"], _why = _frr_evpn_neighbor_read(rt, lab, node, rec["neighbor"])
+                if _why:
+                    _no_answer[rec["neighbor"]] = _why
                 elif rec["l2VpnEvpn"] == _FRR_EVPN_NEGOTIATED:
                     present = True
     except Exception as e:
@@ -1258,13 +1284,7 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
 
     # Row 86 (45E-S14-R2): a neighbour read with no answer is a collection failure with its own reason.
     for _nbr in sorted(_no_answer):
-        _nrc, _printed = _no_answer[_nbr]
-        if _nrc not in (0, None):
-            parse_error = f"`vtysh` exited {_nrc} reading the EVPN neighbour {_nbr}"
-        elif not _printed:
-            parse_error = f"the EVPN neighbour read for {_nbr} printed nothing"
-        else:
-            parse_error = f"the EVPN neighbour read for {_nbr} printed output that is not a JSON object"
+        parse_error = _no_answer[_nbr]
         present = False
         probe_ok = False
         break

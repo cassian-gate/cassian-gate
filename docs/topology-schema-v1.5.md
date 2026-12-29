@@ -82,7 +82,7 @@ v1.5 supports the following invariant types. Each type maps to a single determin
 Rules:
 
 * `peer` fields MUST reference a node declared in `nodes:`; the engine's blast-radius validator rejects unknown node references with a hard-failure. For `evpn_bgp_session_up`, `peer` MUST NOT be the test's own `node`
-* `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up
+* `evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is with another node of the topology. A must-not also reads a session at any other address that the topology gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, or under an interface name; if one is up, the check fails and the record names the address. If one of these reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not that is right can fail because of it; one that is wrong never passes because of it. The way out is to give the node its `router_id` in the topology
 * IPv4 literals (`dst` for `bgp_session_up`) bypass the node-name check and pass through verbatim
 * `ospf_neighbor_up`'s `neighbor` field MUST be an IPv4 literal of the peer's OSPF router-ID (NOT a node name); the resolver's IPv4-literal validator hard-fails on non-IPv4 input. The `src` field MUST reference a node of `type: frr` declared in `nodes:` (FRR-only NOS-tag enforcement; non-FRR `src` is rejected at validation with a deterministic error)
 * `interface_state`'s `interface` field MUST reference an interface present in the referenced node's resolved interface set (its link interfaces, `lo`, and any `interfaces:` declared on the node); a reference to an absent interface is rejected at validation time with a hard-failure (exit code `2`), parallel to the unknown-node reference rejection
@@ -268,6 +268,8 @@ Every key listed below is REQUIRED on the failed-invariant record's `observed_st
 
 * `peer` is the test's `peer` field, a known node name. `peer` MUST NOT be the test's own `node`.
 * `state` reflects the EVPN-AFI BGP session state. A session counts only when it is Established with the EVPN family negotiated. On a failed check, `state` reads `NoNeg` for a peer that is Established without the EVPN family negotiated, the FSM state for any other peer the read finds, and `Unknown` for a peer absent from the read.
+* `undeclared_address` is in the payload only where the session that is up is at an address that the topology gives no node. It holds that address, or the interface name, and the record's `error` names it too. `state` then speaks of the peer, not of that session.
+* Any other address of the peer that the topology also gives to another node counts as that node's, and a must-not does not read a session there.
 * `last_reset_reason` carries the most recent reset reason from FRR.
 
 ### 4.3) `route_present` and `route_absent`

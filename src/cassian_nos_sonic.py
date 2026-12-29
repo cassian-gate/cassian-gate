@@ -2740,6 +2740,15 @@ def _sonic_collect_route_prefix(rt, lab, node, req: "ObservationRequest") -> "Ob
 _EVPN_SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
 
 
+def _evpn_neighbor_no_answer(nbr: str, rc: "Any", printed: bool) -> str:
+    """The reason of a neighbour read that gave no answer (row 86; 45E-S14-R2): it names the read and the peer."""
+    if rc != 0:
+        return f"`vtysh` exited {rc} reading the EVPN neighbour {nbr}"
+    if not printed:
+        return f"the EVPN neighbour read for {nbr} printed nothing"
+    return f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+
+
 def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest") -> "Observation":
     """Rule B23: `evpn_bgp_session_up` on a SONiC vantage, read as FRR's handler reads it, plus the negotiated family.
 
@@ -2758,10 +2767,25 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
     failure (45E-S14-R2): `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the
     entry's `l2VpnEvpn` `no-answer` (45E-S14-R3), and a reason that names the read and the peer.
 
+    ONE NEIGHBOUR (Phase 2 pre-main repairs WI-8, REQ-PMR-14; B27; LD-K). A request with `neighbor`, an address or an
+    interface name that a summary gave, makes that one neighbour read and no other, as FRR's handler does: `present`
+    where it shows the family negotiated, `l2VpnEvpn` the value read.
+
     COVERAGE LIMIT (PBE-P2-8): the shapes are FRR 8.5.4's on sonic-vm:202405 (D26; probe record 01 §6.1, §6.3; the
     session-15 capture record §3). A read that exits 0 printing nothing is not told apart from one that printed only
     white space. A summary read that exits non-zero gives no entries, whatever it printed. STDOUT only (F-45C-C3-20).
     """
+    neighbor = str(req.params.get("neighbor") or "").strip()
+    if neighbor:
+        rc, raw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(neighbor)))
+        answered = _evpn_json_answer(rc, raw) is not None
+        value = _evpn_capability_value(raw, neighbor) if answered else _EVPN_NO_ANSWER
+        return Observation(
+            kind=req.kind,
+            data={"neighbor": neighbor, "present": value == _EVPN_NEGOTIATED, "l2VpnEvpn": value},
+            evidence={"cmd": f"vtysh -c 'show bgp neighbors {neighbor} json'", "rc": rc, "probe_ok": answered,
+                      "parse_error": "" if answered else _evpn_neighbor_no_answer(neighbor, rc, bool((raw or "").strip()))},
+        )
     peer = str(req.params.get("peer") or "").strip()
     peer_ips = sorted({str(ip).strip() for ip in (req.params.get("peer_ips") or []) if str(ip).strip()})
     states, caps, info = _evpn_session_reads(rt, lab, node, peer_ips, peer_name=peer, detail=True)
@@ -2788,13 +2812,7 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
                 present = True
         entries.sort(key=lambda e: (e["neighbor"], e["peerName"], e["state"], e["node"]))
         for nbr in sorted(info["no_answer"]):
-            failed = info["no_answer"][nbr]
-            if failed["rc"] != 0:
-                parse_error = f"`vtysh` exited {failed['rc']} reading the EVPN neighbour {nbr}"
-            elif not failed["printed"]:
-                parse_error = f"the EVPN neighbour read for {nbr} printed nothing"
-            else:
-                parse_error = f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+            parse_error = _evpn_neighbor_no_answer(nbr, **info["no_answer"][nbr])
             present = False
             break
     probe_ok = bool(info["answered"]) and not info["no_answer"]
@@ -3091,7 +3109,12 @@ def _evpn_block_found(running: str, peer_ips: "list[str] | tuple[str, ...]") -> 
     `neighbor <ip> activate` in the block, and, where the request carries a peer address, that peer's line: a
     `neighbor <ip> activate` for an address of `peer_ips`, the addresses the session check matches its peer by
     (rule B23; `cassian_nos_frr` L1124-L1126). The neighbour is taken as the guest prints it and compared as text:
-    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7)."""
+    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7).
+
+    WHEN THE PEER'S LINE IS ASKED FOR (PMR-S5-R1, which reads REQ-45E-79 so): where `peer_ips` holds an address, which
+    `_evpn_read_back` hands over only for a peer whose EVPN session with the node the topology declares. The line may
+    stand at any of them: the peer's link addresses toward the node, or its `router_id`. With none, the block alone is
+    found. LIMIT: if a session that the topology does not declare loses its line, this does not see it."""
     block = _evpn_block_lines(running)
     if block is None or "advertise-all-vni" not in block:
         return False
@@ -3148,11 +3171,18 @@ def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest
     travels in the reason; `rc` is None, so the engine's return-code misuse check is not what reports it. An answer
     without the block gives the not-found observation with U8 as its reason (REQ-45E-79, -80).
 
+    THE PEER'S OWN LINE (PMR-S5-R1). A session check asks for it only where the topology declares an EVPN session
+    between the node and the peer, which the request says with `session_declared`; for any other peer the block alone is
+    enough. A request that does not say keeps the earlier rule: the line of an address the request carries. A request for
+    one neighbour's read carries no address of the peer, and asks for the block alone.
+
     It never pushes, restarts or waits (REQ-45E-81): a read-back that does not find the lines never re-applies them.
 
     COVERAGE LIMITS (PBE-P2-8). It sees that the lines are in the running configuration, not that FRR acted on them.
     It does not see a change that removes one peer's line and leaves the block, except the requested peer's line of
-    a session check. It does not see a loss between this read and the read it guards, within one test: with an empty
+    a session check on a session that the topology declares: if a session that it does not declare loses its line,
+    the read-back does not see it.
+    It does not see a loss between this read and the read it guards, within one test: with an empty
     JSON list the run then ends in the engine's misuse exit (exit 2, attributed to normalisation), and otherwise the
     test reads the JSON answer (S2-4); the next EVPN read reports the loss (U11). The engine never reads the text
     leg's own usability flag, so the text leg's read-back cannot fail a record by itself: for the MAC kinds the
@@ -3163,7 +3193,8 @@ def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest
         return _evpn_read_back_failed(req, None, f"`vtysh` exited {rc} reading the running configuration")
     if not (running or "").strip():
         return _evpn_read_back_failed(req, 0, "the running configuration read printed nothing")
-    peer_ips = req.params.get("peer_ips") if req.kind == "evpn_bgp_session_up" else ()
+    declared = req.kind == "evpn_bgp_session_up" and req.params.get("session_declared", True)
+    peer_ips = req.params.get("peer_ips") if declared else ()
     if _evpn_block_found(running, peer_ips or ()):
         return None
     return _evpn_read_back_failed(req, 0, _EVPN_NOT_IN_RUNNING_CONFIG)

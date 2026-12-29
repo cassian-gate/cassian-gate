@@ -42,7 +42,8 @@ LEGS (from §4.5-g WI-10)
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
              T-37, T-39, T-41's prefix) and by its legs POLL, ADV and ADDR (T-36's `router_id`, D-17; the wait on
-             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6, -7), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6, -7), by leg EM-PEER of
+             tests/evpn_eval_match_proof.py (T-39 and D-17's key of a session; WI-8), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -300,7 +301,10 @@ W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknow
             # Phase 2 pre-main repairs WI-6 (REQ-PMR-35, -29; D-2): the peer's `router_id` is read too.
             ("page", "that shares no addressed link with the node, for"),
             # Phase 2 pre-main repairs WI-7 (REQ-PMR-38, -29): a must-not looks beyond the named peer.
-            ("cheat", "is not observed as advertised to the named peer.\n"))
+            ("cheat", "is not observed as advertised to the named peer.\n"),
+            # Phase 2 pre-main repairs WI-8 (REQ-PMR-13, -14, -29; D-3, D-7): an EVPN session is looked for beyond the link.
+            *[(where, "looks for the session only at the peer's IPv4 address") for where in ("page", "schema", "cheat")],
+            *[(where, "can pass while the session is up") for where in ("page", "schema", "cheat")])
 # T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
 W17_TEXTS = (
     ("page", "T-36, S-25, the other stops",
@@ -310,9 +314,7 @@ W17_TEXTS = (
      "`route_advertised_to` and `route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
      "the run too. None of these stops, here or above, prints a reason or writes a `results.json`.\n"),
     ("page", "T-37, S-26, the known limits",
-     "\n- **Known limits:** `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link "
-     "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
-     "`expect: fail` can pass while the session is up. If no address of the peer gives a JSON reply with a list of "
+     "\n- **Known limits:** If no address of the peer gives a JSON reply with a list of "
      "advertised routes, as for a peer that is not a BGP neighbour of the node, `route_advertised_to` and "
      "`route_not_advertised_to` have no answer. A check that passes only if the route is not advertised has one all the same "
      "if the route goes out at an address that the topology gives no node: it fails. Straight after `cassian up`, the read toward a neighbour that is about to "
@@ -353,13 +355,32 @@ W17_TEXTS = (
     ("page", "T-38, S-27, the image's version",
      " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
     ("schema", "T-39, the session's address",
-     "\n* `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
-     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
-     "pass while the session is up\n"),
+     "\n* `evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a "
+     "session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. "
+     "With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is "
+     "with another node of the topology. A must-not also reads a session at any other address that the topology "
+     "gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, "
+     "or under an interface name; if one is up, the check fails and the record names the address. If one of these "
+     "reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An "
+     "address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not "
+     "that is right can fail because of it; one that is wrong never passes because of it. The way out is to give "
+     "the node its `router_id` in the topology\n"),
+    ("schema", "D-17, the key undeclared_address of a session",
+     "\n* `undeclared_address` is in the payload only where the session that is up is at an address that the "
+     "topology gives no node. It holds that address, or the interface name, and the record's `error` names it too. "
+     "`state` then speaks of the peer, not of that session.\n* Any other address of the peer that the topology also "
+     "gives to another node counts as that node's, and a must-not does not read a session there.\n"),
     ("cheat", "T-39, the session's address",
-     "\n\n`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
-     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
-     "pass while the session is up.\n"),
+     "\n\n`evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a "
+     "session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. "
+     "With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is "
+     "with another node of the topology. A must-not also reads a session at any other address that the topology "
+     "gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, "
+     "or under an interface name; if one is up, the check fails and the record names the address. If one of these "
+     "reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An "
+     "address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not "
+     "that is right can fail because of it; one that is wrong never passes because of it. The way out is to give "
+     "the node its `router_id` in the topology.\n"),
     ("page", "T-40, S-28, what the image brings",
      "\n- **What the image brings:** a generated node keeps the image's own addresses (`10.0.0.0/31` to `10.0.0.62/31` "
      "on its ports, `10.1.0.1/32` on its loopback) and its own BGP neighbours beside yours. If a link of the node has no "

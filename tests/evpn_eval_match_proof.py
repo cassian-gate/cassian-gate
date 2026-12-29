@@ -20,6 +20,23 @@ LEGS (one leg per EVPN kind; a new kind adds a leg)
               `show bgp l2vpn evpn summary json` shapes: present iff the peer, by name or by a link IP the
               core derived, is Established. Established to another peer, or the peer in another state, is
               not present.
+  EM-PEER     Phase 2 pre-main repairs WI-8 (REQ-PMR-13 to -15; PO-7, PO-8; rules B25 to B27; LD-K; row BL-P2-4.5c-353;
+              PMR-S4-R2): evpn_bgp_session_up through the whole command, on an frr and on a sonic-vm node, under both
+              expects, as a test, a scenario step and a wait_for. A network has the session at one address: the peer's
+              link address, or the higher of two; its router_id, with an idle session at the link, with none, and with no
+              link; another address that the topology gives the peer; an address that it gives no node; an interface name;
+              another declared node's (PO-8). Beside each, its controls: down, without the EVPN family, and a neighbour
+              read that gives no answer in three ways. The records are compared whole, with the address of no node in
+              `error` and in `undeclared_address`; so are the reads that each check makes. Three networks' records are made
+              twice. RED when: a must-not passes while such a session is up; one that is right fails; a session without the
+              family fails one; a must-pass makes the extra read, so that a silent one fails it; an entry under an interface
+              name is dropped; the record does not name the address; the two node types differ.
+  EM-BACK     PMR-S5-R1, which reads REQ-45E-79: on a SONiC leaf, whose read-back runs before the check, the five rows of
+              the ruling and a control, on the guest's captured running configuration. A second leaf, with no link and
+              with one: the right must-not passes. The reflector with its line lost, and the whole block lost: the EVPN
+              lines are gone, under both expects. The reflector with its line and its session at its router_id: seen. RED
+              when: the request does not carry the declared fact (rows 1 and 2); the line is looked for at the link address
+              alone (row 5); a lost line, or a lost block, is read as an answer.
   EM-ROUTE    evpn_mac_route_present / _absent / evpn_vni_route_present: FRR's JSON collector
               (`_collect_evpn_routes`) on synthetic `show bgp l2vpn evpn route json` shapes: a type-2 route for
               the (mac, vni) is present; a route for another MAC or VNI is not; the VNI kind reads the VNI.
@@ -57,7 +74,14 @@ LEGS (one leg per EVPN kind; a new kind adds a leg)
 
 COVERAGE LIMITS (PBE-P2-8). The JSON shapes are synthetic, built in FRR's documented form; the text legs read
 the captured fixture and its derived variants. A layout change on another FRR image is not seen here: the
-image pin holds it (handover D19). This script reads no lab.
+image pin holds it (handover D19). This script reads no lab. EM-PEER's replies are CONSTRUCTED: every summary, every
+neighbour read, a session at an address of no node, one under an interface name. The session at the peer's router_id, at
+another address of the peer and at one of no node were read on a real SONiC guest and on real FRR routers before this landed,
+and so was the reflector's line taken out (Phase 2 pre-main repairs, lab probe record 04). EM-BACK's running configuration, summary
+and neighbour read are the SONiC guest's own (tests/fixtures/sonic-4_5e-add01/); the topology, every address but the
+reflector's, and its line or session at its router_id are constructed. A peer that the device names by `peerName` is
+matched by that name first, as before (EM-SESS); no network here has one. `validate` admits a topology that gives one address
+to two nodes: such an address, unless it is one of the peer's declared ones, counts as the other node's.
 
 Writes nothing. Exit 0 = GREEN, 1 = RED.
 """
@@ -292,6 +316,271 @@ def em_sess(frr, label="EM-SESS"):
     return ok
 
 
+# ------------------------------------------------------------------ EM-PEER, EM-BACK --
+# Each case is a network. Its sessions: {where: (state, what the neighbour read gives)}, `where` as the sweep's leg ADDR
+# names an address of the peer (`low`, `high`: its links with the node; `id`: its router_id; `third`, `third ten`: its links
+# with f2; `both`: one of those that the topology gives f2 as well), of no node (`far`, `far ten`, `near`; `unnumbered`: an
+# interface name), or f2's router_id (`f2`). The three finds: the entry that is up, or None; "?" before the entry whose read
+# left the check without an answer. First a must-pass's, then a must-not's; then the reads that a must-not makes beside the
+# summary and the reads at the peer's declared addresses.
+_UP, _ADV, _NOF, _DOWN = ("Established", "up"), ("Established", "advertised"), ("Established", "absent"), ("Active", "up")
+PEER_CASES = {
+    # the peer's declared addresses (REQ-PMR-13)
+    "at the peer's link address": (("low",), True, {"low": _UP}, "low", "low", ()),
+    "at the higher of two links": (("low", "high"), True, {"low": ("Idle", "up"), "high": _UP}, "high", "high", ()),
+    "at the peer's router_id, no session at the link": (("low",), True, {"id": _UP}, "id", "id", ()),
+    "at the peer's router_id, an idle one at the link": (("low",), True, {"low": ("Idle", "up"), "id": _UP}, "id", "id", ()),
+    "at the peer's router_id, no link between the two": ((), True, {"id": _UP}, "id", "id", ()),
+    "at the peer's router_id, the family not negotiated": ((), True, {"id": _ADV}, None, None, ()),
+    "at the link, no router_id in the topology": (("low",), False, {"low": _UP}, "low", "low", ()),
+    "at the peer's router_id, no answer from its read": (("low",), True, {"id": ("Established", "exits 1")}, "?id", "?id", ()),
+    # an address that no node holds (REQ-PMR-14; B26, B27)
+    "at an address of no node": (("low",), True, {"far": _UP}, None, "far", ("far",)),
+    "at an address of no node, the peer's session down": (("low",), True, {"low": _DOWN, "far": _UP}, None, "far", ("far",)),
+    "at an address of no node, the peer's session without the family": (("low",), True, {"low": _ADV, "far": _UP}, None, "far", ("far",)),
+    "at an address of no node, and at the peer's": (("low",), True, {"low": _UP, "far": _UP}, "low", "low", ()),
+    "at an address of no node, the family not negotiated": (("low",), True, {"far": _ADV}, None, None, ("far",)),
+    "at an address of no node, no EVPN family": (("low",), True, {"far": _NOF}, None, None, ("far",)),
+    "at an address of no node, down": (("low",), True, {"far": _DOWN}, None, None, ()),
+    "at two addresses of no node, by the order of their text": (("low",), True, {"far": _UP, "far ten": _UP}, None, "far ten", ("far ten",)),
+    "at an address of no node, its read exits 1": (("low",), True, {"far": ("Established", "exits 1")}, None, "?far", ("far",)),
+    "at an address of no node, its read prints nothing": (("low",), True, {"far": ("Established", "nothing")}, None, "?far", ("far",)),
+    "at an address of no node, its read is text": (("low",), True, {"far": ("Established", "text")}, None, "?far", ("far",)),
+    "two of no node, no answer from the first": (("low",), True, {"far ten": ("Established", "exits 1"), "far": _UP}, None, "far", ("far ten", "far")),
+    "two of no node, no answer from the first, no family at the second":
+        (("low",), True, {"far ten": ("Established", "exits 1"), "far": _ADV}, None, "?far ten", ("far ten", "far")),
+    "no answer at the peer's address, one at an address of no node":
+        (("low",), True, {"low": ("Established", "exits 1"), "far": _UP}, "?low", "?low", ()),
+    "under an interface name": (("low",), True, {"unnumbered": _UP}, None, "unnumbered", ("unnumbered",)),
+    "under an interface name, the family not negotiated": (("low",), True, {"unnumbered": _ADV}, None, None, ("unnumbered",)),
+    # another address that the topology gives the peer (PMR-S4-R2)
+    "at another address of the peer": (("low",), True, {"third": _UP}, None, "third", ("third",)),
+    "at another address of the peer, an idle one at its link": (("low",), True, {"low": ("Idle", "up"), "third": _UP}, None, "third", ("third",)),
+    "at another address of the peer, the family not negotiated": (("low",), True, {"third": _ADV}, None, None, ("third",)),
+    "at another address of the peer, down": (("low",), True, {"third": _DOWN}, None, None, ()),
+    "at two others of the peer, the first without the family": (("low",), True, {"third ten": _ADV, "third": _UP}, None, "third", ("third ten", "third")),
+    "at another address of the peer, its read exits 1": (("low",), True, {"third": ("Established", "exits 1")}, None, "?third", ("third",)),
+    "at another address of the peer, and at one of no node": (("low",), True, {"near": _UP, "third": _UP}, None, "third", ("third",)),
+    "at another of the peer without the family, and at one of no node": (("low",), True, {"near": _UP, "third": _ADV}, None, "near", ("third", "near")),
+    "at another address of the peer that is f2's too": (("low",), True, {"both": _UP}, None, None, ()),
+    # PO-8: no session with the peer
+    "with another declared node": (("low",), True, {"f2": _UP}, None, None, ()),
+    "with another declared node, the peer's session idle": (("low",), True, {"low": ("Idle", "up"), "f2": _UP}, None, None, ()),
+    "with another declared node, no link between the two": ((), True, {"f2": _UP}, None, None, ()),
+    "none at all": (("low",), True, {}, None, None, ()),
+}
+# What a neighbour read gives: (exit status, its output for the address `%s`, the entry's l2VpnEvpn, the reason).
+_NBR = '{"%%s": {"neighborCapabilities": {"multiprotocolExtensions": {%s}}}}'
+PEER_READS = {
+    "up": (0, _NBR % '"l2VpnEvpn": {"advertisedAndReceived": true}', "advertisedAndReceived", ""),
+    "advertised": (0, _NBR % '"l2VpnEvpn": {"advertised": true}', "advertised", ""),
+    "absent": (0, _NBR % '"ipv4Unicast": {"advertisedAndReceived": true}', "absent", ""),
+    "exits 1": (1, "bgpd is not running", "no-answer", "`vtysh` exited 1 reading the EVPN neighbour %s"),
+    "nothing": (0, "", "no-answer", "the EVPN neighbour read for %s printed nothing"),
+    "text": (0, "%% No such neighbor", "no-answer", "the EVPN neighbour read for %s printed output that is not a JSON object"),
+}
+SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
+SESSION_SAID = ": session up at %s, which the topology gives no node"
+_OWN, _THIRDS = ("low", "high", "id"), ("third", "third ten")
+
+
+def _filled(text, address):
+    return text.replace("%s", address).replace("%%", "%")
+
+
+def peer_want(sw, case, node, peer, exp):
+    """What one check gives: (verdict, error, evidence, observed_state), the reads it makes after the summary, in their
+    order, and what a wait records beside the verdict: (is a session found, the address of no node or None)."""
+    _links, _ids, sessions, passes, must_not, more = case
+    find = must_not if exp == "fail" else passes
+    at = {w: sw.addr_at(peer, w) for w in sessions}
+    own = sorted((w for w in sessions if w in _OWN and sessions[w][0] == "Established"), key=at.get)
+    reads = own + (list(more) if exp == "fail" else [])
+    entries = [{"neighbor": at[w], "peerName": "", "state": sessions[w][0], "node": node,
+                "l2VpnEvpn": PEER_READS[sessions[w][1]][2] if w in reads else "not-read"} for w in sorted(sessions, key=at.get)]
+    asked = [at[w] for w in reads]
+    if find and find[0] == "?":
+        reason = _filled(PEER_READS[sessions[find[1:]][1]][3], at[find[1:]])
+        return (("fail", "evpn_bgp_session_up collection failed on '%s': %s" % (node, reason),
+                 {"cmd": SUMMARY_CMD, "rc": 0, "parse_error": reason, "read_unusable": reason}, None), asked, None)
+    seen, nobodys = "pass" if find else "fail", at[find] if find and find not in _OWN + _THIRDS else None
+    ev = {"cmd": SUMMARY_CMD, "rc": 0, "neighbors": entries}
+    if seen == exp:
+        return ("pass", "", ev, None), asked, (bool(find), None)
+    theirs = [w for w in sorted(sessions, key=at.get) if w in _OWN]
+    state = "Unknown"
+    if find and not nobodys:
+        state = "Established"
+    elif theirs:
+        state = "NoNeg" if sessions[theirs[0]][0] == "Established" else sessions[theirs[0]][0]
+    payload = {"type": "evpn_bgp_session_up", "peer": peer, "state": state, "last_reset_reason": "", "source_node": node}
+    payload.update({"undeclared_address": nobodys} if nobodys else {})
+    return (("fail", "evpn_bgp_session_up mismatch (expected %s, observed %s)" % (exp, seen)
+             + (SESSION_SAID % nobodys if nobodys else ""), ev, payload), asked, (bool(find), nobodys))
+
+
+def peer_rt(sw, case):
+    """A runtime on which each node has the case's sessions; `asked` lists its reads, a neighbour's by its address."""
+    class PeerRT(sw.ModeRT):
+        def __init__(self):
+            super().__init__("answer", "{}")
+            self.asked = []
+            self.has = {n: {sw.addr_at(p, w): v for w, v in case[2].items()} for n, _nt, p, _a in sw.ADV_NODES}
+
+        def exec(self, lab, node, argv, *a, **k):
+            cmd = argv[-1]
+            if cmd == "show running-config bgpd":
+                self.asked.append((node, "block"))   # a neighbour's line stands there for each session the node has
+                lines = "".join("  neighbor %s activate\n" % ip for ip in sorted(set(self.has[node]) | {"10.0.0.2"}))
+                return sw.CP(0, sw.RUNCFG_BLOCK.replace("l2vpn evpn\n  neighbor 10.0.0.2 activate\n", "l2vpn evpn\n" + lines), "")
+            if cmd == "show bgp l2vpn evpn summary json":
+                self.asked.append((node, "summary"))
+                return sw.CP(0, json.dumps({"peers": {ip: {"state": st} for ip, (st, _r) in sorted(self.has[node].items())}}), "")
+            if cmd.startswith("show bgp neighbors ") and cmd.endswith(" json") and len(cmd.split()) == 5:
+                ip = cmd.split()[3]
+                self.asked.append((node, ip))
+                rc, out = PEER_READS[self.has[node][ip][1]][:2]
+                return sw.CP(rc, _filled(out, ip), "")
+            return super().exec(lab, node, argv, *a, **k)
+    return PeerRT()
+
+
+def em_peer():
+    """EM-PEER. See the header."""
+    import unusable_read_sweep_proof as sw
+    names = [(n, p, exp) for n, _nt, p, _a in sw.ADV_NODES for exp in ("pass", "fail")]
+    tests = [{"name": "%s-%s" % (n, exp), "kind": "invariant", "type": "evpn_bgp_session_up", "node": n, "src": n, "peer": p,
+              "expect": exp} for n, p, exp in names]
+    scenarios = ([{"id": "run-" + t["name"], "steps": [{"run": t["name"]}]} for t in tests]
+                 + [{"id": "wait-%s-%s" % (n, exp), "steps": [{"wait_for": {"type": "evpn_bgp_session_up", "from": n, "peer": p,
+                                                                          "expect": exp, "timeout": 1, "interval_s": 0.5}}]}
+                    for n, p, exp in names])
+    bad, bad_step, bad_wait, bad_reads, bad_code, twice, named, count = [], [], [], [], [], [], 0, 0
+    for label, case in PEER_CASES.items():
+        kw = {"links": [sw.ADDR_LINKS[k] for k in case[0]], "ids": sw.ADDR_IDS if case[1] else {}, "third": sw.addr_third(case[2])}
+        rt = peer_rt(sw, case)
+        code, doc = sw.v6_command(tests, rt=rt, **kw)
+        with sw.own_clock([]):
+            s_code, s_doc = sw.v6_command(tests, rt=peer_rt(sw, case), scenarios=scenarios, **kw)
+        steps = {s["id"]: s["steps"][0] for s in (s_doc or {}).get("scenarios") or []}
+        order, verdicts = [], []
+        for node, peer, exp in names:
+            name, (want, reads, found) = "%s-%s" % (node, exp), peer_want(sw, case, node, peer, exp)
+            count, named = count + 1, named + ("which the topology gives no node" in want[1])
+            verdicts.append(want[0])
+            sonic, own = node == "s1", len(reads) - (len(case[5]) if exp == "fail" else 0)
+            order += ([(node, "block")] if sonic else []) + [(node, "summary")] + [(node, r) for r in reads[:own]]
+            for r in reads[own:]:
+                order += ([(node, "block")] if sonic else []) + [(node, r)]
+            for d, into in ((doc, bad), (s_doc, bad_step)):
+                rec = sw.adv_records(d).get(name) or {}
+                got = tuple(rec.get(k) for k in ("verdict", "error", "evidence", "observed_state"))
+                if got != want:
+                    into.append((label, name, got, want))
+            if (steps.get("run-" + name) or {}).get("verdict") != want[0]:
+                bad_step.append((label, name, "step"))
+            step = steps.get("wait-" + name) or {}
+            if found is None:
+                got = (step.get("verdict"), step.get("error"))
+                wanted = ("fail", "wait_for evpn_bgp_session_up: collection failed on '%s': %s" % (node, want[2]["read_unusable"]))
+            else:
+                there, nobodys = found
+                there = there if want[0] == "fail" or exp == "pass" else False
+                state = dict({"peer": peer, "present": there, "neighbors": want[2]["neighbors"]},
+                             **({"undeclared_address": nobodys} if nobodys else {}))
+                got = (step.get("verdict"), step.get("error"), (step.get("meta") or {}).get("evidence"))
+                wanted = (want[0], want[1] if nobodys else None, dict(want[2], parse_error="", observed_state=state))
+            if got != wanted:
+                bad_wait.append((label, name, got, wanted))
+        if (code, s_code) != ((0, 1)[("fail" in verdicts)],) * 2:
+            bad_code.append((label, code, s_code))
+        if rt.asked != order:
+            bad_reads.append((label, rt.asked, order))
+        if label in ("at an address of no node", "at another address of the peer", "at the peer's router_id, an idle one at the link"):
+            again = sw.v6_command(tests, rt=peer_rt(sw, case), **kw)[1]
+            twice.append((sw.adv_untimed((doc or {}).get("tests")), sw.adv_untimed((again or {}).get("tests"))))
+    check("EM-PEER TEST the session is looked for at every declared address of the peer; a must-not passes only if every session that "
+          "is up is another declared node's, and names an address of no node; on frr and on sonic-vm (%d networks, %d records, "
+          "%d of them name such an address; REQ-PMR-13 to -15; PO-7, PO-8; PMR-S4-R2)" % (len(PEER_CASES), count, named),
+          (len(PEER_CASES), count, named) == (37, 148, 14) and not bad, bad[:2])
+    check("EM-PEER STEP so it is in a scenario step", not bad_step, bad_step[:2])
+    check("EM-PEER WAIT so it is in a wait_for, whose error names such an address and is null for any other failure (U-15; PMR-S4-R1)",
+          not bad_wait, bad_wait[:2])
+    check("EM-PEER READS a must-pass reads the summary and the neighbours at the peer's declared addresses, and no other; a must-not "
+          "that found no session there then reads the peer's other addresses, and with none up the addresses of no node, in the "
+          "order of their text, up to the first that is up (B27; LD-K; DS-1, DS-8)", not bad_reads, bad_reads[:2])
+    check("EM-PEER EXIT the command ends at 1 where a check failed and at 0 where none did", not bad_code, bad_code[:3])
+    check("EM-PEER TWICE the records made twice are the same, timing apart (ruling 24)",
+          len(twice) == 3 and all(a and a == b for a, b in twice))
+
+
+# EM-BACK. The guest's captures (tests/fixtures/sonic-4_5e-add01/): the running configuration with its EVPN block and without
+# it, the EVPN summary and the reflector's neighbour read. The capture's reflector is 198.51.100.60. CONSTRUCTED: every other
+# address, a reflector's line or session at its router_id, and the topology.
+BACK_FIX = os.path.join(_HERE, "fixtures", "sonic-4_5e-add01")
+BACK_U8 = "the EVPN lines are not in the guest's running configuration (a restart of bgp removes them); run cassian up again"
+_RR, _RR_ID, _LEAF_ID, _OTHER_IP = "198.51.100.60", "192.0.2.60", "192.0.2.12", "192.0.2.250"
+
+
+def back_topo(peer_is, linked=False):
+    """A fabric whose SONiC leaf is n1. n2, the peer of the check, is the reflector or a second leaf; n3 is the other."""
+    rr, leaf = ("n2", "n3") if peer_is == "reflector" else ("n3", "n2")
+    links = [{"endpoints": ["%s:eth1" % rr, "n1:eth1"], "ipv4": [_RR + "/31", "198.51.100.61/31"]},
+             {"endpoints": ["%s:eth2" % rr, "%s:eth1" % leaf], "ipv4": ["198.51.100.62/31", "198.51.100.63/31"]},
+             {"endpoints": ["h1:eth1", "%s:eth2" % leaf], "ipv4": ["192.0.2.200/31", "192.0.2.201/31"]}]
+    if linked:
+        links.append({"endpoints": ["n1:eth2", "%s:eth3" % leaf], "ipv4": ["198.51.100.76/31", "198.51.100.77/31"]})
+    return {"name": "lab", "fabric": {"evpn": {"enabled": True, "mode": "vlan-aware", "asn": 65100}},
+            "nodes": [{"name": "n1", "type": "sonic-vm", "role": "leaf", "router_id": "192.0.2.11"},
+                      {"name": rr, "type": "frr", "role": "spine", "evpn_rr": True, "router_id": _RR_ID},
+                      {"name": leaf, "type": "frr", "role": "leaf", "router_id": _LEAF_ID},
+                      {"name": "h1", "type": "host", "attach": leaf, "vlan": 10, "ip": "10.10.10.12/24",
+                       "mac": "00:11:22:33:44:66"}],
+            "links": links, "vlans": {10: {"vni": 10100}}}
+
+
+def back_rows():
+    """{row: (topology, running configuration, the reflector's address in the summary, (must-pass, must-not), does U8 say so)}."""
+    block, none = (_read(os.path.join(BACK_FIX, "evpn_running_config_%s.out" % n)) for n in ("block", "no_block"))
+    line = "neighbor %s activate" % _RR
+    lost, at_id = block.replace(line, "neighbor %s activate" % _OTHER_IP), block.replace(line, "neighbor %s activate" % _RR_ID)
+    if len({block, none, lost, at_id}) != 4:
+        raise SystemExit("EM-BACK: the capture does not hold the reflector's line")
+    return {
+        "1 a second leaf with no link": (back_topo("leaf"), block, _RR, ("fail", "pass"), False),
+        "2 a linked leaf without a declared session": (back_topo("leaf", True), block, _RR, ("fail", "pass"), False),
+        "3 the reflector, its line lost and the block there": (back_topo("reflector"), lost, _RR, ("fail", "fail"), True),
+        "4 the reflector, the whole block lost": (back_topo("reflector"), none, _RR, ("fail", "fail"), True),
+        "4 a second leaf, the whole block lost": (back_topo("leaf"), none, _RR, ("fail", "fail"), True),
+        "5 the reflector, its line and its session at its router_id": (back_topo("reflector"), at_id, _RR_ID, ("pass", "fail"), False),
+        "control: the reflector, its line there": (back_topo("reflector"), block, _RR, ("pass", "fail"), False),
+    }
+
+
+def em_back():
+    """EM-BACK. See the header."""
+    import unusable_read_sweep_proof as sw
+    summary, neighbor = (_read(os.path.join(BACK_FIX, "evpn_%s_negotiated.out" % n)) for n in ("summary", "neighbor"))
+    got = {}
+    for row, (topo, running, at, want, lines_gone) in back_rows().items():
+        fixed = {tuple(sw.RUNCFG_ARGV): running, tuple(sw.SUMMARY_ARGV): summary.replace(_RR, at),
+                 em_nbr_argv(at): neighbor.replace(_RR, at)}
+        for exp, verdict in zip(("pass", "fail"), want):
+            try:
+                sw.OVERRIDES["topo"] = topo
+                out, rec = sw.run_test_path("evpn_bgp_session_up", "invariant", "sonic-vm", sw.ModeRT("answer", "{}", fixed), exp)
+                waited = sw.run_wait("evpn_bgp_session_up", "sonic-vm", sw.ModeRT("answer", "{}", fixed), exp)
+            finally:
+                sw.OVERRIDES.pop("topo", None)
+            said = "evpn_bgp_session_up collection failed on 'n1': " + BACK_U8
+            ok = (out, waited, rec.get("error") == said) == (verdict, "RAISE" if lines_gone else verdict, lines_gone)
+            if not ok:
+                got[(row, exp)] = (out, waited, rec.get("error"))
+    check("EM-BACK on a SONiC leaf the read-back asks for the peer's own line only where the topology declares an EVPN session "
+          "between the two, at any address where the check looks for the peer; for any other peer the block alone is enough "
+          "(5 rows and a control; PMR-S5-R1, REQ-45E-79)", len(back_rows()) == 7 and not got, got)
+
+
 # ------------------------------------------------------------------ EM-ROUTE / EM-VJSON --
 def _routes(entries):
     """A `show bgp l2vpn evpn route json` document; each entry (mac, vni, route_type, [valid flags])."""
@@ -425,7 +714,7 @@ _MUTANTS = (
      '                elif rec["l2VpnEvpn"] == _FRR_EVPN_NEGOTIATED:\n', '                elif True:\n',
      ("sess", None)),
     ("session collector reads a no-answer neighbour read as an answer", "cassian_nos_frr",
-     '                if rec["l2VpnEvpn"] == _FRR_EVPN_NO_ANSWER:\n', '                if False:\n', ("sess", None)),
+     '                if _why:\n', '                if False:\n', ("sess", None)),
 )
 
 
@@ -501,6 +790,12 @@ def main():
 
     em_map(engine_src)
     em_sess(frr)
+    cassian_common._QUIET_DIE = False   # the whole command ends as the operator sees it: a message, and exit 1 or 2
+    try:
+        em_peer()
+        em_back()
+    finally:
+        cassian_common._QUIET_DIE = True
     em_route(frr)
     em_vjson(frr)
     em_vtext(frr, text)

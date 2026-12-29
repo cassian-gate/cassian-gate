@@ -2276,7 +2276,7 @@ Required fields:
 - `node`
 - `peer`
 
-`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up.
+`evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is with another node of the topology. A must-not also reads a session at any other address that the topology gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, or under an interface name; if one is up, the check fails and the record names the address. If one of these reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not that is right can fail because of it; one that is wrong never passes because of it. The way out is to give the node its `router_id` in the topology.
 
 ### Expected outcomes
 

@@ -78,13 +78,14 @@ Legs
               node and has no router_id: exit 2, no results.json, and not one character printed. Legs S and X2 fail the first read only,
               so they do not meet the EVPN checks' later reads. A stop that becomes a record, or a new one, turns
               this leg red, and the page's sentence changes with it.
-  K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells hold KNOWN DEFECTS, as the documents state them. Each row
-              stays OPEN for its repair; the repair turns its cell red, and the documents change with it. WAIT, LIST
-              and MASK are repaired, and hold the repair.
-              ADDRESS  (Chat 4's C4-F13, whose row §4.5-g's closure opens) on frr and on sonic-vm, the EVPN session up
-                       between loopbacks: no link between the two nodes, a link, a link with an idle session on it.
-                       `evpn_bgp_session_up` with expect: fail passes, as a test and in wait_for. The control is the
-                       session on the link.
+  K  KNOWN    §4.5-g WI-17 (T-37 and T-39). These cells held KNOWN DEFECTS, as the documents stated them. ADDRESS, WAIT,
+              LIST and MASK are repaired, and hold the repair.
+              ADDRESS  (C4-F13; row BL-P2-4.5c-353; Phase 2 pre-main repairs, REQ-PMR-13, PO-7) on frr and on sonic-vm,
+                       the EVPN session up between loopbacks: no link between the two nodes, a link, a link with an idle
+                       session on it. The topology gives the peer its router_id, and `evpn_bgp_session_up` sees the
+                       session there, as a test and in wait_for: with expect: fail it fails. The controls: the session on
+                       the link; and no router_id in the topology, where a must-not fails all the same, at an address that
+                       the topology gives no node. Every network is in tests/evpn_eval_match_proof.py, leg EM-PEER.
               WAIT     (row BL-P2-4.5c-320) a sonic-vm guest whose routing table answers and whose bgpd does not yet:
                        the provider's wait for the table returns, and its wait for bgpd, which `up` makes next where
                        BGP is declared, polls on until bgpd answers, so that a wait_for of type bgp_session_up passes
@@ -1194,11 +1195,12 @@ class LateRT(ModeRT):
 def leg_k():
     """Leg K: the known defects and limits that the documents state. See the header."""
     got = {}
-    linked = {"name": "lab", "nodes": [{"name": "n1"}, {"name": "n2", "type": "frr"}, {"name": "n3", "type": "frr"}],
+    linked = {"name": "lab", "nodes": [{"name": "n1"}, {"name": "n2", "type": "frr", "router_id": K_LOOP}, {"name": "n3", "type": "frr"}],
               "links": [{"endpoints": ["n1:eth1", "n2:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.2/31"]}]}
     apart = dict(linked, links=[{"endpoints": ["n1:eth1", "n3:eth1"], "ipv4": ["10.0.0.1/31", "10.0.0.2/31"]}])
     cases = {"no link": (apart, K_LOOP, ()), "a link": (linked, K_LOOP, ()), "a link, idle": (linked, K_LOOP, ("10.0.0.2",)),
-             "control": (linked, "10.0.0.2", ())}
+             "control": (linked, "10.0.0.2", ()),
+             "no router_id": (dict(linked, nodes=[linked["nodes"][0], {"name": "n2", "type": "frr"}, linked["nodes"][2]]), K_LOOP, ())}
     try:
         for nt in ("frr", "sonic-vm"):
             for label, (topo, up, idle) in cases.items():
@@ -1208,10 +1210,10 @@ def leg_k():
                     lambda e: run_wait("evpn_bgp_session_up", nt, SessionRT(up, idle), e)) for exp in EXPECTS)
     finally:
         OVERRIDES.pop("topo", None)
-    want = {k: ("pass", "fail") * 2 if k[1] == "control" else ("fail", "pass") * 2 for k in got}
-    check("K ADDRESS an EVPN session between loopbacks is not seen: evpn_bgp_session_up with expect: fail passes, as a test and in "
-          "wait_for, on frr and on sonic-vm (T-37, T-39; KNOWN DEFECT, C4-F13)", len(got) == 8 and got == want,
-          {k: v for k, v in got.items() if v != want[k]})
+    want = {k: ("fail", "fail") * 2 if k[1] == "no router_id" else ("pass", "fail") * 2 for k in got}
+    check("K ADDRESS an EVPN session between loopbacks is seen: evpn_bgp_session_up with expect: fail fails, as a test and in "
+          "wait_for, on frr and on sonic-vm; without the peer's router_id in the topology too (row BL-P2-4.5c-353, REQ-PMR-13, -14)",
+          len(got) == 10 and got == want, {k: v for k, v in got.items() if v != want[k]})
     prov, naps, nap = E.NOS_PROVIDERS["sonic-vm"], [], NOS_SONIC.time.sleep
     ends, control, after_up = {}, {}, {}
     try:

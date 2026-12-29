@@ -4038,11 +4038,19 @@ def _sessions_beyond(topo, node: str, peer: str, keys) -> tuple:
     return peers, nobodys
 
 
-def _undeclared_said(address) -> str:
+def _undeclared_said(inv_type: str, address) -> str:
     """The end of a mismatch's error where an address that the topology gives no node decided it (U-15); else nothing."""
     if not address:
         return ""
-    return f": advertised to {address}, which the topology gives no node"
+    found = "session up at" if inv_type == "evpn_bgp_session_up" else "advertised to"
+    return f": {found} {address}, which the topology gives no node"
+
+
+def _evpn_session_declared(topo, node: str, peer: str) -> bool:
+    """PMR-S5-R1 (Phase 2 pre-main repairs WI-8): does the topology declare an EVPN session between `node` and `peer`? It
+    does where `fabric_evpn_session_set`, the one derivation, lists the peer for the node. An evpn_bgp_session_up request
+    carries the fact, and SONiC's read-back asks for the peer's own `activate` line only where it is true."""
+    return any(name == peer for name, _ip, _client in (fabric_evpn_session_set(topo) or {}).get(node) or [])
 
 
 def _probe_egress_unusable(rt, lab: str, node: str, dst_ip, topo, *, src_if=None, src_ip=None):
@@ -6181,34 +6189,11 @@ def cmd_test(args: argparse.Namespace) -> None:
     def _evpn_session_peer_ips(src: str, peer: str) -> set:
         # §4.5-e addendum 01, rule B27 (REQ-45E-85; ruling 45E-S23-R2): the request's peer_ips for an
         # evpn_bgp_session_up check, derived once. _evaluate_invariant_attempt passes them in the request,
-        # and run_invariant_test's failed-check payload reads them for its second match arm. `ipv4` follows
-        # `endpoints` (cassian_model.build_node_links), so the peer's address is the one at the peer's own
-        # position, whichever endpoint the link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38).
-            peer_ips: set = set()
-            for link in (topo.get("links") or []):
-                endpoints = list(link.get("endpoints") or [])
-                if len(endpoints) != 2:
-                    continue
-                try:
-                    a_node, _a_if = str(endpoints[0]).split(":", 1)
-                    b_node, _b_if = str(endpoints[1]).split(":", 1)
-                except Exception:
-                    continue
-                if a_node == src and b_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[1]).ip))
-                        except Exception:
-                            pass
-                elif b_node == src and a_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            pass
-            return peer_ips
+        # and run_invariant_test's failed-check payload reads them for its second match arm. Phase 2 pre-main
+        # repairs WI-8 (REQ-PMR-13; B25): they are the peer's declared addresses, as the advertised-routes checks
+        # read them: its address on each link with the node, at the peer's own position whichever endpoint the
+        # link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38), and its router_id.
+        return set(_peer_declared_ips(topo, src, peer))
 
     def _evaluate_invariant_attempt(
         *,
@@ -6297,16 +6282,17 @@ def cmd_test(args: argparse.Namespace) -> None:
             # Expectation derivation from topology fields stays CORE (design §5,
             # the invariant side of the split); only NOS-output parsing moves.
             peer_ips = _evpn_session_peer_ips(src, peer)
-            # Provider seam (REQ-45b-4).
-            try:
-                _obs = _nos_collect(
+
+            def _ask(**params):
+                # Provider seam (REQ-45b-4).
+                return _nos_collect(
                     rt, lab, src, _nos_ntype(topo, src),
-                    ObservationRequest(
-                        kind="evpn_bgp_session_up",
-                        params={"peer": peer, "peer_ips": sorted(peer_ips)},
-                    ),
+                    ObservationRequest(kind="evpn_bgp_session_up", params=dict({"peer": peer}, **params)),
                     "cmd_test invariant collection",
                 )
+
+            try:
+                _obs = _ask(peer_ips=sorted(peer_ips), session_declared=_evpn_session_declared(topo, src, peer))
             except NosCapabilityUnsupported as _unsup:
                 # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
                 return (
@@ -6324,6 +6310,32 @@ def cmd_test(args: argparse.Namespace) -> None:
             vtysh_ok = bool(_obs.evidence.get("probe_ok"))
             observed_state = dict(_obs.data)
             evidence = {k: v for k, v in _obs.evidence.items() if k != "probe_ok"}
+
+            # Phase 2 pre-main repairs WI-8 (REQ-PMR-14; B26, B27; LD-K; PMR-S4-R2): a must-not whose peer has no session up
+            # at a declared address passes only if every session that is up belongs to another declared node. So the reader
+            # makes the neighbour read, the one it makes for the matched peer, for each Established session at another
+            # address of the peer, then for each at an address the topology gives no node or under an interface name, until
+            # one shows the family negotiated. A read with no answer, and no session found: the check has no answer. A
+            # must-pass makes none of these reads.
+            if t.get("_must_not") and vtysh_ok and not observed_state.get("present"):
+                _entries = [dict(_e) for _e in evidence.get("neighbors") or []]
+                observed_state["neighbors"] = evidence["neighbors"] = _entries
+                _sessions = {str(_e.get("neighbor") or ""): _e for _e in _entries
+                             if str(_e.get("state") or "").strip().lower() == "established"}
+                _peers, _nobodys = _sessions_beyond(topo, src, peer, _sessions)
+                _silent = ""
+                for _addr in _peers + _nobodys:
+                    _o = _ask(neighbor=_addr)
+                    _sessions[_addr]["l2VpnEvpn"] = str(_o.data.get("l2VpnEvpn") or "no-answer")
+                    if _o.data.get("present"):
+                        observed_state["present"] = True
+                        if _addr in _nobodys:
+                            observed_state["undeclared_address"] = _addr
+                        break
+                    if not _o.evidence.get("probe_ok"):
+                        _silent = _silent or str(_o.evidence.get("parse_error") or "probe not ok")
+                if _silent and not observed_state.get("present"):
+                    vtysh_ok, evidence["parse_error"] = False, _silent
 
             predicate_ok = bool(observed_state.get("present"))
 
@@ -6969,6 +6981,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 return "fail"
 
+            t["_must_not"] = expected == "fail"  # only a must-not reads the node's other sessions (B27; LD-K)
             _vtysh_ok, predicate_ok, last_state, last_evidence = (
                 _evaluate_invariant_attempt(inv_type="evpn_bgp_session_up", t=t, src=src)
             )
@@ -6977,6 +6990,7 @@ def cmd_test(args: argparse.Namespace) -> None:
             parse_error = str(last_evidence.get("parse_error") or "")
             evidence_entries = list(last_evidence.get("neighbors") or [])
             present = bool(last_state.get("present"))
+            undeclared = str(last_state.get("undeclared_address") or "")
 
             if rc not in (0, None):
                 record_fn(
@@ -7063,8 +7077,14 @@ def cmd_test(args: argparse.Namespace) -> None:
                 # FSM state; a peer neither arm finds renders Unknown. A declared DC v2.1 §14 item 8 delta.
                 # Ruling 45E-S23-R4: the second arm derives peer_ips only when an entry carries a neighbor, the
                 # only entries it can find; otherwise nothing is derived and it finds nothing.
+                # WI-8 (PMR-S4-R2): where a session with the peer is up, the entry is that session's own, at whichever
+                # address of the peer it is. Only a session with the peer, or one at an address of no node, is read as
+                # negotiated.
                 _matched = None
-                for _e in evidence_entries:
+                if present and not undeclared:
+                    _matched = next((_e for _e in evidence_entries if isinstance(_e, dict)
+                                     and str(_e.get("l2VpnEvpn") or "") == "advertisedAndReceived"), None)
+                for _e in evidence_entries if _matched is None else []:
                     if isinstance(_e, dict) and str(_e.get("peerName") or "") == peer:
                         _matched = _e
                         break
@@ -7089,6 +7109,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                     "last_reset_reason": last_reset_reason_value,
                     "source_node": src,
                 }
+                if undeclared:
+                    observed_state_payload["undeclared_address"] = undeclared
                 if parse_error:
                     observed_state_payload["parse_error"] = str(parse_error)
 
@@ -7101,7 +7123,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 observed=observed,
                 verdict=verdict,
                 duration_ms=int((time.time() - start) * 1000),
-                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed})",
+                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(inv_type, undeclared)}",
                 evidence={
                     "cmd": last_evidence.get("cmd") or "vtysh -c 'show bgp l2vpn evpn summary json'",
                     "rc": rc,
@@ -7877,7 +7899,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 observed=observed,
                 verdict=verdict,
                 duration_ms=int((time.time() - start) * 1000),
-                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(undeclared)}",
+                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(inv_type, undeclared)}",
                 evidence={
                     "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp {t['_decided_by']} advertised-routes json'",
                     "rc": rc,
@@ -10107,7 +10129,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 peer = wait_for.get("peer")
                 if not isinstance(peer, str) or not peer.strip():
                     raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
-                t_for_helper = {"peer": peer.strip()}
+                t_for_helper = {"peer": peer.strip(), "_must_not": expected == "fail"}  # B27, as in the test form
                 vtysh_ok, predicate_ok, observed_state, evidence = (
                     _evaluate_invariant_attempt(
                         inv_type="evpn_bgp_session_up",
@@ -10593,7 +10615,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "time_to_success_ms": (meta or {}).get("time_to_success_ms"),
                         "time_to_first_success_ms": (meta or {}).get("time_to_first_success_ms"),
                         "meta": meta,
-                        "error": (f"{wtype} mismatch (expected {expected}, observed {observed}){_undeclared_said(_undeclared)}"
+                        "error": (f"{wtype} mismatch (expected {expected}, observed {observed}){_undeclared_said(wtype, _undeclared)}"
                                   if verdict != "pass" and _undeclared else None),
                         "step": step_idx,
                     })

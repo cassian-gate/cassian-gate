@@ -847,6 +847,21 @@ PMR7_EDITS = {
 for _n, _p in PMR7_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
+# Phase 2 pre-main repairs WI-8 (REQ-PMR-14, B26, B27; ruling 22): the evpn_bgp_session_up wait says whether it is a must-not.
+# As a (c85d579 text, WI-8 text) pair, reversed first of all.
+PMR8_EDITS = {
+    "wait_for_predicate": [
+        (r'''                    raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
+                t_for_helper = {"peer": peer.strip()}
+''',
+         r'''                    raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
+                t_for_helper = {"peer": peer.strip(), "_must_not": expected == "fail"}  # B27, as in the test form
+'''),
+    ],
+}
+for _n, _p in PMR8_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
 ENG_SRC = open(os.path.join(_SRC, "cassian_engine.py"), encoding="utf-8").read()
 _LINES = ENG_SRC.splitlines(keepends=True)
 _FN = {n.name: n for n in ast.walk(ast.parse(ENG_SRC)) if isinstance(n, ast.FunctionDef)}
@@ -868,13 +883,13 @@ def _leg_o():
         for _k, (_before, _after) in enumerate(_pairs):
             _ok = _ok and _old.count(_after) == 1
             _old = _old.replace(_after, _before, 1)
-            if _k + 1 == len(PMR7_EDITS.get(_name, ())) + len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
+            if _k + 1 == len(PMR8_EDITS.get(_name, ())) + len(PMR7_EDITS.get(_name, ())) + len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
                 PRE16[_name] = textwrap.dedent(_old)
         LIVE[_name] = textwrap.dedent(_live)
         OLD[_name] = textwrap.dedent(_old)
         check("O %s is the 02669cd extraction with exactly the WI-13 edits (and WI-15's wait_for raises, "
               "WI-16's through-the-lab check, the 4.5-e base's B06, §4.5-g WI-12's guest probe, PO-18 a, and Phase 2 "
-              "pre-main repairs WI-4's, WI-6's and WI-7's wait) "
+              "pre-main repairs WI-4's, WI-6's, WI-7's and WI-8's wait) "
               "applied (sha256 pinned)" % _name,
               _ok and sha(OLD[_name]) == ORACLE_SHA256[_name], sha(OLD[_name]))
 
