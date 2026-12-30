@@ -350,6 +350,15 @@ class Guest:
     def is_running(self, lab, node):
         return True
 
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def exists_id(self, node_id):
+        return True
+
+    def container_id(self, lab, node):
+        return "id-" + node
+
     def exec(self, lab, node, cmd, check=False, capture_output=True, **kw):
         argv = tuple(cmd)
         self.calls.append(("exec", argv))
@@ -377,6 +386,9 @@ def entry_run(capture):
     resolved = M.resolve_topology(json.loads(json.dumps(ENTRY_TOPO)), topo_path=work / "p4-entry.yaml")
     topo_file = work / "topology.resolved.yaml"
     topo_file.write_text(yaml.safe_dump(resolved), encoding="utf-8")
+    (work / "labs").mkdir()
+    (work / "labs" / "p4-entry.lab-mark.json").write_text(json.dumps(  # the lab's mark, as `up` leaves it
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in resolved["nodes"]}, "fault": None}), encoding="utf-8")
     guest = Guest()
     saved = {m: m.LABS_DIR for m in (CM, A, RCT)}
     saved_e = E.LABS_DIR

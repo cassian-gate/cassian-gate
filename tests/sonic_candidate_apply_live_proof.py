@@ -950,6 +950,15 @@ class EntryGuest(Guest):
     def is_running(self, lab, node):
         return True
 
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def exists_id(self, node_id):
+        return True
+
+    def container_id(self, lab, node):
+        return "id-" + node
+
     def write_bytes_to_node(self, lab, node, data, dst):
         self.events.append(("write", dst))
         return super().write_bytes_to_node(lab, node, data, dst)
@@ -992,6 +1001,9 @@ def entry_run(cand_doc, overrides=None, topo=None, real_gen=False, patches=(), n
         (cand_dir / _rel).parent.mkdir(parents=True, exist_ok=True)
         (cand_dir / _rel).write_text(_txt, encoding="utf-8")
     ENTRY_WORK.append(work)
+    (work / "labs").mkdir()
+    (work / "labs" / "p3-entry.lab-mark.json").write_text(json.dumps(  # the lab's mark, as `up` leaves it
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in resolved["nodes"]}, "fault": None}), encoding="utf-8")
     guest = EntryGuest(events, fail_base=fail_base)
     guest.overrides.update(overrides or {})
     spec = S.SONIC_PROVIDER.candidate

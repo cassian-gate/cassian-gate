@@ -382,6 +382,15 @@ class ModeRT:
     def is_running(self, *a, **k):
         return True
 
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def exists_id(self, node_id):
+        return True
+
+    def container_id(self, lab, node):
+        return "id-" + node
+
     def exec(self, lab, node, argv, *a, **k):
         self.calls.append(argv)
         key = tuple(argv) if isinstance(argv, (list, tuple)) else argv
@@ -859,6 +868,9 @@ def v6_command(tests, reply="{}", rt=None, ipv4=("10.0.0.0/31", "10.0.0.1/31"), 
         n.update((more or {}).get(n["name"], {}))
     resolved = work / "topology.resolved.yaml"
     resolved.write_text(_json.dumps(topo), encoding="utf-8")   # JSON is YAML
+    (work / "labs").mkdir()
+    (work / "labs" / "hs8-v6.lab-mark.json").write_text(_json.dumps(  # the lab's mark, as `up` leaves it
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in topo["nodes"]}, "fault": None}), encoding="utf-8")
     names = {"topo_path_for_lab": lambda lab: resolved, "get_runtime": lambda *a, **k: rt or ModeRT("answer", reply),
              "verify_lab_ready": lambda rt, topo_, lab: None}
     kept = {k: getattr(E, k) for k in names}

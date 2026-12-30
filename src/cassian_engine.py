@@ -1536,6 +1536,99 @@ def _refuse_two_run_scenarios(args: argparse.Namespace, topology: str, baseline:
             )
 
 
+# The lab's mark (WI-11; REQ-PMR-24, -34a to -34c, -42; B30, B31, B33, B34): which deployment a lab is, and the first fault that
+# a scenario injected into it. A generated file that can only withhold a verdict; it is in no result and in no bundle.
+_REBUILD_THE_LAB = "rebuild the lab with `cassian up <topology.yaml> --reconfigure`, then run again."
+
+
+def _lab_mark_path(lab: str) -> Path:
+    # Beside the lab's folder, not in it: a two-run copies that folder into its bundle.
+    return LABS_DIR / f"{lab}.lab-mark.json"
+
+
+def _lab_deployment(rt, lab: str, topo: dict) -> dict[str, str]:
+    """The identity that the runtime gives now to each node's container; "" for a node that has none."""
+    names = [str(n.get("name")) for n in (topo.get("nodes") or []) if isinstance(n, dict)]
+    return {n: rt.container_id(lab, n) if rt.exists_id(rt.node_id(lab, n)) else "" for n in names}
+
+
+def _write_lab_mark(lab: str, deployment: dict[str, str], fault: dict[str, str] | None) -> str:
+    """Write the lab's mark whole. Returns "", or why it could not be written: what was there before is then still there."""
+    path = _lab_mark_path(lab)
+    new = path.with_name(path.name + ".new")
+    try:
+        write_json_canonical(new, {"schema": 1, "deployment": deployment, "fault": fault})
+        new.replace(path)
+    except OSError as e:
+        return f"labs/{path.name}: {e.strerror or type(e).__name__}"
+    return ""
+
+
+def _read_lab_mark_or_die(rt, lab: str, topo: dict) -> dict:
+    """The mark of a lab whose nodes run. Refuses the run, exit 2, when there is none, when it cannot be read, when it is
+    another deployment's, and when it names a fault."""
+    path = _lab_mark_path(lab)
+    where = f"labs/{path.name}"
+    if not path.exists():
+        die(
+            f"lab '{lab}': the lab's mark is missing ({where}). Why: the lab was brought up by an older version, or the "
+            f"file was removed, so it is not known whether a fault was injected. Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+
+    def named(value: object) -> bool:
+        return isinstance(value, dict) and bool(value) and all(isinstance(v, str) and v for v in value.values())
+
+    try:
+        mark = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        mark = None
+    if not (
+        isinstance(mark, dict)
+        and set(mark) == {"schema", "deployment", "fault"}
+        and type(mark["schema"]) is int
+        and mark["schema"] == 1
+        and named(mark["deployment"])
+        and (mark["fault"] is None or (named(mark["fault"]) and set(mark["fault"]) == {"scenario", "action"}))
+    ):
+        die(
+            f"lab '{lab}': the lab's mark cannot be read ({where}). Why: it is not known whether a fault was injected. "
+            f"Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+    now = _lab_deployment(rt, lab, topo)
+    for node in sorted(set(now) | set(mark["deployment"])):
+        if now.get(node) != mark["deployment"].get(node):
+            die(
+                f"lab '{lab}': the lab's mark belongs to another deployment ({where}; node '{node}' is not the one it "
+                f"names). Why: it is not known whether a fault was injected into this one. Valid: {_REBUILD_THE_LAB}",
+                code=2,
+            )
+    if mark["fault"]:
+        die(
+            f"lab '{lab}': scenario '{mark['fault']['scenario']}' injected a fault ({mark['fault']['action']}) on this "
+            "deployment. Why: a verdict may not rest on a lab that a fault has touched, restored or not. "
+            f"Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+    return mark
+
+
+def _mark_fault_or_raise(lab: str, mark: dict, scenario: str, action: str) -> None:
+    """Name the first fault in the lab's mark, before it is applied. Raises, so that the step fails with this reason, when that
+    cannot be written: the fault is then not applied."""
+    if mark["fault"]:
+        return
+    fault = {"scenario": scenario, "action": action}
+    failed = _write_lab_mark(lab, mark["deployment"], fault)
+    if failed:
+        raise RuntimeError(
+            f"fault {action} not applied: the lab's mark could not be written ({failed}). Why: a later run could not know "
+            "that this lab was touched. Valid: make labs/ writable, rebuild the lab, then run again."
+        )
+    mark["fault"] = fault
+
+
 def cmd_up(args: argparse.Namespace) -> None:
     topo_path = (TOPO_DIR / args.topology) if not Path(args.topology).is_file() else Path(args.topology)
 
@@ -1597,11 +1690,15 @@ def cmd_up(args: argparse.Namespace) -> None:
         first_name = str(first_vm.get("name") or "<unnamed>").strip()
         assert_vm_runtime_supported(first_name)
         _assert_vm_images_present(vm_nodes)
-    _maybe_print_privilege_notice("A")
-    _run_containerlab(["sudo", "containerlab", "deploy", "-t", str(out)], check=True)
-
     # Derive lab name deterministically from generated file
     lab_name = out.name.replace(".clab.yaml", "")
+
+    try:
+        before = _lab_deployment(get_runtime(resolved_preview), lab_name, resolved_preview)
+    except OSError:
+        before = {}  # no container runtime here: the deploy below says so
+    _maybe_print_privilege_notice("A")
+    _run_containerlab(["sudo", "containerlab", "deploy", "-t", str(out)], check=True)
 
     # Load resolved topology (authoritative for provisioning)
     resolved_path = lab_dir(lab_name) / "topology.resolved.yaml"
@@ -1612,6 +1709,18 @@ def cmd_up(args: argparse.Namespace) -> None:
 
     # Runtime is created AFTER topology is known (future-proof for vm/container selection)
     rt = get_runtime(topo)
+
+    # B33: a new deployment gets its mark before provisioning, so that a lab whose `up` fails later can still be tested. An `up`
+    # that deployed nothing writes none: a fault may have touched that lab.
+    deployment = _lab_deployment(rt, lab_name, topo)
+    if all(now and now != before.get(node) for node, now in deployment.items()):
+        failed = _write_lab_mark(lab_name, deployment, None)
+        if failed:
+            die(
+                f"lab '{lab_name}': the lab's mark could not be written ({failed}). Why: a later run could not know whether "
+                f"a fault was injected. Valid: make labs/ writable, {_REBUILD_THE_LAB}",
+                code=1,
+            )
 
     # ---------------------------------------------------------------------
     # Provisioning (runtime-driven)
@@ -10699,6 +10808,9 @@ def cmd_test(args: argparse.Namespace) -> None:
                 try:
                     _sv(f"[scenario {sid}] {step_idx:02d}. fault apply")
 
+                    injected = _injected_fault(step)
+                    if injected:
+                        _mark_fault_or_raise(lab, lab_mark, sid, injected)
                     action, target, meta = apply_fault(
                         fault,
                         fault_state_routes_v4=fault_state_routes_v4,
@@ -11211,6 +11323,9 @@ def cmd_test(args: argparse.Namespace) -> None:
                 "  cassian cleanup --all --yes",
             ]
             die(f"{name} is not running\n\n" + "\n".join(hint_lines))
+
+    # Read here, once every node runs and before a candidate is applied (B30, B31).
+    lab_mark = _read_lab_mark_or_die(rt, lab, topo)
 
     # =============================================================================
     # 1.5) State capture plan (supporting evidence only) - fail-fast config validation

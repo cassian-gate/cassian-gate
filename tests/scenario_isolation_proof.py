@@ -41,6 +41,25 @@ that a scenario injected hides it from every later read of these nodes, whether 
   REPLAY       `replay --gate` runs what the run of the record had selected, and `--verify-results` finds it the same: all scenarios,
                one by its id, or the declared tests. A record that an older version made over a fault is refused.
 
+LEGS (PO-11 and PO-16; REQ-PMR-24, -34a to -34c and -42, row BL-P2-4.5c-335; handover §7.2, B30 to B34). The engine's own `up`, `test`,
+`run`, `replay` and two-run go one after another over a machine that is constructed: a deploy gives each node a container with an
+identity of its own, and a fault stays in a lab until its containers are replaced.
+  MARK-KEPT    A kept lab on which a scenario injected a fault: a scenario, the declared tests and `run --keep` are refused, exit 2, with
+               U-11's text whole, each time, before a candidate is applied, and the lab, its results and its mark stay as they were. An
+               `up` that deploys nothing does not change that. After `up --reconfigure` the lab is judged: the must-not fails, the
+               must-pass passes. The mark names the fault before the fault is applied, and keeps the first one's name.
+  MARK-STATE   A lab whose mark is missing, cannot be read as §7.2 has it, or is another deployment's: refused, exit 2, with that one of
+               U-12's texts, and the mark is not repaired. Control: a lab whose containers are gone keeps its record and exit 1.
+  MARK-WRITE   `up` writes the mark straight after a real deploy, so a lab whose `up` fails later can be tested; one that deploys
+               nothing, or only some nodes, writes none; one that cannot write it ends at exit 1 and names the file, on the gate too. A
+               fault whose mark cannot be written is not applied: its scenario fails, exit 1, with U-13's text in the record.
+  MARK-NOWHERE The mark and the identities it holds are in no results.json, in no lab folder and in no bundle, a two-run's included.
+               `cassian test` alone reads it.
+  --hosted     (PO-11's leg on a lab; a step of its own.) A real FRR router between two hosts, through the CLI: the refusals of U-10,
+               U-11 and U-12 and their ways out, as an operator takes them; the mark against the identities docker gives; an `up`
+               without --reconfigure on the lab that is up; and the gate's own bundle of all scenarios, a fault last, which replays
+               green with --gate --verify-results. It says nothing of a bundle that an older version made.
+
 LEGS (PO-20; REQ-PMR-43, row BL-P2-4.5c-362; PMR-S1-R2, PMR-S6-R1, PMR-S6-R2). Here the engine's own cmd_test runs too,
 on the gate, in `cassian run` and as `cassian test <lab>`; the stand-ins are `up`, `down`, `collect` and the nodes' answers.
   SCEN-FAIL    A scenario that fails, by its test and by its wait, alone, among all of them, and with --keep-going: the
@@ -85,7 +104,7 @@ are constructed: a start writes a file in the node, and a file whose tcpdump sti
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
 mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID, SCEN-INPUT and
 NOT-REACHED are red on cassian-gate fbf3dd5, and CAPTURE-REFUSED, CAPTURE-ENDS, CAPTURE-OWN and
-CAPTURE-WRONG on 439238d. AFTER-FAULT, TWO-RUN and REPLAY are red on f32b704.
+CAPTURE-WRONG on 439238d. AFTER-FAULT, TWO-RUN, REPLAY and the four MARK legs are red on f32b704.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
@@ -97,10 +116,13 @@ the validator's own answer: that an image has no tcpdump is not shown here. Its 
 `collect` judges no scenario.
 AFTER-FAULT shows that no such run starts. That a fault really changes a network, and that the ways out work, is for a lab. In a
 two-run the hand-over is written down and no half runs. REPLAY's bundles are the gate's own records over the stand-in nodes.
+In the MARK legs containerlab, the container runtime and the provisioning are constructed: that a deploy on a lab that is up
+fails, or changes nothing, is not shown here, only that the mark is right either way.
 The other capture legs run no tcpdump and no container. A process that is killed from outside closes nothing. Folders are told
 apart as they are written: a file system that takes `S1` for `s1` puts the two in one.
 
 Run:  python3 tests/scenario_isolation_proof.py      Exit 0 = GREEN, 1 = RED.
+      python3 tests/scenario_isolation_proof.py --hosted      The same, on a host with containerlab and docker.
 """
 import argparse
 import ast
@@ -111,6 +133,7 @@ import io
 import itertools
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -129,6 +152,7 @@ import cassian_engine as E  # noqa: E402
 import cassian_model as M  # noqa: E402
 import cassian_runtime_container as RCT  # noqa: E402
 import cassian_tests as T  # noqa: E402
+import cassian_two_run as TR  # noqa: E402
 import vm_runtime_validate_rejection_proof as V  # noqa: E402
 
 CM._QUIET_DIE = False  # that proof turns it on when it is imported
@@ -240,6 +264,8 @@ def run_command(topo, flags=(), *, name="topo.yaml", lab_up=True, up=None, captu
         if capture is not None:
             pairs += [(E, "get_runtime", lambda _t: None),
                       (E, "_capture_config_run_exploration", lambda _rt, lab: stage("capture", capture)(lab))]
+        else:
+            pairs.append((E, "get_runtime", lambda _t: Nodes()))  # `up` asks for the containers' identities
         if up is not None:
             pairs.append((E, "cmd_up", stage("up", None if up == "ok" else up)))
         with patched(pairs), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
@@ -332,6 +358,15 @@ class Nodes:
     def is_running(self, *_a):
         return True
 
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def exists_id(self, _node_id):
+        return True
+
+    def container_id(self, _lab, node):
+        return "id-" + node
+
     def exec(self, _lab, _node, cmd, **_k):
         text = " ".join(str(c) for c in cmd)
         if "ping -c" in text:
@@ -343,6 +378,12 @@ class Nodes:
 
 
 COMMANDS = ("the gate", "run", "test <lab>")
+
+
+def leave_mark(topo, fault=None):
+    """The lab's mark as a stand-in `up` leaves it, for nodes whose identities are Nodes'."""
+    (CM.LABS_DIR / (topo["name"] + ".lab-mark.json")).write_text(json.dumps(
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in topo["nodes"]}, "fault": fault}), encoding="utf-8")
 
 
 def lab_command(command, topo, up_says=None, nodes=None, **asked):
@@ -361,6 +402,7 @@ def lab_command(command, topo, up_says=None, nodes=None, **asked):
             lab.mkdir(parents=True, exist_ok=True)
             resolved = E.resolve_topology(yaml.safe_load(f.read_text(encoding="utf-8")), topo_path=f)
             (lab / "topology.resolved.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
+            leave_mark(resolved)
 
         ns = dict(dict(scenario=None, all_scenarios=False, keep_going=False, name=None, kind=None, tag=None, json=False,
                        candidate_config=None, verbose=False, list_scenarios=False, scenario_verbose=False), **asked)
@@ -409,6 +451,7 @@ def replay(record, topo, verify=False, nodes=None):
             t = yaml.safe_load(Path(ns.topology).read_text(encoding="utf-8"))
             A.lab_dir(t["name"]).mkdir(parents=True)
             (A.lab_dir(t["name"]) / "topology.resolved.yaml").write_text(yaml.safe_dump(t, sort_keys=False), encoding="utf-8")
+            leave_mark(t)
 
         out, code = io.StringIO(), 0
         pairs = [(m, n, v) for m in (cassian, E) for n, v in (
@@ -481,7 +524,7 @@ def fault_topo(steps, expect="fail", last=False):
     """HOSTS with the check that h1 reaches h2 under `expect`, a scenario `breaks` with `steps`, and a scenario `asks` that runs
     the check: after `breaks`, or before it (`last`)."""
     def edit(t):
-        t["tests"] = [dict(t["tests"][0], expect=expect)]
+        t["tests"] = [dict(t["tests"][0], expect=expect, **({"timeout_s": 1} if expect == "pass" else {}))]
         t["scenarios"] = [{"id": "breaks", "steps": steps}, {"id": "asks", "steps": [{"run": "there"}]}][::-1 if last else 1]
     return hosts_with(edit)
 
@@ -661,6 +704,327 @@ def leg_replay():
         check("REPLAY of an older record over a fault%s: exit 2, U-10's text with a replay's way out, nothing brought up"
               % (", --verify-results" if verify else ""),
               r["code"] == 2 and after_fault_text("packet_loss", AGAIN) in r["text"] and not r["calls"], (r["code"], r["calls"], r["text"][-400:]))
+
+
+class Machine(Nodes):
+    """Containerlab and the container runtime, constructed. `ids`: the containers that are there, by name, and their identities.
+    `deploys`: whether a deploy makes new containers, or the nodes it makes them for. `log`: what was done, in order."""
+    def __init__(self, tmp):
+        self.tmp, self.ids, self.made, self.deploys, self.log, self.faulted = tmp, {}, 0, True, [], []
+        self.provisioning = None  # what the provisioning raises
+
+    def containerlab(self, cmd, *_a, **_k):
+        t = yaml.safe_load(Path(cmd[4]).read_text(encoding="utf-8"))
+        names = {n: "clab-%s-%s" % (t["name"], n) for n in t["topology"]["nodes"]}
+        self.log.append(cmd[2])
+        if cmd[2] == "destroy":
+            for name in names.values():
+                self.ids.pop(name, None)
+        elif self.deploys:
+            self.made += 1
+            self.faulted = []
+            self.ids.update({name: "%s@%d" % (name, self.made) for n, name in names.items() if self.deploys is True or n in self.deploys})
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def tool(self, cmd, *_a, **_k):
+        if cmd[:3] == ["sudo", "rm", "-rf"] and Path(cmd[3]).is_relative_to(self.tmp):
+            shutil.rmtree(cmd[3], ignore_errors=True)
+        there = cmd[0] != "docker" or cmd[-1] in self.ids
+        return subprocess.CompletedProcess(cmd, 0 if there else 1, "true\n" if there else "", "")
+
+    def provision(self, *_a, **_k):
+        self.log.append("provision")
+        if self.provisioning:
+            raise SystemExit(self.provisioning)
+
+    def is_running(self, lab, node):
+        return "clab-%s-%s" % (lab, node) in self.ids
+
+    def exists_id(self, node_id):
+        return node_id in self.ids
+
+    def container_id(self, lab, node):
+        return self.ids["clab-%s-%s" % (lab, node)]
+
+    def substrate_exec(self, lab, _node, cmd, **_k):
+        self.log.append(" ".join(cmd))
+        if "show" not in cmd:
+            self.faulted.append((" ".join(cmd), self.mark(lab)["fault"]))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def exec(self, lab, node, cmd, **k):
+        text = " ".join(str(c) for c in cmd)
+        self.log.append(text)
+        if "blackhole" in text:
+            self.faulted.append((text, self.mark(lab)["fault"]))
+        elif "ping -c" in text and self.faulted:
+            return subprocess.CompletedProcess(cmd, 1, "2 packets transmitted, 0 received\n", "")
+        return super().exec(lab, node, cmd, **k)
+
+    def path(self, lab=None):
+        return self.tmp / "labs" / ((lab or LAB) + ".lab-mark.json")
+
+    def mark(self, lab=None):
+        return json.loads(self.path(lab).read_text(encoding="utf-8")) if self.path(lab).is_file() else {"fault": "no mark"}
+
+    def cassian(self, fn, **ns):
+        """One command through the engine's own function: {code, text, did: what it did}."""
+        out, code, at = io.StringIO(), 0, len(self.log)
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            CM.LAST_ERROR_MSG = ""  # as in a new process
+            try:
+                fn(argparse.Namespace(**ns))
+            except SystemExit as e:
+                code = e.code
+            except Exception as e:  # nothing may escape a command: no exit code is this text
+                code = "%s escaped: %s" % (type(e).__name__, e)
+        return {"code": code, "text": out.getvalue(), "did": self.log[at:]}
+
+    def up(self, **k):
+        return self.cassian(E.cmd_up, topology=str(self.tmp / "topo.yaml"), reconfigure=k.get("reconfigure", False))
+
+    def test(self, lab=LAB, **asked):
+        return self.cassian(E.cmd_test, **dict(dict(
+            lab=lab, scenario=None, all_scenarios=False, keep_going=False, name=None, kind=None, tag=None, json=False, verbose=False,
+            candidate_config=None, list_scenarios=False, scenario_verbose=False), **asked))
+
+    def run(self, *flags, **asked):
+        return self.cassian(E.cmd_run, topology=str(self.tmp / "topo.yaml"), no_collect=False, no_test=False, capture_config=False,
+                            **dict(dict(scenario=None, all_scenarios=False), **asked), **{k: k in flags for k in FLAGS})
+
+    def record(self, lab=None):
+        f = A.lab_dir(lab or LAB) / "results.json"
+        return json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+
+    def files(self):
+        return {str(f.relative_to(self.tmp)): f.read_bytes() for f in sorted(self.tmp.rglob("*")) if f.is_file()}
+
+
+@contextlib.contextmanager
+def machine(topo):
+    """A workspace with `topo` in topo.yaml, where the engine's own commands run over a Machine."""
+    provisioning = ("configure_hosts_from_topology", "configure_nftfw_from_topology", "configure_nftfw_routes_from_topology",
+                    "configure_frr_interfaces_from_topology", "_provision_nos_providers", "evpn_leaf_setup_vxlan_from_topology")
+    with workspace() as tmp:
+        (tmp / "topo.yaml").write_text(yaml.safe_dump(topo, sort_keys=False), encoding="utf-8")
+        m = Machine(tmp)
+        pairs = [(E, "_run_containerlab", m.containerlab), (E, "run", m.tool), (TR, "LABS_DIR", tmp / "labs")]
+        pairs += [(E, n, m.provision if n == provisioning[0] else lambda *_a, **_k: None) for n in provisioning]
+        pairs += [(o, n, v) for o in (cassian, E) for n, v in (
+            ("get_runtime", lambda _t=None: m), ("verify_lab_ready", lambda *_a, **_k: None), ("cmd_collect", lambda _ns: None)) if hasattr(o, n)]
+        with patched(pairs):
+            yield m
+
+
+REBUILD = "Valid: rebuild the lab with `cassian up <topology.yaml> --reconfigure`, then run again.\n"
+AT = "labs/%s.lab-mark.json" % LAB
+TOUCHED = ("ERROR: lab '" + LAB + "': scenario '%s' injected a fault (%s) on this deployment. Why: a verdict may not rest on a lab that a "
+           "fault has touched, restored or not. " + REBUILD)
+NO_MARK = {
+    "missing": "ERROR: lab '%s': the lab's mark is missing (%s). Why: the lab was brought up by an older version, or the file was "
+               "removed, so it is not known whether a fault was injected. %s" % (LAB, AT, REBUILD),
+    "unreadable": "ERROR: lab '%s': the lab's mark cannot be read (%s). Why: it is not known whether a fault was injected. %s" % (LAB, AT, REBUILD),
+    "another": "ERROR: lab '" + LAB + "': the lab's mark belongs to another deployment (" + AT + "; node '%s' is not the one it names). "
+               "Why: it is not known whether a fault was injected into this one. " + REBUILD,
+}
+
+
+def refused(m, r, before, text):
+    """Whether a command on a kept lab was refused with `text`, and did nothing: no read of a node, no file changed."""
+    return r["code"] == 2 and r["text"].count("ERROR:") == 1 and text in r["text"] and not r["did"] and m.files() == before
+
+
+def leg_mark_kept():
+    for fault, (spec, undo) in FAULTS.items():
+        for expect in ("fail", "pass"):
+            topo = fault_topo([{"fault": {fault: spec}}] + ([{"fault": undo}] if undo else []), expect)
+            with machine(topo) as m:
+                name, text = "%s, expect: %s" % (fault, expect), TOUCHED % ("breaks", fault)
+                ups, first = m.up(), m.test(scenario="breaks")
+                check("MARK-KEPT %s: `up`, then the scenario with the fault: exit 0, and the mark named the fault before it was applied" % name,
+                      (ups["code"], first["code"]) == (0, 0) and m.faulted
+                      and all(seen == {"scenario": "breaks", "action": fault} for _what, seen in m.faulted), (ups, first["code"], m.faulted))
+                before = m.files()
+                for what, again in (("a scenario", lambda: m.test(scenario="asks")), ("the declared tests", m.test),
+                                    ("the declared tests, once more", m.test), ("the same scenario", lambda: m.test(scenario="breaks"))):
+                    r = again()
+                    check("MARK-KEPT %s, then %s: exit 2, U-11's text, nothing read and no file changed" % (name, what),
+                          refused(m, r, before, text), (r, set(before.items()) ^ set(m.files().items())))
+                ids = dict(m.ids)
+                r = m.run("keep")
+                check("MARK-KEPT %s, then `run --keep`: exit 2, U-11's text, and the lab is as it was" % name,
+                      r["code"] == 2 and text in r["text"] and not r["did"] and m.ids == ids and "Lab lifecycle: RETAINED" in r["text"], r)
+                m.deploys = False
+                m.up()
+                r, m.deploys = m.test(), True
+                check("MARK-KEPT %s, then an `up` that deploys nothing: still refused" % name, r["code"] == 2 and text in r["text"], (r, m.mark()))
+                built, want = m.up(reconfigure=True), 1 if expect == "fail" else 0
+                r = m.test(scenario="asks")
+                s2 = m.test()
+                check("MARK-KEPT %s, then `up --reconfigure`: the scenario and the declared tests are judged, exit %d" % (name, want),
+                      (built["code"], r["code"], s2["code"]) == (0, want, want), (built, r["code"], s2["code"], r["text"][-300:]))
+    two = fault_topo([{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}, {"fault": {"latency": FAULTS["latency"][0]}}])
+    with machine(two) as m:
+        m.up()
+        m.test(scenario="breaks")
+        check("MARK-KEPT two faults in one scenario: the mark keeps the first one's name",
+              [seen for _w, seen in m.faulted] == [{"scenario": "breaks", "action": "packet_loss"}] * 2, m.faulted)
+    with machine(fault_topo([{"fault": FAULTS["link_down"][1]}], "pass")) as m:
+        m.up()
+        r = m.test(scenario="breaks")
+        check("MARK-KEPT control: a scenario that only brings a link up is no fault: the mark names none, and the lab is judged after it",
+              r["code"] == 0 and [seen for _w, seen in m.faulted] == [None] * 2 and m.mark() == dict(m.mark(), fault=None)
+              and m.test()["code"] != 2, (r, m.mark(), m.faulted))
+    topo = topo_with(lambda t: t["scenarios"].insert(0, {"id": "breaks", "steps": [{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]}))
+    with machine(topo) as m:
+        cand = m.tmp / "candidate" / "frr"
+        cand.mkdir(parents=True)
+        (cand / "r1.conf").write_text("hostname r1\n", encoding="utf-8")
+        m.up()
+        m.test(scenario="breaks")
+        before, r = m.files(), m.test(candidate_config=str(cand.parent))
+        check("MARK-KEPT with a candidate: refused before the candidate is applied", refused(m, r, before, TOUCHED % ("breaks", "packet_loss")), r)
+
+
+def leg_mark_state():
+    topo = fault_topo([{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}])
+    good = {"schema": 1, "fault": None}
+
+    def put(**change):
+        return lambda m: m.path().write_text(json.dumps(dict(dict(good, deployment={n: m.container_id(LAB, n) for n in ("h1", "h2")}), **change)))
+
+    def without(key):
+        return lambda m: m.path().write_text(json.dumps({k: v for k, v in m.mark().items() if k != key}))
+
+    def a_folder(m):
+        m.path().unlink()
+        m.path().mkdir()
+    cases = [("deleted", lambda m: m.path().unlink(), NO_MARK["missing"])]
+    cases += [("unreadable: " + word, edit, NO_MARK["unreadable"]) for word, edit in (
+        ("empty", lambda m: m.path().write_text("")), ("half of it", lambda m: m.path().write_text(m.path().read_text()[:20])),
+        ("no text", lambda m: m.path().write_bytes(b"\xff\xfe\x00")), ("a folder", a_folder), ("a list", lambda m: m.path().write_text("[]")),
+        ("another schema", put(schema=2)), ("the schema as text", put(schema="1")), ("the schema as true", put(schema=True)),
+        ("no schema", without("schema")), ("no fault key", without("fault")), ("no deployment", without("deployment")), ("a key more", put(more=1)),
+        ("a fault as text", put(fault="packet_loss")), ("a fault without its action", put(fault={"scenario": "breaks"})),
+        ("an empty fault", put(fault={})), ("an empty deployment", put(deployment={})), ("an identity that is no text", put(deployment={"h1": 1, "h2": 2})))]
+    cases += [("another deployment: " + word, edit, NO_MARK["another"] % node) for word, node, edit in (
+        ("one node's container was replaced", "h2", lambda m: m.ids.update({"clab-%s-h2" % LAB: "another"})),
+        ("all were, outside Cassian Gate", "h1", lambda m: m.ids.update({k: "another" for k in m.ids})),
+        ("and it names a fault", "h1", lambda m: put(fault={"scenario": "x", "action": "y"}, deployment={"h1": "a", "h2": "b"})(m)),
+        ("it lacks a node", "h2", put(deployment={"h1": "clab-%s-h1@1" % LAB})),
+        ("it names a node more", "h0", lambda m: put(deployment=dict(m.mark()["deployment"], h0="x"))(m)))]
+    for label, edit, text in cases:
+        with machine(topo) as m:
+            m.up()
+            if not m.path().is_file():
+                check("MARK-STATE %s: `up` leaves a mark" % label, False)
+                continue
+            edit(m)
+            before = m.files()
+            for what, asked in (("the declared tests", {}), ("a scenario", dict(scenario="asks"))):
+                r = m.test(**asked)
+                check("MARK-STATE %s, %s: exit 2, the text that says which it is, nothing read, and the mark not repaired" % (label, what),
+                      refused(m, r, before, text), (r, set(before) ^ set(m.files())))
+    with machine(topo) as m:
+        m.up()
+        m.ids.clear()
+        if m.path().is_file():
+            m.path().unlink()
+        r = m.test()
+        check("MARK-STATE control: a lab whose containers are gone, with no mark: today's record and exit 1 (PB-17)",
+              r["code"] == 1 and "h1 is not running" in r["text"] and [t["name"] for t in m.record()["tests"]] == ["prereq:node-running"], r)
+
+
+def leg_mark_write():
+    lost = [{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]
+    topo = fault_topo(lost, "pass")
+
+    def canonical(ids, fault=None):
+        return (json.dumps({"schema": 1, "deployment": ids, "fault": fault}, indent=2, sort_keys=True) + "\n").encode()
+    with machine(topo) as m:
+        r = m.up()
+        check("MARK-WRITE `up`: the mark, byte for byte as §7.2 has it, after the deploy and before the provisioning",
+              r["code"] == 0 and m.path().is_file() and m.path().read_bytes() == canonical({n: "clab-%s-%s@1" % (LAB, n) for n in ("h1", "h2")}), m.mark())
+        m.deploys = {"h1"}
+        before = m.path().read_bytes() if m.path().is_file() else b""
+        m.up()
+        r = m.test()
+        check("MARK-WRITE an `up` that replaces one node of two writes no mark, and the lab is refused",
+              m.path().is_file() and m.path().read_bytes() == before and r["code"] == 2 and NO_MARK["another"] % "h1" in r["text"], (r, m.mark()))
+    with machine(topo) as m:
+        m.provisioning = 2
+        r, m.provisioning = m.up(), None
+        check("MARK-WRITE an `up` whose provisioning fails: the lab has its mark, and can be tested",
+              (r["code"], m.test()["code"]) == (2, 0) and m.mark().get("fault", 0) is None, (r, m.mark()))
+    real = E.write_json_canonical
+
+    def no_space(when):
+        def write(path, obj):
+            if str(path).endswith(".lab-mark.json.new") and when(obj):
+                Path(path).write_text("{", encoding="utf-8")  # what a write that fails half-way leaves
+                raise OSError(28, "No space left on device", str(path))
+            real(path, obj)
+        return patched([(E, "write_json_canonical", write)])
+    failed = ("ERROR: lab '%s': the lab's mark could not be written (%s: No space left on device). Why: a later run could not know whether a "
+              "fault was injected. Valid: make labs/ writable, rebuild the lab with `cassian up <topology.yaml> --reconfigure`, then run "
+              "again.\n" % (LAB, AT))
+    for what, go in (("`up`", lambda m: m.up()), ("the gate", lambda m: m.test(lab=str(m.tmp / "topo.yaml"))), ("`run`", lambda m: m.run())):
+        with machine(topo) as m, no_space(lambda obj: True):
+            r = go(m)
+            check("MARK-WRITE %s cannot write the mark: exit 1, the text names the file, nothing is provisioned and nothing runs" % what,
+                  r["code"] == 1 and failed in r["text"] and "deploy" in r["did"] and "provision" not in r["did"]
+                  and not m.path().exists(), r)
+    why = ("fault packet_loss not applied: the lab's mark could not be written (%s: No space left on device). Why: a later run could not know "
+           "that this lab was touched. Valid: make labs/ writable, rebuild the lab, then run again." % AT)
+    for keep_going in (False, True):
+        with machine(fault_topo(lost + [{"run": "there"}], "pass")) as m:
+            m.up()
+            before = m.path().read_bytes() if m.path().is_file() else b""
+            with no_space(lambda obj: obj["fault"]):
+                r = m.test(scenario="breaks", keep_going=keep_going)
+            steps = [x for s in m.record().get("scenarios", []) for x in s["steps"]]
+            check("MARK-WRITE a fault whose mark cannot be written%s: not applied, the scenario fails, exit 1, with U-13's text"
+                  % (", --keep-going" if keep_going else ""),
+                  r["code"] == 1 and not m.faulted and [(x["type"], x["verdict"]) for x in steps] == [("fault", "fail"), ("run", "pass")][:1 + keep_going]
+                  and steps[0]["error"] == why and str(m.tmp) not in json.dumps(steps), (r["code"], m.faulted, steps, r["text"][-300:]))
+            check("MARK-WRITE and the mark is what it was, so the lab, which no fault touched, is judged: exit 0",
+                  before and m.path().read_bytes() == before and m.test()["code"] == 0, m.mark())
+
+
+def leg_mark_nowhere():
+    lost = [{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]
+    topo = fault_topo(lost, "pass", last=True)
+
+    def told(folder, m):
+        return [str(f.relative_to(m.tmp)) for f in sorted(folder.rglob("*")) if f.is_file()
+                and ("lab-mark" in f.name or b"lab-mark" in f.read_bytes() or b"@1" in f.read_bytes() or b"@2" in f.read_bytes())]
+    with machine(topo) as m:
+        r = m.test(lab=str(m.tmp / "topo.yaml"), all_scenarios=True)
+        check("MARK-NOWHERE the gate, a fault last: exit 0; the mark names the fault, and nothing in the lab's folder names the mark or an identity",
+              r["code"] == 0 and m.mark()["fault"] == {"scenario": "breaks", "action": "packet_loss"} and m.record()
+              and not told(A.lab_dir(LAB), m), (r["code"], m.mark(), told(A.lab_dir(LAB), m)))
+    with machine(topo) as m:
+        r = m.test(lab=None, two_run=True, two_run_topology=str(m.tmp / "topo.yaml"), two_run_baseline_topology=str(m.tmp / "topo.yaml"),
+                   all_scenarios=True)
+        bundle = A.lab_dir(LAB) / "two_run"
+        marks = sorted(f.name for f in (m.tmp / "labs").glob("*.lab-mark.json"))
+        check("MARK-NOWHERE a two-run, a fault last in both halves: exit 0, a mark for each half beside its folder, and none in the bundle",
+              r["code"] == 0 and marks == ["%s-%s.lab-mark.json" % (LAB, h) for h in ("baseline", "change")]
+              and (bundle / "change" / "results.json").is_file() and not told(bundle, m), (r["code"], marks, told(bundle, m), r["text"][-400:]))
+    with machine(topo) as m:
+        m.test(lab=str(m.tmp / "topo.yaml"), scenario="asks")
+        m.path().unlink(missing_ok=True)
+        r = m.cassian(E.cmd_replay, artifacts=str(A.lab_dir(LAB)), gate=False, verbose=False, verify_results=False)
+        labs = [f.name[:-len(".lab-mark.json")] for f in (m.tmp / "labs").glob("*.lab-mark.json")]
+        check("MARK-NOWHERE a replay without --gate leaves a lab with its mark, which can be tested",
+              r["code"] == 0 and len(labs) == 1 and m.test(lab=labs[0])["code"] == 0, (r, labs))
+    readers = {}
+    for f in sorted((ROOT / "src").glob("cassian*.py")):
+        for d in ast.parse(f.read_text(encoding="utf-8")).body:
+            if isinstance(d, ast.FunctionDef) and any(getattr(n, "id", "") in ("_read_lab_mark_or_die", "_write_lab_mark", "_lab_mark_path") for n in ast.walk(d)):
+                readers.setdefault(f.name, set()).add(d.name)
+    check("MARK-NOWHERE only `cassian test` reads the mark; `up` and a fault write it", readers == {"cassian_engine.py": {
+        "_read_lab_mark_or_die", "_write_lab_mark", "_mark_fault_or_raise", "cmd_test", "cmd_up"}}, readers)
 
 
 VALID = "Valid scenario ids: fails by its test, fails by its wait, passes"
@@ -1081,12 +1445,105 @@ def leg_capture_wrong():
           (r["code"], r["record"].get("hard_failure")))
 
 
+def leg_hosted():
+    lab, down = "scen-iso-hosted", {"a": "h2", "a_if": "eth1", "b": "r1", "b_if": "eth2"}
+    breaks = {"id": "breaks", "steps": [{"fault": {"link_down": down}}, {"fault": {"link_up": down}}]}
+    asks = {"id": "asks", "steps": [{"run": "h1 reaches it"}]}
+
+    def topology(name, scenarios, **test):
+        f = work / (name + ".yaml")
+        f.write_text(yaml.safe_dump({
+            "name": name, "scenarios": scenarios,
+            "nodes": [{"name": "r1", "type": "frr"}, {"name": "h1", "type": "host", "ip": "10.0.1.10/24", "gw": "10.0.1.1"},
+                      {"name": "h2", "type": "host", "ip": "10.0.2.10/24", "gw": "10.0.2.1"}],
+            "links": [{"endpoints": ["h1:eth1", "r1:eth1"], "ipv4": ["10.0.1.10/24", "10.0.1.1/24"]},
+                      {"endpoints": ["h2:eth1", "r1:eth2"], "ipv4": ["10.0.2.10/24", "10.0.2.1/24"]}],
+            "tests": [dict(test, name="h1 reaches it", kind="ping", src="h1")]}, sort_keys=False), encoding="utf-8")
+        return str(f)
+
+    def cas(*argv):
+        r = subprocess.run([sys.executable, "-B", str(ROOT / "src" / "cassian.py"), *argv], cwd=ROOT, capture_output=True, text=True, timeout=600)
+        print("  $ cassian %s -> exit %d" % (" ".join(argv), r.returncode))
+        return r.returncode, r.stdout + r.stderr
+
+    def ids(name=lab):
+        got = {n: subprocess.run(["docker", "inspect", "-f", "{{.Id}}", "clab-%s-%s" % (name, n)], capture_output=True, text=True)
+               for n in ("h1", "h2", "r1")}
+        return {n: r.stdout.strip() for n, r in got.items() if r.returncode == 0}
+
+    def mark():
+        return json.loads(where.read_text(encoding="utf-8")) if where.is_file() else None
+
+    def results(name=lab):
+        f = ROOT / "labs" / ("clab-" + name) / "results.json"
+        return f.read_bytes() if f.is_file() else b"{}"
+
+    where = ROOT / "labs" / (lab + ".lab-mark.json")
+    own = lambda text: text.replace(LAB, lab)  # noqa: E731
+    touched = own(TOUCHED % ("breaks", "link_down"))
+    with tempfile.TemporaryDirectory(prefix="scen-iso-hosted-") as tmp:
+        work = Path(tmp)
+        topo = topology(lab, [breaks, asks], dst="h2", expect="fail")
+        try:
+            code, text = cas("test", topo, "--all-scenarios")
+            check("HOSTED the gate, a scenario after a fault: exit 2, U-10's text, no container", code == 2 and after_fault_text("link_down", FRESH) in text
+                  and not ids(), (code, text[-400:], ids()))
+            alone = [cas("test", topo, "--scenario", s) for s in ("breaks", "asks")]
+            check("HOSTED U-10's way out: each alone; the fault's scenario passes, and the must-not finds that h1 reaches h2",
+                  [c for c, _t in alone] == [0, 1] and "Scenario FAIL: asks" in alone[1][1], [(c, t[-300:]) for c, t in alone])
+            up = cas("up", topo, "--reconfigure")
+            first = ids()
+            check("HOSTED `up`: the mark holds the identities docker gives, and no fault",
+                  up[0] == 0 and len(first) == 3 and mark() == {"schema": 1, "deployment": first, "fault": None}, (up, first, mark()))
+            code, text = cas("test", lab, "--scenario", "breaks")
+            check("HOSTED the fault's scenario on the kept lab: exit 0, and the mark names the fault",
+                  code == 0 and (mark() or {}).get("fault") == {"scenario": "breaks", "action": "link_down"}, (code, mark(), text[-300:]))
+            before = results()
+            for argv in (("test", lab, "--scenario", "asks"), ("test", lab), ("run", topo, "--keep")):
+                code, text = cas(*argv)
+                check("HOSTED then `%s`: exit 2, U-11's text, the same containers and the same results.json" % " ".join(argv[::2] if argv[0] == "run" else argv),
+                      code == 2 and touched in text and ids() == first and results() == before, (code, text[-400:], ids() == first))
+            again = cas("up", topo)
+            same, (code, text) = ids() == first, cas("test", lab)
+            print("  measured: `up` without --reconfigure on a lab that is up: exit %d, the containers are %s" % (again[0], "the same" if same else "others"))
+            check("HOSTED an `up` without --reconfigure on it: the lab is refused as long as its containers are the same",
+                  code == 2 and touched in text if same else code == 1, (again[0], again[1][-300:], same, code, text[-300:]))
+            where.unlink(missing_ok=True)
+            code, text = cas("test", lab)
+            check("HOSTED the mark removed: exit 2, U-12's text", code == 2 and own(NO_MARK["missing"]) in text and mark() is None, (code, text[-400:]))
+            up, (code, text) = cas("up", topo, "--reconfigure"), cas("test", lab, "--scenario", "asks")
+            check("HOSTED U-11's and U-12's way out, `up --reconfigure`: other containers, and the must-not finds that h1 reaches h2",
+                  up[0] == 0 and not set(ids().values()) & set(first.values()) and code == 1 and "Scenario FAIL: asks" in text, (up[0], code, text[-300:]))
+            last = lab + "-last"
+            code, text = cas("test", topology(last, [asks, breaks], to="10.0.1.1", expect="pass"), "--all-scenarios")
+            bundle = ROOT / "labs" / ("clab-" + last)
+            told = [f.name for f in bundle.rglob("*") if f.is_file() and ("lab-mark" in f.name or b"lab-mark" in f.read_bytes())]
+            check("HOSTED the gate, all scenarios, the fault last: exit 0, both ran, and the bundle does not name the mark",
+                  code == 0 and [x["id"] for x in json.loads(results(last)).get("scenarios", [])] == ["asks", "breaks"] and not told, (code, told, text[-300:]))
+            code, text = cas("replay", str(bundle), "--gate", "--verify-results")
+            made = [d.name[len("clab-"):] for d in (ROOT / "labs").glob("clab-%s-replay-*" % last)]
+            check("HOSTED its replay with --gate --verify-results: exit 0, and both scenarios ran again",
+                  code == 0 and [[x["id"] for x in json.loads(results(n)).get("scenarios", [])] for n in made] == [["asks", "breaks"]], (code, made, text[-400:]))
+        finally:
+            for d in sorted((ROOT / "labs").glob("clab-%s*" % lab)):
+                cas("down", d.name[len("clab-"):])
+        check("HOSTED no container of these labs is left", not ids() and not ids(lab + "-last"), (ids(), ids(lab + "-last")))
+
+
+if sys.argv[1:] == ["--hosted"]:
+    leg_hosted()
+    print("RESULT: %s -- %d checks on a lab, %d failed%s" % ("RED" if _FAILED else "GREEN", _COUNT[0], len(_FAILED), ": " + "; ".join(_FAILED) if _FAILED else ""))
+    sys.exit(1 if _FAILED else 0)
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
 leg_after_fault()
 leg_two_run()
 leg_replay()
+leg_mark_kept()
+leg_mark_state()
+leg_mark_write()
+leg_mark_nowhere()
 leg_scen_fail()
 leg_scen_id()
 leg_scen_input()
@@ -1100,7 +1557,8 @@ if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
 print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); no run gives a verdict for a "
-      "scenario after a fault, on any path (REQ-PMR-23, -25, -26); a failed scenario exits 1 and "
+      "scenario after a fault, on any path (REQ-PMR-23, -25, -26), nor on a lab that a fault touched, or whose mark does not say "
+      "(REQ-PMR-24, -34a to -34c, -42); a failed scenario exits 1 and "
       "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28); a capture is "
       "taken on a host only, one at a time (REQ-PMR-19, -22), is filed under its own scenario (REQ-PMR-20), and is closed when that "
       "ends (REQ-PMR-21)." % _COUNT[0])

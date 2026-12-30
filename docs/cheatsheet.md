@@ -2446,6 +2446,17 @@ scenarios:
 
 ---
 
+## After a fault
+
+A verdict may not rest on what an earlier scenario left in the lab, whether the fault is undone or not. Every fault counts except `link_up` and `interface_up`, which only bring something back up.
+
+- with `--all-scenarios`, no scenario may come after one that injects a fault: the run is refused with exit code `2` before any lab is deployed. Run the scenarios one by one, each with `--scenario <id>`
+- on a kept lab, every later `cassian test <lab>` is refused with exit code `2` once a scenario has injected a fault, and so is `cassian run <topology.yaml> --keep` on a lab that is up. Rebuild the lab with `cassian up <topology.yaml> --reconfigure`
+- `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. A lab where it is missing, cannot be read or belongs to another deployment is refused until it is rebuilt. A lab that an older version brought up has none
+- if that file cannot be written, `cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the terminal may cut it, or name only the step
+
+---
+
 ## Step Types
 
 Currently implemented scenario step types:

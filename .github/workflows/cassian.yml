@@ -1410,6 +1410,16 @@ jobs:
         run: |
           python tests/scenario_isolation_proof.py
 
+      # PO-11's leg on a lab: two hosts and an FRR router, brought up and taken down by the proof itself.
+      - name: Scenario isolation, hosted FRR lab — scenario_isolation_proof.py --hosted (Phase 2 pre-main repairs)
+        if: success() || failure()
+        shell: bash
+        env:
+          PYTHONUNBUFFERED: "1"
+          PYTHONPATH: src
+        run: |
+          python tests/scenario_isolation_proof.py --hosted
+
       # The prefix rule: one definition, 14 places, every command that reads a topology (REQ-PMR-1 to -5; PO-1, PO-2).
       - name: Canonical prefixes, lab-free — prefix_canonical_rejection_proof.py (Phase 2 pre-main repairs)
         if: success() || failure()

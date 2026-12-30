@@ -425,6 +425,32 @@ PMR_TEXTS = (
     ("cheat", "D-9, --all-scenarios",
      "\n\nA topology in which a scenario comes after one that injects a fault is refused here. Run its scenarios one by one, "
      "each with `--scenario <scenario-id>`.\n"),
+    ("cli", "D-14, a kept lab after a fault, and its mark",
+     "\n  A kept lab gives no further verdict once a scenario has injected a fault, whether the fault is undone or "
+     "not. Every later `cassian test <lab>` is refused with exit code `2`, and so is `cassian run <topology.yaml> "
+     "--keep` on a lab that is up, until you rebuild the lab with `cassian up <topology.yaml> --reconfigure`.  \n  The "
+     "file `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. `cassian up` "
+     "writes it after a deploy. A lab where it is missing, cannot be read or belongs to another deployment is refused "
+     "in the same way; a lab that an older version brought up has none. Do not edit it. If it cannot be written, "
+     "`cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole "
+     "reason is in `results.json`; the terminal may cut it, or name only the step.\n"),
+    ("cheat", "D-14, after a fault",
+     "\n## After a fault\n\nA verdict may not rest on what an earlier scenario left in the lab, whether the fault is "
+     "undone or not. Every fault counts except `link_up` and `interface_up`, which only bring something back up.\n\n- "
+     "with `--all-scenarios`, no scenario may come after one that injects a fault: the run is refused with exit code "
+     "`2` before any lab is deployed. Run the scenarios one by one, each with `--scenario <id>`\n- on a kept lab, "
+     "every later `cassian test <lab>` is refused with exit code `2` once a scenario has injected a fault, and so is "
+     "`cassian run <topology.yaml> --keep` on a lab that is up. Rebuild the lab with `cassian up <topology.yaml> "
+     "--reconfigure`\n- `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. "
+     "A lab where it is missing, cannot be read or belongs to another deployment is refused until it is rebuilt. A lab "
+     "that an older version brought up has none\n- if that file cannot be written, `cassian up` fails with exit code "
+     "`1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the "
+     "terminal may cut it, or name only the step\n"),
+    ("schema1", "D-14, what undoing a fault does not do",
+     "\n* restoration should be explicit\n* undoing a fault does not make the lab safe for what comes after it: with "
+     "`--all-scenarios`, a scenario after one that injects a fault is refused with exit code `2`, and a kept lab gives "
+     "no further verdict until you rebuild it with `cassian up <topology.yaml> --reconfigure`. `link_up` and "
+     "`interface_up` inject no fault\n"),
     ("cli", "D-10, the redirect", "`, which\nis NOS-agnostic. On a vm-runtime node it does not offer\n"),
     ("cheat", "D-10, the redirect", "\nOn a container node it redirects you to `cassian exec` (NOS-agnostic).\n"),
     ("cheat", "D-15, the record of a failed send",
@@ -1321,7 +1347,8 @@ def main():
     check("P8-S13 the configuration generated with it equals the one without it", with_own == without,
           "with %s / without %s" % (json.dumps(with_own, sort_keys=True)[:160],
                                     json.dumps(without, sort_keys=True)[:160]))
-    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme, "schema": SCHEMA.read_text(encoding="utf-8")}
+    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme, "schema": SCHEMA.read_text(encoding="utf-8"),
+            "schema1": (REPO / "docs" / "topology-schema-v1.md").read_text(encoding="utf-8")}
     bad = text_problems(docs)
     check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
           not bad, "; ".join(bad))

@@ -660,6 +660,12 @@ class Container:
     def node_id(self, lab, node):
         return "clab-%s-%s" % (lab, node)
 
+    def exists_id(self, _node_id):
+        return True
+
+    def container_id(self, _lab, node):
+        return "id-" + node
+
     def is_running(self, *_a):
         return True
 
@@ -697,6 +703,9 @@ def run_send(ends, files=("sonic/s1.json",)):
                                                                                          apply=apply))
     rt, saved = VM.VmRuntime(Container(ends)), {m: m.LABS_DIR for m in (CM, A, RCT, E)}
     E._bind_workspace_labs_dir(work)
+    (work / "labs").mkdir()
+    (work / "labs" / "p2-send.lab-mark.json").write_text(json.dumps(  # the lab's mark, as `up` leaves it
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in SEND_TOPO["nodes"]}, "fault": None}), encoding="utf-8")
     try:
         with patched(E, "topo_path_for_lab", lambda _lab: topo_file), patched(E, "get_runtime", lambda *_a, **_k: rt), \
                 patched(E, "verify_lab_ready", lambda *_a, **_k: None), patched(E, "NOS_PROVIDERS", reg), \

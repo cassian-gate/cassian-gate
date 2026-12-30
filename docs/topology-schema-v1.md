@@ -413,6 +413,7 @@ Allowed step types:
 * **1 fault step → 1 fault event**
 * no hidden remediation
 * restoration should be explicit
+* undoing a fault does not make the lab safe for what comes after it: with `--all-scenarios`, a scenario after one that injects a fault is refused with exit code `2`, and a kept lab gives no further verdict until you rebuild it with `cassian up <topology.yaml> --reconfigure`. `link_up` and `interface_up` inject no fault
 
 ---
 

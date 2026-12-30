@@ -195,7 +195,9 @@ Notes:
 **Purpose:** Run declared tests and scenarios. The single positional argument accepts **two forms** with distinct semantics, selected by whether the value is a topology file path:
 
 * **`cassian test <topology.yaml>` (gate mode)** — when the positional ends in `.yaml`/`.yml`, runs an **authoritative clean-state gate** (`up → test → down`) using the topology name (or filename stem). This is the authoritative gate path.
-* **`cassian test <lab>` (lab-test mode)** — when the positional is a lab name, runs the declared tests and scenarios against an **existing** `labs/clab-<lab>/` artifact set (no deploy/teardown). This does not perform the clean-state gate cycle.
+* **`cassian test <lab>` (lab-test mode)** — when the positional is a lab name, runs the declared tests and scenarios against an **existing** `labs/clab-<lab>/` artifact set (no deploy/teardown). This does not perform the clean-state gate cycle.  
+  A kept lab gives no further verdict once a scenario has injected a fault, whether the fault is undone or not. Every later `cassian test <lab>` is refused with exit code `2`, and so is `cassian run <topology.yaml> --keep` on a lab that is up, until you rebuild the lab with `cassian up <topology.yaml> --reconfigure`.  
+  The file `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. `cassian up` writes it after a deploy. A lab where it is missing, cannot be read or belongs to another deployment is refused in the same way; a lab that an older version brought up has none. Do not edit it. If it cannot be written, `cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the terminal may cut it, or name only the step.
 
 **Authority:** Gate mode (`<topology.yaml>`) is the authoritative clean-state gate (`up → test → down`); lab-test mode (`<lab>`) runs tests against pre-existing lab artifacts. The contract remains binding in both.
 
