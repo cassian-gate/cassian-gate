@@ -3480,7 +3480,10 @@ def cmd_run(args: argparse.Namespace) -> None:
                 or last_msg.startswith("invalid yaml:")
                 or last_msg.startswith("coverage:")
                 or last_msg.startswith("schema:")
-                or last_msg.startswith("scenario ")
+                # A scenario that failed is a failed run, 1, as the record says (REQ-PMR-43). A scenario that is wrong in the
+                # file is an input error, 2, as at the gate, whichever of these words its refusal begins with (PMR-S6-R2).
+                or (last_msg.startswith(("scenario ", "scenarios:", "scenarios[", "error: scenario '"))
+                    and not last_msg.startswith("scenario fail:"))
             ):
                 code = 2
         raise SystemExit(code)
@@ -4529,12 +4532,15 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             err_msg_l = err_msg.lower()
 
+            # A scenario that failed ("Scenario FAIL: <id>") is a failed run, 1, not an input error (REQ-PMR-43).
+            is_scenario_input = err_msg_l.startswith("scenario ") and not err_msg_l.startswith("scenario fail:")
+
             if exit_code == 1 and (
                 err_msg_l.startswith("topology invalid:")
                 or err_msg_l.startswith("invalid yaml:")
                 or err_msg_l.startswith("coverage:")
                 or err_msg_l.startswith("schema:")
-                or err_msg_l.startswith("scenario ")
+                or is_scenario_input
             ):
                 exit_code = 2
 
@@ -4551,7 +4557,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 or err_msg_l.startswith("topology invalid:")
                 or err_msg_l.startswith("coverage:")
                 or err_msg_l.startswith("schema:")
-                or err_msg_l.startswith("scenario ")
+                or is_scenario_input
             )
 
             should_emit_hard_failure = (

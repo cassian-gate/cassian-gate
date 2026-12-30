@@ -2910,17 +2910,22 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         want_set = set(want_list)
 
         missing = sorted(want_set - available_set)
+        # An id that the topology does not have is an input error, 2, on every command (PMR-S1-R2; for the last refusal of
+        # this function, PMR-S6-R1).
         if missing:
             if not available_ids:
                 die(
-                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})"
+                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})",
+                    code=2,
                 )
             if len(missing) == 1:
                 die(
-                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}"
+                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}",
+                    code=2,
                 )
             die(
-                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}"
+                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}",
+                code=2,
             )
 
         scenarios = [s for s in scenarios_all if str(s.get("id", "")).strip() in want_set]
@@ -2968,7 +2973,7 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         missing = [sid for sid in (str(x) for x in scenario_ids) if sid not in topo_ids]
         if missing:
             missing_sorted = ", ".join(sorted(missing))
-            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}")
+            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}", code=2)
 
 def _fmt_dur_s(dur_ms: object) -> str:
     try:

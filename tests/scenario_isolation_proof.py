@@ -27,19 +27,37 @@ LEGS (PO-11's part for REQ-PMR-27; row BL-P2-4.5c-339)
   RUN-CONTROL  A run that succeeds destroys its lab, and keeps it with --keep; a run whose test or deploy fails at exit 1
                keeps it; --keep on a lab that is up deploys nothing and tests it; a resolved file is not resolved again.
 
+LEGS (PO-20; REQ-PMR-43, row BL-P2-4.5c-362; PMR-S1-R2, PMR-S6-R1, PMR-S6-R2). Here the engine's own cmd_test runs too,
+on the gate, in `cassian run` and as `cassian test <lab>`; the stand-ins are `up`, `down`, `collect` and the nodes' answers.
+  SCEN-FAIL    A scenario that fails, by its test and by its wait, alone, among all of them, and with --keep-going: the
+               process exits 1, and so say its `EXIT:` line and results.json. Control: a scenario that passes gives 0.
+  SCEN-ID      A --scenario id that the topology does not have: exit 2 with the refusal's own text, where the topology has
+               other scenarios, where it has none, and where the ids differ only by spaces, on the command line or in the
+               file. `cassian run` keeps the lab it brought up and says so. Control: --all-scenarios on a topology without
+               scenarios stays at 1, with its record.
+  SCEN-INPUT   A scenario that is wrong in the file: exit 2 on the gate and in `cassian run`, before `up`. The six refusals
+               that ended `cassian run` at 1, and two that did not. Every first word that a refusal of validate_scenarios
+               can have is read from its code and planted, so a new refusal in other words, with no code of its own, is red.
+
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
-mutations and their outcomes are in the message of the commit that landed the legs.
+mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID and SCEN-INPUT are red
+on cassian-gate fbf3dd5.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
-inside `up` after the input was judged valid (an image that is missing, a deploy that fails), is RUN-STAGE's.
+inside `up` after the input was judged valid (an image that is missing, a deploy that fails), is RUN-STAGE's. SCEN-FAIL
+fails a scenario by a ping test and by a ping wait: another step that fails ends the run by the same line of the engine, and
+is not driven here. A two-run judges its halves by their records, not by these exit codes, and is not driven either.
 
 Run:  python3 tests/scenario_isolation_proof.py      Exit 0 = GREEN, 1 = RED.
 """
 import argparse
+import ast
 import contextlib
 import copy
+import inspect
 import io
+import json
 import subprocess
 import sys
 import tempfile
@@ -55,6 +73,7 @@ import cassian_artifacts as A  # noqa: E402
 import cassian_common as CM  # noqa: E402
 import cassian_engine as E  # noqa: E402
 import cassian_runtime_container as RCT  # noqa: E402
+import cassian_tests as T  # noqa: E402
 
 _FAILED, _COUNT = [], [0]
 
@@ -230,12 +249,214 @@ def leg_run_control():
           and r["lifecycle"] == ["RETAINED"], (r["code"], r["calls"], r["lifecycle"]))
 
 
+HOSTS = {
+    "name": LAB,
+    "nodes": [{"name": "h1", "type": "host", "ip": "10.0.1.10/24", "gw": "10.0.1.1"},
+              {"name": "h2", "type": "host", "ip": "10.0.1.11/24", "gw": "10.0.1.1"}],
+    "links": [{"endpoints": ["h1:eth1", "h2:eth1"]}],
+    "tests": [{"name": "there", "kind": "ping", "src": "h1", "dst": "h2", "expect": "pass"},
+              {"name": "not there", "kind": "ping", "src": "h1", "to": "10.0.1.99", "expect": "pass", "timeout_s": 1}],
+    "scenarios": [{"id": "passes", "steps": [{"run": "there"}]},
+                  {"id": "fails by its test", "steps": [{"run": "not there"}]},
+                  {"id": "fails by its wait", "steps": [{"wait_for": {"type": "ping", "from": "h1", "to": "10.0.1.99",
+                                                                     "expect": "pass", "timeout": 1, "interval_s": 1}}]}],
+}
+
+
+def hosts_with(edit):
+    t = copy.deepcopy(HOSTS)
+    edit(t)
+    return t
+
+
+class Nodes:
+    """The nodes' answers, constructed: 10.0.1.99 answers no ping, every other address does, through the lab's own link."""
+    def is_running(self, *_a):
+        return True
+
+    def exec(self, _lab, _node, cmd, **_k):
+        text = " ".join(str(c) for c in cmd)
+        if "ping -c" in text:
+            gone = "10.0.1.99" in text
+            return subprocess.CompletedProcess(cmd, int(gone), "2 packets transmitted, %d received\n" % (0 if gone else 2), "")
+        if "addr show" in text:
+            return subprocess.CompletedProcess(cmd, 0, "2: eth1    inet 10.0.1.10/24 scope global eth1\n", "")
+        return subprocess.CompletedProcess(cmd, 0, "10.0.1.11 dev eth1 src 10.0.1.10\n", "")
+
+
+COMMANDS = ("the gate", "run", "test <lab>")
+
+
+def lab_command(command, topo, up_says=None, **asked):
+    """One of COMMANDS through the engine's own cmd_run and cmd_test, over Nodes. `up` writes the lab's resolved topology,
+    as the real one does, or stops at exit 1 with the text `up_says`; `up`, `down` and `collect` are written down. `asked`:
+    the command's options. Returns a dict."""
+    calls = []
+    with workspace() as tmp:
+        f, lab = tmp / "topo.yaml", A.lab_dir(LAB)
+        f.write_text(yaml.safe_dump(topo, sort_keys=False), encoding="utf-8")
+
+        def up(_ns):
+            calls.append("up")
+            if up_says:
+                CM.die(up_says)
+            lab.mkdir(parents=True, exist_ok=True)
+            resolved = E.resolve_topology(yaml.safe_load(f.read_text(encoding="utf-8")), topo_path=f)
+            (lab / "topology.resolved.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
+
+        ns = dict(dict(scenario=None, all_scenarios=False, keep_going=False, name=None, kind=None, tag=None, json=False,
+                       candidate_config=None, verbose=False, list_scenarios=False, scenario_verbose=False), **asked)
+        out, code = io.StringIO(), 0
+        pairs = [(m, n, v) for m in (cassian, E) for n, v in (
+            ("cmd_up", up), ("cmd_down", lambda _ns: calls.append("down")), ("cmd_collect", lambda _ns: calls.append("collect")),
+            ("get_runtime", lambda _t: Nodes()), ("verify_lab_ready", lambda *_a, **_k: None),
+            ("_run_containerlab", lambda *_a, **_k: calls.append("containerlab"))) if hasattr(m, n)]
+        with patched(pairs), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            if command == "test <lab>":
+                up(None)
+                calls.clear()
+            CM.LAST_ERROR_MSG = ""  # as in a new process
+            try:
+                if command == "run":
+                    E.cmd_run(argparse.Namespace(topology=str(f), scenario=ns["scenario"], all_scenarios=ns["all_scenarios"],
+                                                 no_collect=False, no_test=False, capture_config=False,
+                                                 **{k: bool(asked.get(k)) for k in FLAGS}))
+                else:
+                    E.cmd_test(argparse.Namespace(lab=str(f) if command == "the gate" else LAB, **ns))
+            except SystemExit as e:
+                code = e.code
+        rec, text = lab / "results.json", out.getvalue()
+        return {"code": code, "calls": calls, "text": text, "record": json.loads(rec.read_text()) if rec.is_file() else {},
+                "exit": [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("EXIT:")],
+                "lifecycle": [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("Lab lifecycle:")]}
+
+
+def said(r):
+    """What the run says its exit code is: its EXIT: line, results.json's, and results.json's verdict."""
+    return r["exit"], (r["record"].get("overall") or {}).get("exit_code"), r["record"].get("result")
+
+
+def leg_scen_fail():
+    for command in COMMANDS:
+        for sid in ("fails by its test", "fails by its wait"):
+            r = lab_command(command, HOSTS, scenario=sid)
+            check("SCEN-FAIL %s, a scenario that %s: exit 1, and the run says 1" % (command, sid),
+                  r["code"] == 1 and said(r) == (["1"], 1, "fail") and "ERROR: Scenario FAIL: %s\n" % sid in r["text"]
+                  and [s["verdict"] for s in r["record"]["scenarios"]] == ["fail"], (r["code"], said(r), r["text"][-200:]))
+        r = lab_command(command, HOSTS, all_scenarios=True)
+        check("SCEN-FAIL %s, --all-scenarios: the second one fails: exit 1, and the run says 1" % command,
+              r["code"] == 1 and said(r) == (["1"], 1, "fail")
+              and [s["verdict"] for s in r["record"]["scenarios"]] == ["pass", "fail"],
+              (r["code"], said(r), r["text"][-200:]))
+        r = lab_command(command, HOSTS, scenario="passes")
+        check("SCEN-FAIL control: %s, a scenario that passes: exit 0, and the run says 0" % command,
+              r["code"] == 0 and said(r) == (["0"], 0, "pass"), (r["code"], said(r), r["text"][-200:]))
+    r = lab_command("the gate", HOSTS, all_scenarios=True, keep_going=True)
+    check("SCEN-FAIL the gate, --all-scenarios --keep-going: all three run, two fail: exit 1, and the run says 1",
+          r["code"] == 1 and said(r) == (["1"], 1, "fail")
+          and [s["verdict"] for s in r["record"]["scenarios"]] == ["pass", "fail", "fail"],
+          (r["code"], said(r), r["text"][-200:]))
+
+
+VALID = "Valid scenario ids: fails by its test, fails by its wait, passes"
+NO_SUCH_ID = (  # (label, topology, the id asked for, the refusal's text)
+    ("other scenarios are declared", HOSTS, "nope", "ERROR: scenario id 'nope' not found. " + VALID),
+    ("no scenario is declared", hosts_with(lambda t: t.pop("scenarios")), "nope",
+     "ERROR: no scenarios are defined in this topology (requested: nope)"),
+    ("spaces on the command line", HOSTS, " passes ", "ERROR: requested scenario id(s) not found in topology:  passes "),
+    ("spaces in the file", hosts_with(lambda t: t["scenarios"][0].update(id=" passes ")), "passes",
+     "ERROR: requested scenario id(s) not found in topology: passes"),
+)
+
+
+def leg_scen_id():
+    for label, topo, sid, text in NO_SUCH_ID:
+        for command in COMMANDS:
+            r = lab_command(command, topo, scenario=sid)
+            check("SCEN-ID %s, an id the topology does not have, %s: exit 2, with the refusal's text" % (command, label),
+                  r["code"] == 2 and text + "\n" in r["text"] and not r["record"].get("scenarios"), (r["code"], r["text"][-300:]))
+            if command == "run":
+                check("SCEN-ID run, %s: the lab it brought up is kept, and the run says so" % label,
+                      r["calls"] == ["up", "collect"] and r["lifecycle"] == ["RETAINED"], (r["calls"], r["lifecycle"]))
+    r = lab_command("run", HOSTS, scenario="nope", destroy_always=True)
+    check("SCEN-ID run --destroy-always: exit 2, the lab is destroyed, and the run says so",
+          (r["code"], r["calls"], r["lifecycle"]) == (2, ["up", "collect", "down"], ["DESTROYED"]), (r["code"], r["calls"], r["lifecycle"]))
+    code = None
+    CM.LAST_ERROR_MSG = ""
+    with contextlib.redirect_stderr(io.StringIO()):
+        try:
+            T.validate_scenario_run_refs_or_die(HOSTS, scenario_ids=["nope", "nor this"])
+        except SystemExit as e:
+            code = e.code
+    check("SCEN-ID two ids at once, which no command asks for: exit 2, with the refusal's text",
+          (code, CM.LAST_ERROR_MSG) == (2, "scenario ids not found: nope, nor this. " + VALID), (code, CM.LAST_ERROR_MSG))
+    for command in COMMANDS:
+        r = lab_command(command, NO_SUCH_ID[1][1], all_scenarios=True)
+        check("SCEN-ID control: %s, --all-scenarios where none is declared: exit 1, and its record" % command,
+              r["code"] == 1 and said(r) == (["1"], 1, "fail")
+              and [t["name"] for t in r["record"]["tests"]] == ["scenarios:none-defined"],
+              (r["code"], said(r), r["text"][-200:]))
+
+
+STEP = [{"run": "there"}]
+WRONG_IN_FILE = (  # (label, edit, the first words of the refusal)
+    ("scenarios is no list", lambda t: t.update(scenarios={"a": 1}), "ERROR: scenarios: "),
+    ("a scenario is no mapping", lambda t: t["scenarios"].append("x"), "ERROR: scenarios[4]: "),
+    ("an unknown key", lambda t: t["scenarios"].append({"id": "x", "no_such_key": 1, "steps": STEP}), "ERROR: scenarios[4]: "),
+    ("no id", lambda t: t["scenarios"].append({"steps": STEP}), "ERROR: scenarios[4]: "),
+    ("an id given twice", lambda t: t["scenarios"].append({"id": "passes", "steps": STEP}), "ERROR: scenarios[4]: "),
+    ("a run of a test that is not there", lambda t: t["scenarios"].append({"id": "x", "steps": [{"run": "no such test"}]}),
+     "ERROR: scenario 'x' references unknown test"),
+    ("control: steps is no list", lambda t: t["scenarios"].append({"id": "x", "steps": "a"}), "ERROR: scenario 'x': "),
+    ("control: an unknown fault", lambda t: t["scenarios"].append({"id": "x", "steps": [{"fault": {"no_such_fault": {}}}]}),
+     "ERROR: scenario 'x' step[1].fault: "),
+)
+PREFIXES = {"ctx": "scenarios[1]", "sctx": "scenario 'x' step[1]"}  # what the function's two prefixes stand for
+
+
+def first_words():
+    """The first words of each refusal in validate_scenarios that has no code of its own, read from its code: {words: line}."""
+    found = {}
+    for c in ast.walk(ast.parse(inspect.getsource(T.validate_scenarios))):
+        if not (isinstance(c, ast.Call) and isinstance(c.func, ast.Name) and c.func.id == "die"):
+            continue
+        if len(c.args) > 1 or any(k.arg == "code" for k in c.keywords):
+            continue
+        part = c.args[0].values[0] if isinstance(c.args[0], ast.JoinedStr) else c.args[0]
+        name = getattr(getattr(part, "value", None), "id", None)
+        found.setdefault(PREFIXES.get(name) if name else getattr(part, "value", None), c.lineno)
+    return found
+
+
+def leg_scen_input():
+    for label, edit, words in WRONG_IN_FILE:
+        for command in COMMANDS[:2]:
+            r = lab_command(command, hosts_with(edit), scenario="passes")
+            check("SCEN-INPUT %s, %s: exit 2, before `up`, with its text" % (command, label),
+                  r["code"] == 2 and words in r["text"] and r["calls"] == [], (r["code"], r["calls"], r["text"][-300:]))
+    found = first_words()
+    check("SCEN-INPUT the first words of every refusal of validate_scenarios are read, and there are some of each prefix",
+          all(isinstance(w, str) and w for w in found) and set(PREFIXES.values()) <= set(found), found)
+    for words in sorted(w for w in found if isinstance(w, str)):
+        with patched([(E, "_judge_run_input", lambda _p, _w=words: CM.die(_w + " and the rest"))]):
+            r = lab_command("run", HOSTS, scenario="passes")
+        check("SCEN-INPUT run, a refusal that begins %r: exit 2" % words, r["code"] == 2, (r["code"], r["text"][-200:]))
+    for command in COMMANDS[:2]:
+        r = lab_command(command, HOSTS, up_says="scenario 'x': some other text", scenario="passes")
+        check("SCEN-INPUT control: %s, another text that begins \"scenario \", raised with 1 in `up`: exit 2, as before" % command,
+              (r["code"], r["calls"][:1]) == (2, ["up"]), (r["code"], r["calls"], r["text"][-200:]))
+
+
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
+leg_scen_fail()
+leg_scen_id()
+leg_scen_input()
 
 if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
-print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27)." % _COUNT[0])
+print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); a failed scenario exits 1 and "
+      "a wrong one 2 (REQ-PMR-43)." % _COUNT[0])
 sys.exit(0)
