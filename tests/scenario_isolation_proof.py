@@ -39,15 +39,22 @@ on the gate, in `cassian run` and as `cassian test <lab>`; the stand-ins are `up
                that ended `cassian run` at 1, and two that did not. Every first word that a refusal of validate_scenarios
                can have is read from its code and planted, so a new refusal in other words, with no code of its own, is red.
 
+LEG (PO-13; REQ-PMR-28, row BL-P2-4.5c-346)
+  NOT-REACHED  A test the run does not reach, at each of the four places that record one: after a failure that ends the run,
+               and left out by --name, by --kind and by --tag. The record's `expected` is what the topology declares, `fail`
+               and `pass`, and `pass` where it declares nothing. The places are read from the engine's code by the reason each
+               writes, so a fifth, or one of these written elsewhere too, is red. Control: the test that ran keeps its record.
+
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
-mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID and SCEN-INPUT are red
-on cassian-gate fbf3dd5.
+mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID, SCEN-INPUT and
+NOT-REACHED are red on cassian-gate fbf3dd5.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
 inside `up` after the input was judged valid (an image that is missing, a deploy that fails), is RUN-STAGE's. SCEN-FAIL
 fails a scenario by a ping test and by a ping wait: another step that fails ends the run by the same line of the engine, and
 is not driven here. A two-run judges its halves by their records, not by these exit codes, and is not driven either.
+NOT-REACHED reads the records of ping and tcp tests; the four places do not look at the kind of the test.
 
 Run:  python3 tests/scenario_isolation_proof.py      Exit 0 = GREEN, 1 = RED.
 """
@@ -352,10 +359,11 @@ def leg_scen_fail():
         check("SCEN-FAIL control: %s, a scenario that passes: exit 0, and the run says 0" % command,
               r["code"] == 0 and said(r) == (["0"], 0, "pass"), (r["code"], said(r), r["text"][-200:]))
     r = lab_command("the gate", HOSTS, all_scenarios=True, keep_going=True)
-    check("SCEN-FAIL the gate, --all-scenarios --keep-going: all three run, two fail: exit 1, and the run says 1",
+    check("SCEN-FAIL the gate, --all-scenarios --keep-going: all three run, in place of the declared tests, and two fail: exit 1, "
+          "and the run says 1",
           r["code"] == 1 and said(r) == (["1"], 1, "fail")
-          and [s["verdict"] for s in r["record"]["scenarios"]] == ["pass", "fail", "fail"],
-          (r["code"], said(r), r["text"][-200:]))
+          and [s["verdict"] for s in r["record"]["scenarios"]] == ["pass", "fail", "fail"] and r["record"]["tests"] == [],
+          (r["code"], said(r), r["record"].get("tests"), r["text"][-200:]))
 
 
 VALID = "Valid scenario ids: fails by its test, fails by its wait, passes"
@@ -447,16 +455,53 @@ def leg_scen_input():
               (r["code"], r["calls"][:1]) == (2, ["up"]), (r["code"], r["calls"], r["text"][-200:]))
 
 
+def not_reached(first):
+    """HOSTS's test named `first`, then a must-not, a must and one that declares nothing, of another kind and with no tag."""
+    def edit(t):
+        t["tests"] = [dict(next(x for x in t["tests"] if x["name"] == first), tags=["mine"])] + [
+            dict({"name": n, "kind": "tcp", "src": "h1", "to": "10.0.1.11", "port": 80}, **e) for n, e in (
+                ("must not", {"expect": "fail"}), ("must", {"expect": "pass"}), ("says nothing", {}))]
+        del t["scenarios"]
+    return hosts_with(edit)
+
+
+NOT_REACHED = (  # (the reason the place writes, the test that runs, the options)
+    ("fail_fast", "not there", {}),
+    ("filtered_by_name", "there", {"name": "there"}),
+    ("filtered_by_kind", "there", {"kind": "ping"}),
+    ("filtered_by_tag", "there", {"tag": ["mine"]}),
+)
+
+
+def leg_not_reached():
+    written = [v.value for d in ast.walk(ast.parse(inspect.getsource(E))) if isinstance(d, ast.Dict)
+               for k, v in zip(d.keys, d.values) if isinstance(k, ast.Constant) and k.value == "not_executed_reason"]
+    check("NOT-REACHED the engine records a test that was not reached at four places, one for each reason driven here",
+          sorted(written) == sorted(r for r, _f, _o in NOT_REACHED), written)
+    for reason, first, asked in NOT_REACHED:
+        for command in (COMMANDS[0], COMMANDS[2]):
+            r = lab_command(command, not_reached(first), **asked)
+            got = [(t["name"], t["expected"], (t.get("meta") or {}).get("not_executed_reason"))
+                   for t in r["record"].get("tests") or [] if t["verdict"] == "not_executed"]
+            check("NOT-REACHED %s, %s: `expected` is what the topology declares" % (command, reason),
+                  got == [("must not", "fail", reason), ("must", "pass", reason), ("says nothing", "pass", reason)], got)
+            ran = [(t["name"], t["expected"], t["verdict"]) for t in r["record"].get("tests") or [] if t["verdict"] != "not_executed"]
+            check("NOT-REACHED control: %s, %s: the one test that ran keeps its record, and the exit code is its own" % (command, reason),
+                  (ran, r["code"]) == (([(first, "pass", "fail")], 1) if reason == "fail_fast" else ([(first, "pass", "pass")], 0)),
+                  (ran, r["code"], r["text"][-300:]))
+
+
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
 leg_scen_fail()
 leg_scen_id()
 leg_scen_input()
+leg_not_reached()
 
 if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
 print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); a failed scenario exits 1 and "
-      "a wrong one 2 (REQ-PMR-43)." % _COUNT[0])
+      "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28)." % _COUNT[0])
 sys.exit(0)

@@ -143,7 +143,7 @@ EXPECTED_VTY_UNSUP = (
     "ERROR: 'cassian vty' is an FRR vtysh shortcut; node 'fw1' is type 'nft-fw', not 'frr'.\n"
     "Supported: frr nodes only.\n"
     "Next:\n"
-    '  Run: cassian exec nosdenyproof fw1 "show bgp summary"   (NOS-agnostic, allow-listed)'
+    '  Run: cassian exec nosdenyproof fw1 "show bgp summary"   (NOS-agnostic)'
 )
 try:
     vgot = None

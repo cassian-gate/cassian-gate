@@ -97,7 +97,7 @@ cassian collect <lab>
 ```
 
 `cassian vty` is FRR-only. On a non-FRR node it exits `2` before running anything.
-On a container node it redirects you to `cassian exec` (NOS-agnostic, allow-listed).
+On a container node it redirects you to `cassian exec` (NOS-agnostic).
 On a vm-runtime node it does not offer `cassian exec`, which reaches the node's
 launcher container, not the NOS; its `Next:` lines read:
 
@@ -2771,7 +2771,7 @@ On a `sonic-vm` EVPN leaf, a generated candidate keeps every EVPN session peer t
 
 Records, all evidence:
 
-- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record.
+- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record. When the file could not be sent to the node, its `stderr` names the node, the destination and the check that failed, as the terminal does.
 - `config_db.json` in a node's configuration directory, `labs/clab-<lab>/nodes/<node>/`, is a generated output: nothing in the product reads it, and an operator does not author it.
 - `frr_evpn_fragment.json` in a node's configuration directory (on an EVPN leaf) is a generated output: nothing in the product reads it, and an operator does not author it.
 - `<node>.composed.json` in the apply directory, `labs/clab-<lab>/artifacts/apply/`, is a generated output: nothing in the product reads it, and an operator does not author it.

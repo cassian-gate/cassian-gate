@@ -56,6 +56,15 @@ Legs landed with §4.5-g WI-7 (the cheatsheet; PO-17):
                         T-14 in the cheatsheet are PO-6's (tests/nos_deny_by_default_proof.py).
                         Text legs, with their limits stated in place
 
+Leg landed with Phase 2 pre-main repairs WI-9 (PO-9; REQ-PMR-16, row BL-P2-4.5c-355):
+  send-failed           core's own send of a candidate fails, by each of its three checks: the transport, the guest's
+                        digest unreadable, the digest another. The apply record's `stderr` and
+                        `candidate_apply.failed[].reason` are the words the terminal showed: the node, the
+                        destination and the check. The run ends at exit 1 and the rest of the record is the
+                        shipped one. Controls: a send that arrives; and, in one run after a failed send, a
+                        stop of the provider that says nothing and one of the FRR branch keep the exit code
+                        as their record, and a provider's own refusal keeps its five lines (REQ-45G-23)
+
 The engine's apply dispatch (REQ-45F-14's other half, REQ-45F-15's records)
 landed with WI-2 packet 2.
 
@@ -80,6 +89,8 @@ says otherwise escapes each:
   - texts (withdrawn), an address on a port without a link: the words "no link"; misses any other wording
     of the claim.
 The §4.5-g text legs and the docstring leg state their limits in place, at their code.
+  - send-failed: `cassian test <lab>` only, over a stand-in for the node's container; the gate records an apply by
+    the same lines of `cmd_test`. That a guest answers as the stand-in does is not shown here.
 
 Exit 0 when every leg passes; 1 on any failure.
 """
@@ -89,6 +100,7 @@ import argparse
 import ast
 import contextlib
 import dataclasses
+import hashlib
 import io
 import json
 import os
@@ -105,11 +117,15 @@ SRC = REPO / "src"
 sys.path.insert(0, str(SRC))
 
 import cassian  # noqa: E402  (the facade two-run imports its commands from)
+import cassian_artifacts as A  # noqa: E402
 import cassian_candidate as C  # noqa: E402
+import cassian_common as CM  # noqa: E402
 import cassian_engine as E  # noqa: E402
 import cassian_model as M  # noqa: E402
 import cassian_nos_sonic as S  # noqa: E402
 import cassian_nos_types as T  # noqa: E402
+import cassian_runtime_container as RCT  # noqa: E402
+import cassian_runtime_vm as VM  # noqa: E402
 import cassian_two_run as TR  # noqa: E402
 
 FAILS: list[str] = []
@@ -626,6 +642,107 @@ check("resolved-at-every-reachable-site:two-run-change-run (L358)", code == 98 a
       and resolved(SEEN[1]["node_d"]) and SEEN[1]["node_d"].get("_p2_lab") == _lab_change
       and UPS == ["sonic-bgp-session-live-baseline", _lab_change],
       "code=%r seen=%r ups=%r err=%r" % (code, SEEN, UPS, err[-400:]))
+
+# ---------------------------------------------------------------- send-failed (Phase 2 pre-main repairs PO-9; REQ-PMR-16)
+GUEST_PATH = _sonic_spec.guest_path
+SEND_TOPO = {"name": "p2-send", "links": [],
+             "nodes": [{"name": n, "type": "sonic-vm", "runtime": "vm", "image": "local/sonic-vm:202405",
+                        "router_id": "192.0.2.%d" % i} for i, n in enumerate(("s1", "s2", "s3"), 1)]
+             + [{"name": "z1", "type": "frr", "router_id": "192.0.2.9"}]}
+
+
+class Container:
+    """A node's container for the shipped VmRuntime: it takes the bytes, and answers sha256sum as `ends` says for s1."""
+
+    def __init__(self, ends):
+        self.ends, self.sent = ends, {}
+
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def is_running(self, *_a):
+        return True
+
+    def exec_stdin(self, _lab, node, _cmd, data, timeout_s=None):
+        self.sent[node] = data
+        return subprocess.CompletedProcess([], self.ends if node == "s1" and isinstance(self.ends, int) else 0, b"", b"")
+
+    def exec(self, _lab, node, _cmd, **_k):
+        said = "%s  %s\n" % (hashlib.sha256(self.sent.get(node, b"")).hexdigest(), GUEST_PATH)
+        said = self.ends if node == "s1" and isinstance(self.ends, str) else said
+        return subprocess.CompletedProcess([], 0, said, "")
+
+
+def bare_stop(*_a, **_k):
+    raise SystemExit(7)
+
+
+def run_send(ends, files=("sonic/s1.json",)):
+    """`cassian test <lab>` with a candidate for each of `files`; (exit code, stderr, results, {node: record}).
+
+    s1's send ends as `ends`. The provider's `apply` takes s1, stops at s2 with a bare exit code, and refuses s3."""
+    def apply(_rt, _lab, node, *_a, **_k):
+        if node == "s2":
+            bare_stop()
+        if node == "s3":
+            S._fail("the provider's own summary", node, "a reason", "a detail", "a valid form")
+        return {"node": node, "node_type": "sonic-vm", "method": "stand-in", "result": {"applied_ok": True, "exit_code": 0},
+                "stdout": "", "stderr": "", "post_checks": []}
+    work = Path(tempfile.mkdtemp(prefix="send-", dir=TMP))
+    topo_file = work / "topology.resolved.yaml"
+    topo_file.write_text(yaml.safe_dump(M.resolve_topology(json.loads(json.dumps(SEND_TOPO)), topo_path=topo_file)), encoding="utf-8")
+    cand = cdir({f: GEN if f.startswith("sonic/") else "! a candidate\n" for f in files})
+    reg = dict(M.NOS_PROVIDERS)
+    reg["sonic-vm"] = dataclasses.replace(S.SONIC_PROVIDER, candidate=dataclasses.replace(_sonic_spec, compose=lambda *_a, **_k: None,
+                                                                                         apply=apply))
+    rt, saved = VM.VmRuntime(Container(ends)), {m: m.LABS_DIR for m in (CM, A, RCT, E)}
+    E._bind_workspace_labs_dir(work)
+    try:
+        with patched(E, "topo_path_for_lab", lambda _lab: topo_file), patched(E, "get_runtime", lambda *_a, **_k: rt), \
+                patched(E, "verify_lab_ready", lambda *_a, **_k: None), patched(E, "NOS_PROVIDERS", reg), \
+                patched(E, "_candidate_apply_frr_generated_only", bare_stop), contextlib.redirect_stdout(io.StringIO()):
+            code, err, _ = run_exit(E.cmd_test, argparse.Namespace(lab="p2-send", candidate_config=str(cand), two_run=False,
+                                                                   **BASE_NS))
+    finally:
+        for m, v in saved.items():
+            m.LABS_DIR = v
+    found = sorted(work.glob("labs/**/results.json"))
+    return (code, err, json.loads(found[-1].read_text(encoding="utf-8")) if found else {},
+            {p.name.split(".")[0]: json.loads(p.read_text(encoding="utf-8")) for p in work.glob("labs/**/artifacts/apply/*.apply.json")})
+
+
+SEND_FAILS = "runtime.write_bytes_to_node: guest file transfer failed: node 's1', destination %s: " % GUEST_PATH
+_sent12 = hashlib.sha256(GEN.encode("utf-8")).hexdigest()[:12]
+for _label, _ends, _why in (("the transport fails", 255, "transport exited 255."),
+                            ("the guest's digest cannot be read", "sha256sum: no such file\n", "the guest's sha256sum could not be read."),
+                            ("the guest's digest is another", "%s  %s\n" % ("0" * 64, GUEST_PATH),
+                             "digest mismatch (sent %s, guest 000000000000)." % _sent12)):
+    code, err, res, recs = run_send(_ends)
+    _rec, _shown = recs.get("s1") or {}, [ln[len("ERROR: "):] for ln in err.splitlines() if ln.startswith("ERROR: " + SEND_FAILS)]
+    check("send-failed:%s: the apply record and the run's reason are the words the operator was shown" % _label,
+          _shown == [SEND_FAILS + _why] and _rec.get("stderr") == _shown[0]
+          and (res.get("candidate_apply") or {}).get("failed") == [{"node": "s1", "reason": _shown[0]}],
+          repr((_shown, _rec.get("stderr"), (res.get("candidate_apply") or {}).get("failed"), err[-300:])))
+    check("send-failed:%s: the run ends at exit 1 and says so, and the rest of the record is as shipped" % _label,
+          code == 1 and (res.get("overall") or {}).get("exit_code") == 1 and res.get("result") == "fail"
+          and _rec.get("method") == "exception" and _rec.get("result") == {"applied_ok": False, "exit_code": 1}
+          and (_rec.get("stdout"), _rec.get("post_checks")) == ("", []), repr((code, res.get("overall"), _rec)))
+code, err, res, recs = run_send(0)
+check("send-failed:control: a send that arrives is applied, with no reason", (recs.get("s1") or {}).get("method") == "stand-in"
+      and [c.get("name") for c in (recs.get("s1") or {}).get("post_checks") or []] == ["guest_path", "sent_sha256", "sent_bytes"]
+      and (res.get("candidate_apply") or {}).get("verdict") == "pass" and (res.get("candidate_apply") or {}).get("failed") == [],
+      repr((code, recs, res.get("candidate_apply"), err[-300:])))
+code, err, res, recs = run_send(255, files=("sonic/s1.json", "sonic/s2.json", "sonic/s3.json", "frr/z1.conf"))
+_why = {f["node"]: f["reason"] for f in (res.get("candidate_apply") or {}).get("failed") or []}
+check("send-failed:control: in one run, after a failed send, a stop that said nothing is not given its words, on a provider "
+      "and on FRR, and a provider's own refusal keeps its lines",
+      code == 1 and (res.get("candidate_apply") or {}).get("plan") == ["s1", "s2", "s3", "z1"]
+      and _why == {"s1": SEND_FAILS + "transport exited 255.", "s2": "7", "z1": "7",
+                   "s3": "ERROR: the provider's own summary"}
+      and {n: r.get("method") for n, r in recs.items()} == {"s1": "exception", "s2": "exception", "z1": "exception",
+                                                            "s3": "sonic_config_reload"}
+      and (recs.get("s3") or {}).get("stderr") == "ERROR: the provider's own summary\nnode: s3\nreason: a reason\n"
+                                                  "detail: a detail\nrequired: a valid form\n", repr((code, _why, recs)))
 
 # ---------------------------------------------------------------- texts: the docs carriers (WI-7)
 # REQ-45F-49, -51, -52 (handover 6.6 A2, A3, A4, A6, A7, B15); FR-5. The rulings that change what is true:

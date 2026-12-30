@@ -367,7 +367,12 @@ def _candidate_apply_via_provider(rt, lab: str, topo: dict, node: str, src: Path
             composed_path = str(out)
         else:
             data = src.read_bytes()
-        digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
+        try:
+            digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
+        except SystemExit as e:
+            # REQ-PMR-16: die() showed the operator why the send failed, and its exception holds the exit code alone.
+            e.cassian_send_failed = cassian_common.LAST_ERROR_MSG
+            raise
         sent = [{"name": "guest_path", "value": spec.guest_path}, {"name": "sent_sha256", "value": digest},
                 {"name": "sent_bytes", "value": len(data)}]
         if composed_path is not None:
@@ -2441,7 +2446,7 @@ def cmd_vty(args: argparse.Namespace) -> None:
             else:
                 _vty_next = (
                     f'  Run: cassian exec {lab} {node} "{command}"   '
-                    "(NOS-agnostic, allow-listed)"
+                    "(NOS-agnostic)"
                 )
             die(
                 f"ERROR: 'cassian vty' is an FRR vtysh shortcut; node '{node}' "
@@ -3577,6 +3582,11 @@ def _summarize_test_counts(tests):
             "skipped": skipped, "not_executed": not_executed}
 
 
+def _declared_expect(t) -> str:
+    """REQ-PMR-28: what the topology expects of a test the run did not reach; `pass` where it declares nothing."""
+    return str((t.get("expect") if isinstance(t, dict) else None) or "pass")
+
+
 def _fail_fast_drops(declared_tests, from_idx):
     """§4.8 WI-3 (REQ-TAG-NONEXEC-3/B08): not_executed records for tests dropped by fail-fast."""
     out = []
@@ -3586,7 +3596,7 @@ def _fail_fast_drops(declared_tests, from_idx):
         dk = (dt.get("kind") or dt.get("type") or "unknown") if isinstance(dt, dict) else "unknown"
         out.append({
             "name": nm, "kind": str(dk), "from": "", "to": "",
-            "expected": "pass", "observed": "not_executed", "verdict": "not_executed",
+            "expected": _declared_expect(dt), "observed": "not_executed", "verdict": "not_executed",
             "duration_ms": 0, "error": "", "evidence": None,
             "meta": {"not_executed_reason": "fail_fast"},
         })
@@ -11262,8 +11272,9 @@ def cmd_test(args: argparse.Namespace) -> None:
             except SystemExit as e:
                 # REQ-45G-23 (T-8; G-LD-7 (a)): a provider that refuses before its reload carries on the
                 # exception the five lines it wrote, its exit code and its candidate leg's own method; core
-                # records them, and the run's reason is their summary line. Any other SystemExit (the FRR
-                # and nft-fw branches, core's own send) keeps the shipped record.
+                # records them, and the run's reason is their summary line. Where core's own send failed, the
+                # shipped record says what the operator was shown, not the exit code (REQ-PMR-16). Any other
+                # SystemExit (the FRR and nft-fw branches) keeps the shipped record.
                 _refusal = getattr(e, "cassian_refusal", None)
                 if isinstance(_refusal, dict) and isinstance(_refusal.get("text"), str) and _refusal.get("method"):
                     _refusal_reason = (_refusal["text"].splitlines() or [""])[0]
@@ -11299,7 +11310,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                         },
                         "result": {"applied_ok": False, "exit_code": 1},
                         "stdout": "",
-                        "stderr": _safe_stdio(str(e)),
+                        "stderr": _safe_stdio(str(getattr(e, "cassian_send_failed", None) or e)),
                         "post_checks": [],
                     }
 
@@ -11945,7 +11956,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                     record_test(
                         name=test_name,
                         kind=str((t.get("kind") or t.get("type") or "unknown") if isinstance(t, dict) else "unknown"),
-                        src="", dst="", expected="pass", observed="not_executed",
+                        src="", dst="", expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_name"},
                     )
@@ -12040,7 +12051,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 if not _tag_selected(t, filter_tags):
                     record_test(
                         name=test_name, kind=str(kind), src="", dst="",
-                        expected="pass", observed="not_executed",
+                        expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_tag"},
                     )
@@ -12049,7 +12060,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 if filter_kind and kind != filter_kind:
                     record_test(
                         name=test_name, kind=str(kind), src="", dst="",
-                        expected="pass", observed="not_executed",
+                        expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_kind"},
                     )

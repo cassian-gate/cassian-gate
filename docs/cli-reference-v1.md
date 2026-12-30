@@ -125,7 +125,7 @@ Behavior:
 **FRR-only.** `cassian vty` is a vtysh shortcut. If `<node>` resolves to any
 node type other than `frr`, the command exits `2` before running anything. On a
 container node it redirects you to `cassian exec <lab> <node> "<command>"`, which
-is NOS-agnostic and allow-listed. On a vm-runtime node it does not offer
+is NOS-agnostic. On a vm-runtime node it does not offer
 `cassian exec`, which reaches the node's launcher container, not the NOS; its
 `Next:` lines read:
 
@@ -235,7 +235,7 @@ Scenario flags:
   Run only this scenario ID (`scenarios[*].id`).
 
 * `--all-scenarios`  
-  Run all scenarios after steady-state tests.
+  Run all scenarios in place of the declared tests.
 
 * `--scenario-verbose`  
   Print each scenario step as it runs (human-only; does not change artifacts).

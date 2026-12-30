@@ -63,6 +63,11 @@ LEGS (from §4.5-g WI-10)
              argument.
              P17-TAG, P17-CHECK and part of P17-IMAGE hold known defects or gaps, as the page states them. When one is
              repaired its leg turns red, and the page's sentence changes with it. A row stays OPEN until then.
+  PMR-TEXT   Phase 2 pre-main repairs, PO-14 (WI-9: REQ-PMR-16 to -18; D-9's first half, D-10, D-15): the CLI reference and the
+             cheatsheet state each sentence once, and the ones they replace are gone. What they say is held by leg SCEN-FAIL of
+             tests/scenario_isolation_proof.py (a run of all scenarios records no declared test), by leg (ii) of
+             tests/nos_deny_by_default_proof.py (the redirect) and by leg send-failed of
+             tests/sonic_candidate_contract_proof.py (the record).
   P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
              router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
@@ -399,6 +404,16 @@ W17_TEXTS = (
      " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
      "classes are:\n"),
 )
+# Phase 2 pre-main repairs (PO-14): the sentences of WI-9, and the ones they replace.
+PMR_TEXTS = (
+    ("cli", "D-9, --all-scenarios", "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n"),
+    ("cli", "D-10, the redirect", "`, which\nis NOS-agnostic. On a vm-runtime node it does not offer\n"),
+    ("cheat", "D-10, the redirect", "\nOn a container node it redirects you to `cassian exec` (NOS-agnostic).\n"),
+    ("cheat", "D-15, the record of a failed send",
+     "\n- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record. When the file could not be sent to the node, "
+     "its `stderr` names the node, the destination and the check that failed, as the terminal does.\n"),
+)
+PMR_GONE = (("cli", "after steady-state tests"), ("cli", "allow-listed"), ("cheat", "allow-listed"))
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
 
@@ -852,6 +867,10 @@ def w17_problems(docs):
     return text_problems(docs, W17_TEXTS)
 
 
+def pmr_problems(docs):
+    return text_problems(docs, PMR_TEXTS) + ["%s still says %r" % (d, t) for d, t in PMR_GONE if t in docs[d]]
+
+
 STAND_INS = {  # another version, 201911, is listed first and sits behind the tag
     "docker": 'echo "docker $*" >> "$P17_LOG"\ncase "$1" in\n  images) echo vrnetlab/sonic_sonic-vs:201911; '
               'echo vrnetlab/sonic_sonic-vs:202405;;\n  image) echo \'[{"Config": {"Labels": {"version": "201911"}}}]\';;\nesac',
@@ -1278,6 +1297,9 @@ def main():
     bad = w17_problems(docs)
     check("P8-W17 the page, the topology schema and the cheatsheet state amendment 04's texts, each once (REQ-45G-63)",
           not bad, "; ".join(bad))
+    bad = pmr_problems(docs)
+    check("PMR-TEXT the CLI reference and the cheatsheet state the sentences of the pre-main repairs, each once, and the ones "
+          "they replace are gone (REQ-PMR-16 to -18)", not bad, "; ".join(bad))
     present = "\u2714 sonic-vm image present (%s)" % S.SONIC_DEFAULT_IMAGE
     want = (0, [present], ["docker image inspect " + S.SONIC_DEFAULT_IMAGE], 0,
             ["docker tag vrnetlab/sonic_sonic-vs:201911 " + S.SONIC_DEFAULT_IMAGE])
@@ -1393,6 +1415,11 @@ def main():
     for doc, what, text in W17_TEXTS:
         check("N P8-W17 the %s without %s is reported" % (doc, what),
               bool(w17_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    for doc, what, text in PMR_TEXTS:
+        check("N PMR-TEXT the %s without %s is reported" % (doc, what),
+              bool(pmr_problems(dict(docs, **{doc: docs[doc].replace(text, "\n", 1)}))))
+    for doc, text in PMR_GONE:
+        check("N PMR-TEXT the %s with %r back is reported" % (doc, text), bool(pmr_problems(dict(docs, **{doc: docs[doc] + text}))))
     check("N P17-IMAGE a capture without a neighbour of the image's, or on another port, is reported",
           bool(captured_problems(rib, cfg.replace(" neighbor 10.0.0.1 remote-as 65200\n", "", 1)))
           and bool(captured_problems(dict(rib, **{"10.0.0.0/31": rib["10.0.0.2/31"]}), cfg)))
