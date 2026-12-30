@@ -108,6 +108,8 @@ from cassian_tests import (
     wait_for_bgp,
     write_test_summary_artifact,
 )
+import contextlib
+import io
 
 _CONTAINERLAB_BANNER_SUBSTRINGS: tuple[str, ...] = (
     "a new version of containerlab is available",
@@ -1444,6 +1446,96 @@ def _finalize_results_schema(
     results.setdefault("tamper_check", _audit_compute_tamper_check(results))
 
 
+# Phase 2 pre-main repairs WI-11 (REQ-PMR-23, -25, -26; B28, B29; row BL-P2-4.5c-335): a verdict may not rest on what an
+# earlier scenario left in the lab, restored or not (Doctrine §1.9, §2.11).
+
+# The faults that only bring something back up. Every other one counts as injected, one that is added later included.
+_FAULTS_THAT_RESTORE = ("link_up", "interface_up")
+
+# What to do instead, in the words of the command in use.
+_ONE_BY_ONE = {
+    "fresh lab": "run them one by one, each with --scenario <id> in place of --all-scenarios.",
+    "kept lab": (
+        "run them one by one, each with --scenario <id>, and rebuild the lab with "
+        "`cassian up <topology.yaml> --reconfigure` after each one that injects a fault."
+    ),
+    "replay": (
+        "a replay cannot select one scenario. Run them one by one from the topology file: "
+        "cassian test <topology.yaml> --scenario <id>."
+    ),
+}
+
+
+def _selected_scenarios(topo: dict, *, scenario_id: str | None, all_scenarios: bool) -> list[dict]:
+    """The scenarios a run executes, in the order in which it executes them."""
+    scenarios = [s for s in (topo.get("scenarios") or []) if isinstance(s, dict)]
+    return scenarios if all_scenarios else [s for s in scenarios if s.get("id") == scenario_id]
+
+
+def _injected_fault(step: object) -> str:
+    """The name of the fault that a scenario step injects; "" for a step that injects none."""
+    fault = step.get("fault") if isinstance(step, dict) else None
+    return next((str(k) for k in fault if k not in _FAULTS_THAT_RESTORE), "") if isinstance(fault, dict) else ""
+
+
+def _refuse_scenario_after_fault(topo: dict, *, scenario_id: str | None, all_scenarios: bool, way_out: str) -> None:
+    """Refuse the whole run, exit 2, when a selected scenario comes after one that injects a fault. Decided from the resolved
+    topology and the selection alone. `way_out`: a key of _ONE_BY_ONE. This is the rule's one home: every command calls it."""
+    earlier = ""
+    for s in _selected_scenarios(topo, scenario_id=scenario_id, all_scenarios=all_scenarios):
+        if earlier:
+            die(
+                f"scenario '{s.get('id')}' comes after {earlier}. Why: a verdict may not rest on what an earlier scenario "
+                f"left in the lab, restored or not. Valid: {_ONE_BY_ONE[way_out]}",
+                code=2,
+            )
+        fault = next(filter(None, map(_injected_fault, s.get("steps") or [])), "")
+        if fault:
+            earlier = f"scenario '{s.get('id')}', which injects a fault ({fault})"
+
+
+def _refuse_two_run_scenarios(args: argparse.Namespace, topology: str, baseline: str | None) -> None:
+    """Judge the scenarios of both halves of a two-run before the hand-over, so that the operator reads one reason, at exit 2,
+    and nothing is deployed (B29; rulings 29, 35 and 37; PMR-S8-R3). A half that cannot be read, validated or resolved is left
+    to the two-run's own pre-flight and its own lines."""
+    from cassian_two_run import _two_run_load_yaml_path
+
+    halves = [("change", "--two-run-topology", topology)]
+    if baseline is not None:
+        if getattr(args, "lab", None) is not None:
+            return  # the pre-flight refuses the positional before it reads a file
+        halves.insert(0, ("baseline", "--two-run-baseline-topology", baseline))
+    resolved: list[dict] = []
+    last_error = cassian_common.LAST_ERROR_MSG
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for _half, _flag, given in halves:
+                path = _two_run_load_yaml_path(given)
+                topo = load_yaml(path)
+                ensure_valid_topology(topo)
+                resolved.append(resolve_topology(topo, topo_path=path))
+    except (SystemExit, Exception):
+        cassian_common.LAST_ERROR_MSG = last_error
+        return
+    for (half, flag, given), topo in zip(halves, resolved):
+        try:
+            validate_scenarios(topo)
+            _refuse_scenario_after_fault(
+                topo,
+                scenario_id=getattr(args, "scenario", None),
+                all_scenarios=bool(getattr(args, "all_scenarios", False)),
+                way_out="fresh lab",
+            )
+        except SystemExit:
+            if baseline is None:
+                raise SystemExit(2) from None
+            die(
+                f"two-run: the refusal above concerns the {half} topology given with {flag}: {given}. "
+                "Nothing was deployed.",
+                code=2,
+            )
+
+
 def cmd_up(args: argparse.Namespace) -> None:
     topo_path = (TOPO_DIR / args.topology) if not Path(args.topology).is_file() else Path(args.topology)
 
@@ -1759,6 +1851,15 @@ def cmd_replay(args: argparse.Namespace) -> None:
         if isinstance(raw_all, bool):
             replay_all_scenarios = raw_all
 
+    # PMR-S8-R2: the record of a run keeps what was selected in its `summary`.
+    src_summary = src_results.get("summary")
+    if isinstance(src_summary, dict):
+        if src_summary.get("all_scenarios") is True:
+            replay_all_scenarios = True
+        raw = src_summary.get("scenario")
+        if replay_scenario is None and isinstance(raw, str) and raw.strip():
+            replay_scenario = raw
+
     if replay_scenario is None and not replay_all_scenarios:
         src_scenarios = src_results.get("scenarios")
         if isinstance(src_scenarios, list):
@@ -1829,6 +1930,7 @@ def cmd_replay(args: argparse.Namespace) -> None:
                 list_scenarios=False,
                 precheck_controlplane=False,
                 _report_authority="gate",
+                _one_by_one="replay",
             )
         )
 
@@ -3364,7 +3466,11 @@ def cmd_run(args: argparse.Namespace) -> None:
         # - Otherwise: behave as before (call cmd_up).
         try:
             # REQ-PMR-27 (row BL-P2-4.5c-339): the refusal comes before any code that deploys or removes a lab.
-            _judge_run_input(topo_path)
+            judged = _judge_run_input(topo_path)
+            if do_test:
+                _refuse_scenario_after_fault(
+                    judged, scenario_id=scenario, all_scenarios=all_scenarios, way_out="fresh lab"
+                )
             input_judged = True
 
             node_names = _expected_node_names_from_topology(topo_path)
@@ -4192,6 +4298,7 @@ def cmd_test(args: argparse.Namespace) -> None:
         if base_arg is None and not cand_arg:
             die("--two-run requires --candidate-config <dir> (used for the change run)")
 
+        _refuse_two_run_scenarios(args, topo_arg, base_arg)
         _cmd_test_two_run(args)
         return
     
@@ -4321,6 +4428,13 @@ def cmd_test(args: argparse.Namespace) -> None:
                 else:
                     print(f"- {sid}: (steps: {steps_n})")
             return
+
+        _refuse_scenario_after_fault(
+            resolved_preview,
+            scenario_id=getattr(args, "scenario", None),
+            all_scenarios=bool(getattr(args, "all_scenarios", False)),
+            way_out=getattr(args, "_one_by_one", "fresh lab"),
+        )
 
         # Phase 3 guardrail (P3-D):
         # Candidate-config misuse must fail fast (exit 2) BEFORE any runtime actions / lab artifacts.
@@ -4798,6 +4912,8 @@ def cmd_test(args: argparse.Namespace) -> None:
             "(would skip scenario run steps).",
             code=2,
         )
+
+    _refuse_scenario_after_fault(topo, scenario_id=scenario_id, all_scenarios=all_scenarios, way_out="kept lab")
 
     # Phase-1 runtime abstraction (container today, VM later)
     rt = get_runtime(topo)
@@ -11882,10 +11998,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 fail_or_continue("No scenarios defined in topology")
             else:
-                if all_scenarios:
-                    selected = [s for s in scenarios if isinstance(s, dict)]
-                else:
-                    selected = [s for s in scenarios if isinstance(s, dict) and s.get("id") == scenario_id]
+                selected = _selected_scenarios(topo, scenario_id=scenario_id, all_scenarios=all_scenarios)
 
                 if not selected:
                     record_test(

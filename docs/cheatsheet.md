@@ -254,6 +254,8 @@ Meaning:
 - authoritative validation path
 - clean-state lifecycle context is preserved from the source gate run
 - CI-safe verdict semantics remain tied to the original authoritative context
+- the replay runs what the original run had selected: all scenarios, the one that `--scenario` named, or the declared tests
+- a run of all scenarios in which one comes after a fault is refused with exit code `2`; run its scenarios one by one from the topology file
 
 You can also verify deterministic result equivalence:
 
@@ -3569,6 +3571,8 @@ Run scenario testing:
 ```bash
 cassian test topology.yaml --all-scenarios
 ```
+
+A topology in which a scenario comes after one that injects a fault is refused here. Run its scenarios one by one, each with `--scenario <scenario-id>`.
 
 Run a specific scenario in exploration mode:
 

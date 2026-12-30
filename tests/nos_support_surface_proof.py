@@ -407,9 +407,24 @@ W17_TEXTS = (
      " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
      "classes are:\n"),
 )
-# Phase 2 pre-main repairs (PO-14): the sentences of WI-9 and WI-10, and the ones they replace.
+# Phase 2 pre-main repairs (PO-14): the sentences of WI-9, WI-10 and WI-11, and the ones they replace.
 PMR_TEXTS = (
-    ("cli", "D-9, --all-scenarios", "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n"),
+    ("cli", "D-9, --all-scenarios",
+     "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n  No scenario may come after one that injects "
+     "a fault, whether the fault is undone or not. Such a run is refused with exit code `2` before any lab is deployed, and "
+     "the message names both scenarios and the fault. Run those scenarios one by one, each with `--scenario <id>`. The last "
+     "scenario may inject a fault. Every fault counts except `link_up` and `interface_up`, which only bring something back "
+     "up.\n  The rule is the same for `cassian run`, for a two-run and for `cassian replay --gate`.\n"),
+    ("cli", "D-9, a two-run's scenarios",
+     "\n\nIn both modes, a topology file with a scenario that is wrong, or that `--all-scenarios` would run after a fault, is "
+     "refused with exit code `2` before any lab is deployed.\n\n"),
+    ("cheat", "PMR-S8-R2, what a replay runs",
+     "\n- the replay runs what the original run had selected: all scenarios, the one that `--scenario` named, or the declared "
+     "tests\n- a run of all scenarios in which one comes after a fault is refused with exit code `2`; run its scenarios one by "
+     "one from the topology file\n"),
+    ("cheat", "D-9, --all-scenarios",
+     "\n\nA topology in which a scenario comes after one that injects a fault is refused here. Run its scenarios one by one, "
+     "each with `--scenario <scenario-id>`.\n"),
     ("cli", "D-10, the redirect", "`, which\nis NOS-agnostic. On a vm-runtime node it does not offer\n"),
     ("cheat", "D-10, the redirect", "\nOn a container node it redirects you to `cassian exec` (NOS-agnostic).\n"),
     ("cheat", "D-15, the record of a failed send",

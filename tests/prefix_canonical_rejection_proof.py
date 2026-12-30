@@ -25,9 +25,9 @@ LEGS
          no prefix keeps the text it had, except in the fault, which refused nothing (U-4, U-19).
   ADMIT  Every place admits a network with its mask, a /32 written out, and the default route.
   CMD    One wrong prefix in a check, and one in a wait: refused by every command that reads a topology, at exit 2, a
-         `topology.resolved.yaml` and a kept lab among them, with nothing touched (REQ-PMR-1; PMR-S1-R1). For the wait,
-         not `collect`, which judges no scenario, and not yet a two-run: see COVERAGE LIMITS. The control: `up` on the
-         same topology with the mask goes on to deploy, and the stand-in stops it.
+         `topology.resolved.yaml`, a kept lab and a two-run among them, with nothing touched (REQ-PMR-1; PMR-S1-R1; for a
+         wait in a two-run, handover B29 and PMR-S8-R3). For the wait, not `collect`, which judges no scenario. The control:
+         `up` on the same topology with the mask goes on to deploy, and the stand-in stops it.
   EXIT   The exit goes with the text (PMR-S1-R4), read on `validate` and on `up`, which differ where a refusal is raised at
          1. A value that gets one of the new texts ends at 2 on both, also where it was refused at 1 with another text:
          U-1, U-2 and U-3 in `ospf.networks`, U-5 in a wait. A value that keeps the text it had keeps its exits, 2 and 1:
@@ -40,10 +40,8 @@ LEGS
 NON-VACUITY. FORM, CMD, EXIT and ONE are red on the tree before the rule. The planted mutations and their outcomes are in the
 message of the commit that landed this script.
 
-COVERAGE LIMITS (PBE-P2-8). In a two-run every refusal of a scenario still ends at exit 1, "deploy/provision failed",
-because each half is judged in its own `up`; B29's check, before the hand-over, is what makes it exit 2 (WI-11). The forms
-and the commands are lists by hand; `replay` is not among the commands run. A place added later is found by SET only if it
-is a check of the catalogue or a `wait_for` type; a new fault or node key is not.
+COVERAGE LIMITS (PBE-P2-8). The forms and the commands are lists by hand; `replay` is not among the commands run. A place
+added later is found by SET only if it is a check of the catalogue or a `wait_for` type; a new fault or node key is not.
 
 Run:  python3 tests/prefix_canonical_rejection_proof.py      Exit 0 = GREEN, 1 = RED.
 """
@@ -245,8 +243,8 @@ def leg_cmd():
         got = pmr_commands(bad, bad)  # both halves of a two-run hold it: halves that differ in it are refused for that
         check("CMD the commands are those of handover §6.2 (%d)" % len(got), set(got) == set(PMR_FRR_EXITS))
         for cmd, (code, said, touched) in got.items():
-            if label == "a wait" and (cmd == "collect" or "--two-run" in cmd):
-                continue  # `collect` judges no scenario; a two-run does in each half's `up`, until B29's check lands (WI-11)
+            if label == "a wait" and cmd == "collect":
+                continue  # `collect` judges no scenario
             check("CMD `%s` with a prefix without a mask in %s: exit 2, the text, nothing touched" % (cmd, label),
                   code == 2 and want in said and not touched, (code, said[-300:], touched))
     code, said, touched = pmr_commands(with_wait("route_present", GOOD), with_wait("route_present", GOOD), only=("up",))["up"]

@@ -236,6 +236,8 @@ Scenario flags:
 
 * `--all-scenarios`  
   Run all scenarios in place of the declared tests.
+  No scenario may come after one that injects a fault, whether the fault is undone or not. Such a run is refused with exit code `2` before any lab is deployed, and the message names both scenarios and the fault. Run those scenarios one by one, each with `--scenario <id>`. The last scenario may inject a fault. Every fault counts except `link_up` and `interface_up`, which only bring something back up.
+  The rule is the same for `cassian run`, for a two-run and for `cassian replay --gate`.
 
 * `--scenario-verbose`  
   Print each scenario step as it runs (human-only; does not change artifacts).
@@ -320,6 +322,8 @@ A two-run has two modes. With `--two-run` alone, one topology builds both runs a
 With `--two-run` alone, a positional topology or lab name is ignored: both runs are built from `--two-run-topology`.
 
 With `--two-run-baseline-topology`, a refusal exits with code 2. Before any lab is deployed, `cassian test` refuses when `--two-run` or `--two-run-topology` is missing, when a positional argument is given, when either topology file cannot be read or is refused by the validator or the resolver, when `--candidate-config` is refused for the change topology, or when the two topologies are not the same logical network. After the two runs, a mismatch between them is refused too.
+
+In both modes, a topology file with a scenario that is wrong, or that `--all-scenarios` would run after a fault, is refused with exit code `2` before any lab is deployed.
 
 The bundle is written to `labs/clab-<name>/two_run/`, named after the `--two-run-topology` topology, in both modes: `baseline/` and `change/` hold each run's records, and `diff/` the evidence-only diff summary. What the change run's `results.json` records about the comparison is described in [Audit-Grade Evidence](audit-grade-evidence.md).
 

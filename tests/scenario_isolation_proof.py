@@ -27,6 +27,20 @@ LEGS (PO-11's part for REQ-PMR-27; row BL-P2-4.5c-339)
   RUN-CONTROL  A run that succeeds destroys its lab, and keeps it with --keep; a run whose test or deploy fails at exit 1
                keeps it; --keep on a lab that is up deploys nothing and tests it; a resolved file is not resolved again.
 
+LEGS (PO-10; REQ-PMR-23, -25 and -26, row BL-P2-4.5c-335; PMR-S8-R2 and -R3). The violation: h1 reaches h2, which it must not. A fault
+that a scenario injected hides it from every later read of these nodes, whether it was undone or not.
+  AFTER-FAULT  A run that selects a scenario after one that injects a fault: refused, exit 2, with U-10's text whole and the way out of
+               the command in use, with nothing brought up and nothing run. Each fault, left and undone, under `expect: fail` and
+               `pass`; on the gate, in `cassian run` under every set of teardown flags, on a kept lab, in both halves of a two-run and
+               in `replay --gate`. Selected alone, the scenario is judged: the must-not fails and the must-pass passes. The faults
+               are the validator's own list, so one that is added with no case here is red. So is a new function that holds the
+               selection. Controls, admitted: the fault last, the fault's scenario alone, a scenario that only brings a link up.
+  TWO-RUN      What a two-run is told before it starts: a wrong scenario in either half gives one reason, exit 2, and the line that
+               names the half where there are two; never "deploy/provision failed". A half that cannot be read, validated or
+               resolved is left to the two-run's own lines, with nothing printed before them.
+  REPLAY       `replay --gate` runs what the run of the record had selected, and `--verify-results` finds it the same: all scenarios,
+               one by its id, or the declared tests. A record that an older version made over a fault is refused.
+
 LEGS (PO-20; REQ-PMR-43, row BL-P2-4.5c-362; PMR-S1-R2, PMR-S6-R1, PMR-S6-R2). Here the engine's own cmd_test runs too,
 on the gate, in `cassian run` and as `cassian test <lab>`; the stand-ins are `up`, `down`, `collect` and the nodes' answers.
   SCEN-FAIL    A scenario that fails, by its test and by its wait, alone, among all of them, and with --keep-going: the
@@ -71,7 +85,7 @@ are constructed: a start writes a file in the node, and a file whose tcpdump sti
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
 mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID, SCEN-INPUT and
 NOT-REACHED are red on cassian-gate fbf3dd5, and CAPTURE-REFUSED, CAPTURE-ENDS, CAPTURE-OWN and
-CAPTURE-WRONG on 439238d.
+CAPTURE-WRONG on 439238d. AFTER-FAULT, TWO-RUN and REPLAY are red on f32b704.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
@@ -80,7 +94,9 @@ fails a scenario by a ping test and by a ping wait: another step that fails ends
 is not driven here. A two-run judges its halves by their records, not by these exit codes, and is not driven either.
 NOT-REACHED reads the records of ping and tcp tests; the four places do not look at the kind of the test. CAPTURE-REFUSED judges
 the validator's own answer: that an image has no tcpdump is not shown here. Its commands are a list by hand, without `replay`;
-`collect` judges no scenario, and a two-run does so in each half's `up` until handover B29's check lands (WI-11).
+`collect` judges no scenario.
+AFTER-FAULT shows that no such run starts. That a fault really changes a network, and that the ways out work, is for a lab. In a
+two-run the hand-over is written down and no half runs. REPLAY's bundles are the gate's own records over the stand-in nodes.
 The other capture legs run no tcpdump and no container. A process that is killed from outside closes nothing. Folders are told
 apart as they are written: a file system that takes `S1` for `s1` puts the two in one.
 
@@ -181,11 +197,11 @@ FLAG_SETS = ((), ("destroy_always",), ("keep",), ("reconfigure",), ("reconfigure
 FLAGS = ("reconfigure", "keep", "destroy_always")
 
 
-def run_command(topo, flags=(), *, name="topo.yaml", lab_up=True, up=None, capture=None, test=None, collect=None):
+def run_command(topo, flags=(), *, name="topo.yaml", lab_up=True, up=None, capture=None, test=None, collect=None, **asked):
     """`cassian run` through the engine's own cmd_run. `lab_up`: whether the stand-in says that the lab's containers run
     (its files are on disk either way). `up`, `capture`, `test` and `collect` replace a stage by what it raises (None: it
     succeeds, but `capture` None asks for no capture, and `up` None is the engine's own cmd_up, whose deploy the stand-in
-    fails at exit 1). Returns a dict."""
+    fails at exit 1). `asked`: other options of the command. Returns a dict."""
     calls = []
 
     def containerlab(cmd, *_a, **_k):
@@ -228,9 +244,9 @@ def run_command(topo, flags=(), *, name="topo.yaml", lab_up=True, up=None, captu
             pairs.append((E, "cmd_up", stage("up", None if up == "ok" else up)))
         with patched(pairs), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             try:
-                E.cmd_run(argparse.Namespace(topology=str(f), no_collect=False, no_test=False,
-                                             capture_config=capture is not None,
-                                             scenario=None, all_scenarios=False, **{k: k in flags for k in FLAGS}))
+                E.cmd_run(argparse.Namespace(topology=str(f), capture_config=capture is not None,
+                                             **dict(dict(no_collect=False, no_test=False, scenario=None, all_scenarios=False), **asked),
+                                             **{k: k in flags for k in FLAGS}))
             except SystemExit as e:
                 code = e.code
         text = out.getvalue()
@@ -377,6 +393,37 @@ def lab_command(command, topo, up_says=None, nodes=None, **asked):
                 "lifecycle": [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("Lab lifecycle:")]}
 
 
+def replay(record, topo, verify=False, nodes=None):
+    """`cassian replay --gate` of the bundle that `record` and `topo` make, through the engine's own cmd_replay and cmd_test."""
+    calls = []
+    with workspace() as tmp:
+        given, bundle = tmp / "topo.yaml", tmp / "bundle"
+        bundle.mkdir()
+        given.write_text(yaml.safe_dump(topo, sort_keys=False), encoding="utf-8")
+        (bundle / "results.json").write_text(json.dumps(record), encoding="utf-8")
+        resolved = E.resolve_topology(yaml.safe_load(given.read_text(encoding="utf-8")), topo_path=given)
+        (bundle / "topology.resolved.yaml").write_text(yaml.safe_dump(resolved, sort_keys=False), encoding="utf-8")
+
+        def up(ns):
+            calls.append("up")
+            t = yaml.safe_load(Path(ns.topology).read_text(encoding="utf-8"))
+            A.lab_dir(t["name"]).mkdir(parents=True)
+            (A.lab_dir(t["name"]) / "topology.resolved.yaml").write_text(yaml.safe_dump(t, sort_keys=False), encoding="utf-8")
+
+        out, code = io.StringIO(), 0
+        pairs = [(m, n, v) for m in (cassian, E) for n, v in (
+            ("cmd_up", up), ("cmd_down", lambda _ns: None), ("cmd_collect", lambda _ns: None),
+            ("get_runtime", lambda _t: nodes or Nodes()), ("verify_lab_ready", lambda *_a, **_k: None)) if hasattr(m, n)]
+        with patched(pairs), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            CM.LAST_ERROR_MSG = ""
+            try:
+                E.cmd_replay(argparse.Namespace(artifacts=str(bundle), gate=True, verbose=False, verify_results=verify))
+            except SystemExit as e:
+                code = e.code
+        made = [json.loads(p.read_text()) for p in (tmp / "labs").glob("clab-*/results.json")]
+        return {"code": code, "calls": calls, "text": out.getvalue(), "record": made[0] if made else {}}
+
+
 def said(r):
     """What the run says its exit code is: its EXIT: line, results.json's, and results.json's verdict."""
     return r["exit"], (r["record"].get("overall") or {}).get("exit_code"), r["record"].get("result")
@@ -403,6 +450,217 @@ def leg_scen_fail():
           r["code"] == 1 and said(r) == (["1"], 1, "fail")
           and [s["verdict"] for s in r["record"]["scenarios"]] == ["pass", "fail", "fail"] and r["record"]["tests"] == [],
           (r["code"], said(r), r["record"].get("tests"), r["text"][-200:]))
+
+
+IFACE = {"node": "h1", "if": "eth1"}
+LINK = {"a": "h1", "a_if": "eth1", "b": "h2", "b_if": "eth1"}
+FAULTS = {  # each fault that a scenario can inject: the step, and the step that undoes it, where the language has one
+    "link_down": (LINK, {"link_up": LINK}),
+    "interface_down": (IFACE, {"interface_up": IFACE}),
+    "packet_loss": (dict(IFACE, loss_percent=30), {"packet_loss": dict(IFACE, loss_percent=0)}),
+    "latency": (dict(IFACE, latency_ms=50), {"latency": dict(IFACE, latency_ms=0)}),
+    "bandwidth_cap": (dict(IFACE, bandwidth_mbps=1), None),
+    "prefix_blackhole": ({"node": "h1", "prefix": "10.0.1.0/24"}, None),
+}
+RESTORES = {"link_up", "interface_up"}
+FRESH = "run them one by one, each with --scenario <id> in place of --all-scenarios."
+KEPT = ("run them one by one, each with --scenario <id>, and rebuild the lab with `cassian up <topology.yaml> --reconfigure` "
+        "after each one that injects a fault.")
+AGAIN = ("a replay cannot select one scenario. Run them one by one from the topology file: cassian test <topology.yaml> "
+         "--scenario <id>.")
+WAY_OUT = {"the gate": FRESH, "run": FRESH, "test <lab>": KEPT}
+HALF = "ERROR: two-run: the refusal above concerns the %s topology given with %s: %s. Nothing was deployed.\n"
+
+
+def after_fault_text(fault, way_out, earlier="breaks", later="asks"):
+    return ("ERROR: scenario '%s' comes after scenario '%s', which injects a fault (%s). Why: a verdict may not rest on what an "
+            "earlier scenario left in the lab, restored or not. Valid: %s\n" % (later, earlier, fault, way_out))
+
+
+def fault_topo(steps, expect="fail", last=False):
+    """HOSTS with the check that h1 reaches h2 under `expect`, a scenario `breaks` with `steps`, and a scenario `asks` that runs
+    the check: after `breaks`, or before it (`last`)."""
+    def edit(t):
+        t["tests"] = [dict(t["tests"][0], expect=expect)]
+        t["scenarios"] = [{"id": "breaks", "steps": steps}, {"id": "asks", "steps": [{"run": "there"}]}][::-1 if last else 1]
+    return hosts_with(edit)
+
+
+class FaultNodes(Nodes):
+    """Nodes on which a fault, once applied, hides h2 from h1 for good, undone or not."""
+    def __init__(self):
+        self.applied = []
+
+    def substrate_exec(self, _lab, _node, cmd, **_k):
+        if "show" not in cmd:
+            self.applied.append(" ".join(cmd))
+        return subprocess.CompletedProcess(cmd, 0, "", "")
+
+    def exec(self, lab, node, cmd, **k):
+        text = " ".join(str(c) for c in cmd)
+        if "blackhole" in text:
+            self.applied.append(text)
+        elif "ping -c" in text and self.applied:
+            return subprocess.CompletedProcess(cmd, 1, "2 packets transmitted, 0 received\n", "")
+        return super().exec(lab, node, cmd, **k)
+
+
+def two_run(topo, baseline=None, *, edit_file=None, **asked):
+    """`cassian test --two-run` through the engine's own cmd_test. The hand-over is written down and goes no further."""
+    handed = []
+    with workspace() as tmp:
+        f, g = tmp / "change.yaml", tmp / "baseline.yaml"
+        f.write_text(yaml.safe_dump(topo, sort_keys=False), encoding="utf-8")
+        if baseline is not None:
+            g.write_text(yaml.safe_dump(baseline, sort_keys=False), encoding="utf-8")
+        if edit_file:
+            edit_file(f, g)
+        ns = dict(dict(lab=None, two_run=True, two_run_topology=str(f), two_run_baseline_topology=None if baseline is None else str(g),
+                       candidate_config=str(tmp), scenario=None, all_scenarios=False), **asked)
+        out, code = io.StringIO(), 0
+        with patched([(E, "_cmd_test_two_run", lambda a: handed.append((a.scenario, a.all_scenarios)))]), \
+                contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+            CM.LAST_ERROR_MSG = "as it was"
+            try:
+                E.cmd_test(argparse.Namespace(**ns))
+            except SystemExit as e:
+                code = e.code
+        return {"code": code, "handed": handed, "text": out.getvalue().replace(str(tmp), "<tmp>"), "last": CM.LAST_ERROR_MSG}
+
+
+def fault_names():
+    """The faults validate_scenarios admits, read from its code."""
+    found = [{e.value for e in c.comparators[0].elts} for c in ast.walk(ast.parse(inspect.getsource(T.validate_scenarios)))
+             if isinstance(c, ast.Compare) and isinstance(c.comparators[0], ast.Tuple)
+             and isinstance(c.left, ast.Name) and c.left.id == "action" and isinstance(c.ops[0], ast.NotIn)]
+    return found[0] if len(found) == 1 else found
+
+
+HOLD_THE_SELECTION = {  # each function in src/ that reads or passes `all_scenarios`
+    "cassian_engine.py": {"_selected_scenarios", "_refuse_scenario_after_fault", "_refuse_two_run_scenarios", "cmd_replay", "cmd_run",
+                          "cmd_test"},
+    "cassian_two_run.py": {"_cmd_test_two_run"},       # each half, judged before the hand-over (TWO-RUN)
+    "cassian_tests.py": {"write_test_summary_artifact"},  # prints what a finished run had selected
+}
+
+
+def leg_after_fault():
+    check("AFTER-FAULT the faults of this leg, and the two that bring something up, are the ones the validator admits",
+          fault_names() == set(FAULTS) | RESTORES, fault_names())
+    check("AFTER-FAULT a fault that nobody has written yet counts as injected",
+          getattr(E, "_injected_fault", lambda _step: "")({"fault": {"no_such_fault": {}}}) == "no_such_fault")
+    held = {}
+    for f in sorted((ROOT / "src").glob("cassian*.py")):
+        names = {d.name for d in ast.parse(f.read_text(encoding="utf-8")).body if isinstance(d, ast.FunctionDef) for n in ast.walk(d)
+                 if "all_scenarios" in [getattr(n, a, None) for a in ("id", "arg", "attr", "value")]}
+        if names:
+            held[f.name] = names
+    check("AFTER-FAULT the functions that hold the selection are the ones this leg drives", held == HOLD_THE_SELECTION, held)
+    for fault, (spec, undo) in FAULTS.items():
+        for word, steps in (("left", [{"fault": {fault: spec}}]),) + ((("undone", [{"fault": {fault: spec}}, {"fault": undo}]),) if undo else ()):
+            for expect in ("fail", "pass"):
+                topo, name = fault_topo(steps, expect), "%s, %s, expect: %s" % (fault, word, expect)
+                for command, way_out in WAY_OUT.items():
+                    nodes = FaultNodes()
+                    r = lab_command(command, topo, nodes=nodes, all_scenarios=True)
+                    check("AFTER-FAULT %s, %s: exit 2, U-10's text, nothing brought up and nothing run" % (command, name),
+                          r["code"] == 2 and after_fault_text(fault, way_out) in r["text"] and r["text"].count("ERROR:") == 1
+                          and not r["calls"] and not nodes.applied and not r["record"], (r["code"], r["calls"], nodes.applied, r["text"][-400:]))
+                    nodes = FaultNodes()
+                    r = lab_command(command, topo, nodes=nodes, scenario="asks")
+                    want = 1 if expect == "fail" else 0
+                    check("AFTER-FAULT %s, %s: the scenario alone is judged: exit %d" % (command, name, want),
+                          r["code"] == want and [x["id"] for x in r["record"].get("scenarios", [])] == ["asks"], (r["code"], r["text"][-300:]))
+    lost = [{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]
+    text = after_fault_text("packet_loss", FRESH)
+    for flags in FLAG_SETS:
+        r = run_command(fault_topo(lost), flags, all_scenarios=True)
+        check("AFTER-FAULT run; flags: %s: exit 2, U-10's text, and the lab that is up is left as it was"
+              % (" ".join("--" + x.replace("_", "-") for x in flags) or "none"),
+              r["code"] == 2 and text in r["text"] and r["same"] and set(r["lifecycle"]) <= {"RETAINED"}
+              and not [c for c in r["calls"] if c.split()[0] in ("containerlab", "test", "collect", "up")], (r["code"], r["calls"], r["text"][-300:]))
+    r = run_command(fault_topo(lost), all_scenarios=True, no_test=True, up="ok", lab_up=False)
+    check("AFTER-FAULT control: `run --no-test --all-scenarios` runs no scenario, and goes on", (r["code"], r["calls"][:2]) == (0, ["up", "collect"]), r)
+    r = lab_command("the gate", fault_topo(lost), all_scenarios=True, list_scenarios=True)
+    check("AFTER-FAULT control: `--list-scenarios` lists them", r["code"] == 0 and "- breaks: (steps: 1)" in r["text"], (r["code"], r["text"]))
+    three = fault_topo(lost)
+    three["scenarios"].insert(0, {"id": "first", "steps": [{"run": "there"}]})
+    three["scenarios"].append({"id": "later still", "steps": lost})
+    for command, way_out in WAY_OUT.items():
+        r = lab_command(command, three, all_scenarios=True, scenario="asks")
+        check("AFTER-FAULT %s, both options given, a scenario before the fault: the text names the fault's scenario and the next one" % command,
+              r["code"] == 2 and after_fault_text("packet_loss", way_out) in r["text"], (r["code"], r["text"][-300:]))
+        for label, topo, asked, ran in (
+                ("the fault last", fault_topo(lost, "pass", last=True), dict(all_scenarios=True), ["asks", "breaks"]),
+                ("the fault's scenario alone, which asks after its own fault", fault_topo(lost + [{"run": "there"}]), dict(scenario="breaks"), ["breaks"]),
+                ("a scenario before it that only brings a link up", fault_topo([{"fault": FAULTS["link_down"][1]}], "fail"),
+                 dict(all_scenarios=True), ["breaks", "asks"])):
+            nodes = FaultNodes()
+            r = lab_command(command, topo, nodes=nodes, **asked)
+            check("AFTER-FAULT control: %s, %s: admitted, exit 0, and it ran" % (command, label),
+                  r["code"] == 0 and [x["id"] for x in r["record"].get("scenarios", [])] == ran and nodes.applied, (r["code"], nodes.applied, r["text"][-300:]))
+
+
+def leg_two_run():
+    bad, good = fault_topo([{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]), hosts_with(lambda t: None)
+    first, change = after_fault_text("packet_loss", FRESH), ("change", "--two-run-topology", "<tmp>/change.yaml")
+    base = ("baseline", "--two-run-baseline-topology", "<tmp>/baseline.yaml")
+    for label, topo, baseline, half in (("one topology", bad, None, None), ("two topologies, the baseline", good, bad, base),
+                                        ("two topologies, the change", bad, good, change), ("two topologies, both", bad, bad, base)):
+        r = two_run(topo, baseline, all_scenarios=True)
+        check("TWO-RUN a scenario after a fault, %s: exit 2, U-10's text, the half where there are two, and no hand-over" % label,
+              (r["code"], r["text"], r["handed"]) == (2, first + (HALF % half if half else ""), []), r)
+        r = two_run(topo, baseline, scenario="asks" if half is None or half is change else "passes")
+        check("TWO-RUN control: one scenario selected, %s: handed over, with nothing printed" % label,
+              (r["code"], r["text"], len(r["handed"]), r["last"]) == (0, "", 1, "as it was"), r)
+    for label, edit, _code in REFUSED_INPUTS[3:]:
+        topo = topo_with(edit)
+        got = V.pmr_commands(topo, topo, only=("test --two-run, one topology", "test --two-run, two topologies"))
+        for cmd, (code, text, touched) in got.items():
+            errors = [ln for ln in text.splitlines() if ln.startswith("ERROR:")]
+            check("TWO-RUN `%s` with a scenario refused by %s: exit 2, one reason, nothing deployed" % (cmd, label),
+                  code == 2 and errors[0].startswith("ERROR: scenario 's1' step[2]") and "deploy/provision failed" not in text and not touched
+                  and len(errors) == (2 if "two topologies" in cmd else 1) and all("two-run: the refusal above" in e for e in errors[1:]),
+                  (code, text[-400:], touched))
+    for label, kw in (("a change file that is not there", dict(edit_file=lambda f, g: f.unlink())),
+                      ("a change file that is no YAML", dict(edit_file=lambda f, g: f.write_text("a: [", encoding="utf-8"))),
+                      ("a topology the validator refuses", dict(edit_file=lambda f, g: f.write_text("name: x\nno_such_key: 1\n", encoding="utf-8")))):
+        for baseline in (None, bad):
+            r = two_run(bad, baseline, all_scenarios=True, **kw)
+            check("TWO-RUN %s, %s: left to the two-run's own lines, with nothing printed before them"
+                  % (label, "one topology" if baseline is None else "a baseline that B29 would refuse"),
+                  (r["code"], r["text"], len(r["handed"]), r["last"]) == (0, "", 1, "as it was"), r)
+    unresolved = hosts_with(lambda t: (t.update(scenarios=bad["scenarios"]), t["tests"].append({"name": "x", "kind": "invariant", "type": "nope"})))
+    r = two_run(unresolved, all_scenarios=True)
+    check("TWO-RUN a topology the resolver refuses: the same", (r["code"], r["text"], len(r["handed"]), r["last"]) == (0, "", 1, "as it was"), r)
+    r = two_run(bad, bad, all_scenarios=True, lab="given")
+    check("TWO-RUN a positional with two topologies: the same", (r["code"], r["text"], len(r["handed"])) == (0, "", 1), r)
+
+
+def leg_replay():
+    lost = [{"fault": {"packet_loss": FAULTS["packet_loss"][0]}}]
+    two = hosts_with(lambda t: t.update(tests=t["tests"][:1], scenarios=[{"id": x, "steps": [{"run": "there"}]} for x in ("a", " b ")]))
+    for label, topo, asked, ran, tests in (
+            ("all of two scenarios", two, dict(all_scenarios=True), ["a", " b "], 0),
+            ("one of two, by an id with spaces", two, dict(scenario=" b "), [" b "], 0),
+            ("the declared tests", two, {}, [], 1),
+            ("a fault last", fault_topo(lost, "pass", last=True), dict(all_scenarios=True), ["asks", "breaks"], 0)):
+        source = lab_command("the gate", topo, nodes=FaultNodes(), **asked)
+        for verify in (False, True):
+            r = replay(source["record"], topo, verify, nodes=FaultNodes())
+            check("REPLAY of %s%s: exit 0, and it runs the same" % (label, ", --verify-results" if verify else ""),
+                  (source["code"], r["code"], r["calls"]) == (0, 0, ["up"]) and len(r["record"]["tests"]) == tests
+                  and [x["id"] for x in r["record"]["scenarios"]] == [x["id"] for x in source["record"]["scenarios"]] == ran,
+                  (source["code"], r["code"], [x["id"] for x in r["record"].get("scenarios", [])], r["text"][-300:]))
+    topo = fault_topo(lost, "pass")
+    with patched([(E, "_refuse_scenario_after_fault", lambda *_a, **_k: None)] * hasattr(E, "_refuse_scenario_after_fault")):
+        source = lab_command("the gate", topo, all_scenarios=True, keep_going=True, nodes=FaultNodes())
+    check("REPLAY the older record is one of both scenarios", [x["id"] for x in source["record"]["scenarios"]] == ["breaks", "asks"], source["record"])
+    for verify in (False, True):
+        r = replay(source["record"], topo, verify)
+        check("REPLAY of an older record over a fault%s: exit 2, U-10's text with a replay's way out, nothing brought up"
+              % (", --verify-results" if verify else ""),
+              r["code"] == 2 and after_fault_text("packet_loss", AGAIN) in r["text"] and not r["calls"], (r["code"], r["calls"], r["text"][-400:]))
 
 
 VALID = "Valid scenario ids: fails by its test, fails by its wait, passes"
@@ -592,7 +850,7 @@ def leg_capture_refused():
                                 "step[1].pcap_start.target: " + V.PMR_CAPTURE_NODE % ("r1", "frr")),
                                ("a second start", [START, START], (TWICE % ("c1", 2, 1, 2)).split("' ", 1)[1].strip())):
         bad = cap_topo(steps)
-        got = V.pmr_commands(bad, bad, only=[c for c in V.PMR_FRR_EXITS if c != "collect" and "--two-run" not in c])
+        got = V.pmr_commands(bad, bad, only=[c for c in V.PMR_FRR_EXITS if c != "collect"])
         for cmd, (code, text_out, touched) in got.items():
             check("CAPTURE-REFUSED `%s` with %s: exit 2, the text, nothing touched" % (cmd, label),
                   code == 2 and "scenario 'c1' " + text in text_out and not touched, (code, text_out[-300:], touched))
@@ -826,6 +1084,9 @@ def leg_capture_wrong():
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
+leg_after_fault()
+leg_two_run()
+leg_replay()
 leg_scen_fail()
 leg_scen_id()
 leg_scen_input()
@@ -838,7 +1099,8 @@ leg_capture_wrong()
 if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
-print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); a failed scenario exits 1 and "
+print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); no run gives a verdict for a "
+      "scenario after a fault, on any path (REQ-PMR-23, -25, -26); a failed scenario exits 1 and "
       "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28); a capture is "
       "taken on a host only, one at a time (REQ-PMR-19, -22), is filed under its own scenario (REQ-PMR-20), and is closed when that "
       "ends (REQ-PMR-21)." % _COUNT[0])
