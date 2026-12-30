@@ -1014,16 +1014,29 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
         if isinstance(n, dict) and isinstance(n.get("name"), str)
     }
 
-    def _refuse_capture_on_vm(where: str, *refs: tuple[str, str]) -> None:
-        """T-16: refuse a capture whose target names a vm-runtime node, by `node` or as either end of a link."""
-        for field, name in refs:
-            why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
-            if why is not None:
-                die(
-                    f"{where}.target: '{field}: {name}' names a node of type '{node_decl[name].get('type')}', where packet "
-                    f"capture is refused. Why: {why}. Valid: capture on a 'host' node, by 'node' and 'iface'.",
-                    code=2,
-                )
+    # REQ-PMR-19 (B36; rulings 5, 12): a capture is taken on a host, given by `node` and `iface`. The node's type decides, and
+    # its image is not looked at. A vm-runtime node keeps T-16's text, with its provider's own reason.
+    capture_valid = "Valid: capture on a 'host' node, by 'node' and 'iface'."
+
+    def _refuse_capture_on_node(where: str, field: str, name: str) -> None:
+        """U-8, the node: refuse a capture on a node that is no host."""
+        ntype = str((node_decl.get(name) or {}).get("type") or "").strip()
+        why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
+        if why is None and ntype.lower() == "host":
+            return
+        if why is None:
+            why = ("a capture needs tcpdump on the node, and Cassian Gate counts on it on 'host' nodes only, whatever image "
+                   "the node uses")
+        die(f"{where}.target: '{field}: {name}' names a node of type '{ntype}', where packet capture is refused. Why: {why}. "
+            f"{capture_valid}", code=2)
+
+    def _refuse_capture_on_link(where: str, a: str, b: str) -> None:
+        """U-8, the link form: refused on any node. An end that is a vm-runtime node is named with its own reason, as T-16 does."""
+        for field, name in (("a", a), ("b", b)):
+            if nos_vm_node_refusal(node_decl.get(name), "packet_capture") is not None:
+                _refuse_capture_on_node(where, field, name)
+        die(f"{where}.target: 'a: {a}, b: {b}' names a link, where packet capture is refused. Why: a capture runs on one node's "
+            f"interface, and a link names two. {capture_valid}", code=2)
 
     for si, sc in enumerate(scenarios, start=1):
         ctx = f"scenarios[{si}]"
@@ -1049,6 +1062,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
         if not isinstance(steps, list) or not steps:
             die(f"scenario '{sid}': 'steps' must be a non-empty list")
 
+        capture_at: int | None = None  # REQ-PMR-22 (B37): the step whose capture is still running, if one is
         for step_i, step in enumerate(steps, start=1):
             sctx = f"scenario '{sid}' step[{step_i}]"
 
@@ -1189,7 +1203,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.pcap_start.target.node: unknown node '{node_s}'")
-                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("node", node_s))
+                    _refuse_capture_on_node(f"{sctx}.pcap_start", "node", node_s)
 
                     # iface must exist on that node in topo['links'] endpoints
                     links = topo.get("links", []) or []
@@ -1249,29 +1263,12 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         if not isinstance(b_if, str) or not b_if.strip():
                             die(f"{sctx}.pcap_start.target.b_if: must be a non-empty string")
 
-                    a = str(tgt.get("a") or "").strip()
-                    b = str(tgt.get("b") or "").strip()
-                    matches = _link_matches(a, b)
-                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("a", a), ("b", b))
+                    _refuse_capture_on_link(f"{sctx}.pcap_start", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                    if a_if is None and b_if is None:
-                        if len(matches) == 0:
-                            die(f"{sctx}.pcap_start.target: no declared link found between {a} and {b}")
-                        if len(matches) > 1:
-                            die(
-                                f"{sctx}.pcap_start.target: ambiguous links between {a} and {b} "
-                                f"({len(matches)} found); provide a_if/b_if"
-                            )
-                    else:
-                        a_if_s = str(a_if).strip()
-                        b_if_s = str(b_if).strip()
-                        if (a_if_s, b_if_s) not in matches:
-                            known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                            die(
-                                f"{sctx}.pcap_start.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                f"does not match any declared link between {a} and {b}. "
-                                f"Known links: {known}"
-                            )
+                if capture_at is not None:
+                    die(f"{sctx}.pcap_start: a capture is already running, started at step[{capture_at}]. Why: a scenario runs one "
+                        f"capture at a time. Valid: stop it with pcap_stop before step[{step_i}].", code=2)
+                capture_at = step_i
 
             # ---- pcap_stop ----
             if "pcap_stop" in step:
@@ -1329,7 +1326,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         }
                         if node_s not in by_name:
                             die(f"{sctx}.pcap_stop.target.node: unknown node '{node_s}'")
-                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("node", node_s))
+                        _refuse_capture_on_node(f"{sctx}.pcap_stop", "node", node_s)
 
                         links = topo.get("links", []) or []
 
@@ -1386,29 +1383,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                             if not isinstance(b_if, str) or not b_if.strip():
                                 die(f"{sctx}.pcap_stop.target.b_if: must be a non-empty string")
 
-                        a = str(tgt.get("a") or "").strip()
-                        b = str(tgt.get("b") or "").strip()
-                        matches = _link_matches(a, b)
-                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("a", a), ("b", b))
+                        _refuse_capture_on_link(f"{sctx}.pcap_stop", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                        if a_if is None and b_if is None:
-                            if len(matches) == 0:
-                                die(f"{sctx}.pcap_stop.target: no declared link found between {a} and {b}")
-                            if len(matches) > 1:
-                                die(
-                                    f"{sctx}.pcap_stop.target: ambiguous links between {a} and {b} "
-                                    f"({len(matches)} found); provide a_if/b_if"
-                                )
-                        else:
-                            a_if_s = str(a_if).strip()
-                            b_if_s = str(b_if).strip()
-                            if (a_if_s, b_if_s) not in matches:
-                                known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                                die(
-                                    f"{sctx}.pcap_stop.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                    f"does not match any declared link between {a} and {b}. "
-                                    f"Known links: {known}"
-                                )
+                capture_at = None
 
             # ---- run ----
             if "run" in step:

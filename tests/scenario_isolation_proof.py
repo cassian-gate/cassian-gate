@@ -45,16 +45,26 @@ LEG (PO-13; REQ-PMR-28, row BL-P2-4.5c-346)
                and `pass`, and `pass` where it declares nothing. The places are read from the engine's code by the reason each
                writes, so a fifth, or one of these written elsewhere too, is red. Control: the test that ran keeps its record.
 
+LEG (PO-12, the refusals; REQ-PMR-19 and -22, rows BL-P2-4.5c-334, -337 and -360; rulings 5 and 12)
+  CAPTURE-REFUSED  A packet capture whose target is no host by `node` and `iface`: refused, exit 2, with U-8's text whole, for
+               `pcap_start` and for a `pcap_stop` that names a target. The node types are the model's own registry, so one that
+               is added with no case here is red. By link: refused whatever its ends are. An image of the operator's own changes
+               nothing. A second start before a stop: refused with U-9's text, which names both steps. Every command that judges
+               a scenario before a lab refuses both, with nothing touched. Controls, admitted: a host by `node` and `iface`, two
+               captures one after the other, one in each of two scenarios, a stop with no target.
+
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
 mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID, SCEN-INPUT and
-NOT-REACHED are red on cassian-gate fbf3dd5.
+NOT-REACHED are red on cassian-gate fbf3dd5, and CAPTURE-REFUSED on 439238d.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
 inside `up` after the input was judged valid (an image that is missing, a deploy that fails), is RUN-STAGE's. SCEN-FAIL
 fails a scenario by a ping test and by a ping wait: another step that fails ends the run by the same line of the engine, and
 is not driven here. A two-run judges its halves by their records, not by these exit codes, and is not driven either.
-NOT-REACHED reads the records of ping and tcp tests; the four places do not look at the kind of the test.
+NOT-REACHED reads the records of ping and tcp tests; the four places do not look at the kind of the test. CAPTURE-REFUSED judges
+the validator's own answer: that an image has no tcpdump is not shown here. Its commands are a list by hand, without `replay`;
+`collect` judges no scenario, and a two-run does so in each half's `up` until handover B29's check lands (WI-11).
 
 Run:  python3 tests/scenario_isolation_proof.py      Exit 0 = GREEN, 1 = RED.
 """
@@ -73,14 +83,18 @@ from pathlib import Path
 import yaml
 
 ROOT = Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT / "src"))
+sys.path[:0] = [str(ROOT / "src"), str(ROOT / "tests")]
 
 import cassian  # noqa: E402
 import cassian_artifacts as A  # noqa: E402
 import cassian_common as CM  # noqa: E402
 import cassian_engine as E  # noqa: E402
+import cassian_model as M  # noqa: E402
 import cassian_runtime_container as RCT  # noqa: E402
 import cassian_tests as T  # noqa: E402
+import vm_runtime_validate_rejection_proof as V  # noqa: E402
+
+CM._QUIET_DIE = False  # that proof turns it on when it is imported
 
 _FAILED, _COUNT = [], [0]
 
@@ -491,6 +505,80 @@ def leg_not_reached():
                   (ran, r["code"], r["text"][-300:]))
 
 
+def cap_topo(*scenarios):
+    """V's topology, r1 (frr), s1 (sonic-vm), h1 and h2 (hosts), with fw1 (nft-fw) and a link between the hosts. A scenario is a
+    list of steps; they are named c1, c2 and so on."""
+    t = V._w14_topo()
+    t["nodes"].append({"name": "fw1", "type": "nft-fw"})
+    t["links"] += [{"endpoints": ["fw1:eth1", "r1:eth3"]}, {"endpoints": ["h1:eth2", "h2:eth2"]}]
+    t["scenarios"] = [{"id": "c%d" % i, "steps": s} for i, s in enumerate(scenarios, start=1)]
+    return t
+
+
+WAIT = {"wait": {"seconds": 1}}
+START, STOP = {"pcap_start": {"target": {"node": "h1", "iface": "eth1"}}}, {"pcap_stop": {}}
+TWICE = ("ERROR: scenario '%s' step[%d].pcap_start: a capture is already running, started at step[%d]. Why: a scenario runs one "
+         "capture at a time. Valid: stop it with pcap_stop before step[%d].\n")
+
+
+def leg_capture_refused():
+    on = {n["type"]: n["name"] for n in cap_topo()["nodes"] if n["type"] != "host"}
+    check("CAPTURE-REFUSED the node types driven here are the ones the model registers", set(on) == set(M.NOS_PROVIDERS), on)
+    links = (("h1", "h2", {}), ("r1", "h1", {}), ("fw1", "r1", {}), ("h1", "h2", {"a_if": "eth2", "b_if": "eth2"}))
+    for act in ("pcap_start", "pcap_stop"):
+        place = "ERROR: scenario 'c1' step[1].%s.target: %s\n"
+        for ntype, name in sorted(on.items()):
+            step = {act: {"target": {"node": name, "iface": "eth1"}}}
+            want = V.PMR_CAPTURE_NODE % (name, ntype)
+            if ntype == "sonic-vm":  # T-16 stands: the provider's own reason
+                want = want.split("Why: ")[0] + "Why: " + V.W14_REASONS["packet_capture"] + ". " + V.PMR_CAPTURE_VALID
+            got = V._w14(cap_topo([step]))
+            check("CAPTURE-REFUSED %s on a node of type %s: exit 2, the text whole" % (act, ntype), got == (2, place % (act, want)), got)
+            own = cap_topo([step])
+            next(n for n in own["nodes"] if n["name"] == name)["image"] = "example.org/with-tcpdump:1"
+            got = V._w14(own)
+            check("CAPTURE-REFUSED %s on a node of type %s with an image of the operator's own: the same" % (act, ntype),
+                  got == (2, place % (act, want)), got)
+        for a, b, ifs in links:
+            got = V._w14(cap_topo([{act: {"target": dict(ifs, a=a, b=b)}}]))
+            check("CAPTURE-REFUSED %s by link, %s and %s%s: exit 2, the text whole" % (act, a, b, ", with interfaces" if ifs else ""),
+                  got == (2, place % (act, V.PMR_CAPTURE_LINK % (a, b))), got)
+        new = {"nodes": [{"name": "n1", "type": "a-new-type"}], "scenarios": [{"id": "c1", "steps": [{act: {"target": {
+            "node": "n1", "iface": "eth1"}}}]}]}
+        err, code = io.StringIO(), None
+        with contextlib.redirect_stderr(err):
+            try:
+                T.validate_scenarios(new)
+            except SystemExit as e:
+                code = e.code
+        check("CAPTURE-REFUSED %s on a node of a type nobody registered: refused by default" % act,
+              (code, err.getvalue()) == (2, place % (act, V.PMR_CAPTURE_NODE % ("n1", "a-new-type"))), (code, err.getvalue()))
+    for label, scenarios, sid, n, m in (("two starts", [[START, START]], "c1", 2, 1),
+                                        ("a third one, after a stop", [[START, WAIT, STOP, START, WAIT, START]], "c1", 6, 4),
+                                        ("in the second scenario", [[START, STOP], [WAIT, START, START]], "c2", 3, 2)):
+        got = V._w14(cap_topo(*scenarios))
+        check("CAPTURE-REFUSED %s: exit 2, and the text names both steps" % label, got == (2, TWICE % (sid, n, m, n)), got)
+    for label, scenarios in (("a host by node and iface, then a stop", [[START, STOP]]), ("two captures, one after the other", [[START, STOP, START, STOP]]),
+                             ("one in each of two scenarios, the first never stopped", [[START, WAIT], [START, STOP]]),
+                             ("a stop that names a host", [[START, {"pcap_stop": START["pcap_start"]}, START]])):
+        got = V._w14(cap_topo(*scenarios))
+        check("CAPTURE-REFUSED control: %s: admitted" % label, got == (None, ""), got)
+    for label, steps, text in (("a capture on an frr node", [{"pcap_start": {"target": {"node": "r1", "iface": "eth1"}}}],
+                                "step[1].pcap_start.target: " + V.PMR_CAPTURE_NODE % ("r1", "frr")),
+                               ("a second start", [START, START], (TWICE % ("c1", 2, 1, 2)).split("' ", 1)[1].strip())):
+        bad = cap_topo(steps)
+        got = V.pmr_commands(bad, bad, only=[c for c in V.PMR_FRR_EXITS if c != "collect" and "--two-run" not in c])
+        for cmd, (code, text_out, touched) in got.items():
+            check("CAPTURE-REFUSED `%s` with %s: exit 2, the text, nothing touched" % (cmd, label),
+                  code == 2 and "scenario 'c1' " + text in text_out and not touched, (code, text_out[-300:], touched))
+    good = {"name": "capture-control", "nodes": [{"name": n, "type": "host"} for n in ("h1", "h2")],  # no VM: `up` asks for /dev/kvm
+            "links": [{"endpoints": ["h1:eth1", "h2:eth1"], "ipv4": ["192.0.2.1/24", "192.0.2.2/24"]}], "tests": [],
+            "scenarios": [{"id": "c1", "steps": [START, STOP]}]}
+    code, text_out, touched = V.pmr_commands(good, good, only=("up",))["up"]
+    check("CAPTURE-REFUSED control: `up` with a capture on a host goes on to `containerlab deploy`, and gets no further",
+          code != 0 and any("containerlab deploy" in t for t in touched), (code, text_out[-300:], touched))
+
+
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
@@ -498,10 +586,12 @@ leg_scen_fail()
 leg_scen_id()
 leg_scen_input()
 leg_not_reached()
+leg_capture_refused()
 
 if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
 print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); a failed scenario exits 1 and "
-      "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28)." % _COUNT[0])
+      "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28); a capture is "
+      "taken on a host only, one at a time (REQ-PMR-19, -22)." % _COUNT[0])
 sys.exit(0)

@@ -81,7 +81,11 @@ Additional obligations:
            exits 2 and is T-15's, T-16's or T-17's text whole, with the ratified
            reason, pinned here as a literal; the same input on a container
            node is admitted; a token planted as implemented admits its forms,
-           and one taken away still refuses them. Admitted: the own loopback
+           and one taken away still refuses them. A packet capture is the
+           exception since Phase 2 pre-main repairs WI-10 (REQ-PMR-19; B36):
+           it is admitted on a host by `node` and `iface` only, so that is
+           its control, and the planted token changes its reason and not the
+           refusal. Admitted: the own loopback
            in three spellings, empty keys, a preconfigured node with every
            key, a pcap_stop with no target. Three forms also run through
            `cassian validate`. Coverage limits (PBE-P2-8): the forms are the
@@ -253,7 +257,8 @@ def _w14(td, topo_path=None):
 
 
 def _w14_scenario_cases():
-    """(label, step on the sonic-vm node, the same step between container nodes, token, the message whole)."""
+    """(label, step on the sonic-vm node, the step that is admitted, token, the message whole). The admitted step is the same
+    one between container nodes; for a capture it is the one on a host, by `node` and `iface` (REQ-PMR-19)."""
     def t15(ref):
         return ("ERROR: scenario 'w14' step[1].fault.prefix_blackhole: '%s' names a node of type 'sonic-vm', where this "
                 "fault is refused. Why: %s. Valid: give 'node' a node whose resolved runtime is 'container'.\n"
@@ -267,12 +272,22 @@ def _w14_scenario_cases():
     yield ("fault prefix_blackhole", hole("s1"), hole("r1"), "prefix_blackhole", t15("node: s1"))
     for act in ("pcap_start", "pcap_stop"):
         cap = lambda _act=act, **target: {_act: {"target": target}}
-        yield (act + " by node", cap(node="s1", iface="eth1"), cap(node="h1", iface="eth1"), "packet_capture",
+        host = cap(node="h1", iface="eth1")
+        yield (act + " by node", cap(node="s1", iface="eth1"), host, "packet_capture",
                t16(act, "node: s1"))
-        yield (act + " by link, end a", cap(a="s1", b="r1"), cap(a="r1", b="h1"), "packet_capture", t16(act, "a: s1"))
-        yield (act + " by link, end b", cap(a="r1", b="s1"), cap(a="h1", b="r1"), "packet_capture", t16(act, "b: s1"))
-        yield (act + " by link with interfaces", cap(a="r1", b="s1", a_if="eth1", b_if="eth1"),
-               cap(a="r1", b="h1", a_if="eth2", b_if="eth1"), "packet_capture", t16(act, "b: s1"))
+        yield (act + " by link, end a", cap(a="s1", b="r1"), host, "packet_capture", t16(act, "a: s1"))
+        yield (act + " by link, end b", cap(a="r1", b="s1"), host, "packet_capture", t16(act, "b: s1"))
+        yield (act + " by link with interfaces", cap(a="r1", b="s1", a_if="eth1", b_if="eth1"), host, "packet_capture",
+               t16(act, "b: s1"))
+
+
+# U-8 (Phase 2 pre-main repairs WI-10; REQ-PMR-19): the reasons that are not a provider's own. tests/scenario_isolation_proof.py
+# reads them here.
+PMR_CAPTURE_VALID = "Valid: capture on a 'host' node, by 'node' and 'iface'."
+PMR_CAPTURE_NODE = ("'node: %s' names a node of type '%s', where packet capture is refused. Why: a capture needs tcpdump on the "
+                    "node, and Cassian Gate counts on it on 'host' nodes only, whatever image the node uses. " + PMR_CAPTURE_VALID)
+PMR_CAPTURE_LINK = ("'a: %s, b: %s' names a link, where packet capture is refused. Why: a capture runs on one node's interface, "
+                    "and a link names two. " + PMR_CAPTURE_VALID)
 
 
 def _w14_key_cases():
@@ -311,7 +326,8 @@ def po21():
     for label, vm, container, tok, want in cases:
         got = _w14(vm)
         check("PO-21 %s on the sonic-vm node: refused, exit 2, the ratified text whole" % label, got == (2, want))
-        check("PO-21 %s between container nodes: admitted (the controlled difference)" % label,
+        check("PO-21 %s %s: admitted (the controlled difference)"
+              % (label, "moved to a host, by node and iface" if tok == "packet_capture" else "between container nodes"),
               _w14(container) == (None, ""))
         try:
             sp.capabilities[tok] = _impl_tok()
@@ -321,7 +337,14 @@ def po21():
         finally:
             sp.capabilities.clear()
             sp.capabilities.update(saved)
-        check("PO-21 %s: admitted once the provider declares %s implemented" % (label, tok), planted == (None, ""))
+        if tok == "packet_capture":  # B36: the type of the node decides, and not what its provider declares
+            (act, spec), = vm["scenarios"][0]["steps"][0].items()
+            t = spec["target"]
+            text = PMR_CAPTURE_NODE % ("s1", "sonic-vm") if "node" in t else PMR_CAPTURE_LINK % (t["a"], t["b"])
+            check("PO-21 %s: still refused once the provider declares %s implemented, by the node's type or the link form" % (label, tok),
+                  planted == (2, "ERROR: scenario 'w14' step[1].%s.target: %s\n" % (act, text)))
+        else:
+            check("PO-21 %s: admitted once the provider declares %s implemented" % (label, tok), planted == (None, ""))
         check("PO-21 %s: still refused, exit 2, when the provider does not declare %s (deny-by-default)" % (label, tok),
               undeclared[0] == 2 and "capability '%s' is not declared by NOS provider 'sonic-vm'" % tok in undeclared[1])
     check("PO-21 provider capabilities restored", dict(sp.capabilities) == saved)

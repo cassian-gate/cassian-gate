@@ -2526,6 +2526,27 @@ Prefer `wait_for` with an invariant condition over fixed `wait: { seconds: N }` 
 
 ---
 
+### `pcap_start` and `pcap_stop` (packet capture)
+
+Start and stop a packet capture. A capture is supporting evidence.
+
+```yaml
+- pcap_start:
+    target:
+      node: h1
+      iface: eth1
+- run: h1_to_h2
+- pcap_stop: {}
+```
+
+Rules:
+
+- a capture is taken on a `host` node, given by `node` and `iface`. On a node of any other type, and by link (`a` and `b`), it is rejected at validation time with exit code `2`. A `pcap_stop` that names a target follows the same rule
+- this holds whatever image the node uses: your own FRR or firewall image that has `tcpdump` is refused as well
+- a scenario runs one capture at a time: a second `pcap_start` before a `pcap_stop` is rejected at validation time with exit code `2`. Two captures one after the other are valid
+
+---
+
 ## Grey Failures (Deterministic Degradation)
 
 Grey failures are **scenario-only capabilities**, not standalone CLI commands.

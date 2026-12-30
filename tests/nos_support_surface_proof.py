@@ -238,7 +238,10 @@ PRE_TEXT = (" (`sonic_mode: preconfigured`) validation accepts these keys, and C
             "`config_db.json` file you supply is the node's configuration.")
 STEPS_TEXT = ("he fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that "
               "names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at "
-              "validation time with exit code `2`.")
+              "validation time with exit code `2`."
+              # D-6 (Phase 2 pre-main repairs WI-10): the sentence stays for `sonic-vm`, and points to the general rule
+              " A capture is taken on a `host` node only: the rule is in the [cheatsheet](cheatsheet.md), under "
+              '"`pcap_start` and `pcap_stop`".')
 W14_TEXTS = (  # (document, what, text)
     ("page", "S-13, the refused keys", "- **Refused keys on a generated node:** " + KEYS_TEXT),
     ("page", "S-13, a preconfigured node", "- **On a preconfigured node**" + PRE_TEXT),
@@ -404,7 +407,7 @@ W17_TEXTS = (
      " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
      "classes are:\n"),
 )
-# Phase 2 pre-main repairs (PO-14): the sentences of WI-9, and the ones they replace.
+# Phase 2 pre-main repairs (PO-14): the sentences of WI-9 and WI-10, and the ones they replace.
 PMR_TEXTS = (
     ("cli", "D-9, --all-scenarios", "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n"),
     ("cli", "D-10, the redirect", "`, which\nis NOS-agnostic. On a vm-runtime node it does not offer\n"),
@@ -412,6 +415,14 @@ PMR_TEXTS = (
     ("cheat", "D-15, the record of a failed send",
      "\n- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record. When the file could not be sent to the node, "
      "its `stderr` names the node, the destination and the check that failed, as the terminal does.\n"),
+    ("cheat", "D-11, where a capture is taken",
+     "\n- a capture is taken on a `host` node, given by `node` and `iface`. On a node of any other type, and by link (`a` and "
+     "`b`), it is rejected at validation time with exit code `2`. A `pcap_stop` that names a target follows the same rule\n"),
+    ("cheat", "D-11, whatever image the node uses",
+     "\n- this holds whatever image the node uses: your own FRR or firewall image that has `tcpdump` is refused as well\n"),
+    ("cheat", "D-11, one capture at a time",
+     "\n- a scenario runs one capture at a time: a second `pcap_start` before a `pcap_stop` is rejected at validation time with "
+     "exit code `2`. Two captures one after the other are valid\n"),
 )
 PMR_GONE = (("cli", "after steady-state tests"), ("cli", "allow-listed"), ("cheat", "allow-listed"))
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
