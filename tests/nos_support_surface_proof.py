@@ -423,6 +423,20 @@ PMR_TEXTS = (
     ("cheat", "D-11, one capture at a time",
      "\n- a scenario runs one capture at a time: a second `pcap_start` before a `pcap_stop` is rejected at validation time with "
      "exit code `2`. Two captures one after the other are valid\n"),
+    ("cheat", "D-11, where a capture is filed",
+     "\n- each capture is filed under its own scenario: `labs/clab-<lab>/artifacts/pcap/<scenario "
+     "id>/<step>_<label>_<node>_<iface>.pcap`, with a `.meta.json` beside it that says how it was closed. In an id, "
+     "every character but a letter, a digit, `.`, `_` and `-` becomes `_` (in an id of dots alone, the dots do), and "
+     "`-2`, `-3` and so on follow where another scenario of the file already has that folder; `scenario_id` in the "
+     "`.meta.json` is the id as you wrote it\n"),
+    ("cheat", "D-11, a capture is closed when its scenario ends",
+     "\n- a capture that is still running when its scenario ends is closed then, as `pcap_stop` would close it: after "
+     "the last step, after a step that fails, and after a step that stops the run. Its `step_seq_stop` is `null`. A "
+     "`cassian` process that is killed from outside closes nothing\n"),
+    ("cheat", "D-11, a capture moves no verdict",
+     "\n- a capture never changes a verdict or an exit code. One that could not be started or closed says so in "
+     "`results.json`, under `authority.supporting_evidence`, and the run goes on. When a step stops the run, the "
+     "capture's file and its `.meta.json` are what remains: `results.json` does not list them\n"),
 )
 PMR_GONE = (("cli", "after steady-state tests"), ("cli", "allow-listed"), ("cheat", "allow-listed"))
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "

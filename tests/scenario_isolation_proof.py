@@ -53,9 +53,25 @@ LEG (PO-12, the refusals; REQ-PMR-19 and -22, rows BL-P2-4.5c-334, -337 and -360
                a scenario before a lab refuses both, with nothing touched. Controls, admitted: a host by `node` and `iface`, two
                captures one after the other, one in each of two scenarios, a stop with no target.
 
+LEGS (PO-12, the captures; REQ-PMR-20 and -21, row BL-P2-4.5c-360; PMR-S7-R1 to -R3). The nodes have a shell and a tcpdump that
+are constructed: a start writes a file in the node, and a file whose tcpdump still runs says so when it is copied out.
+  CAPTURE-ENDS   A capture never stopped, however its scenario ends: after its last step, after a test and after a wait_for that
+               fails, with and without --keep-going, and after a step that stops the run. On the three commands: tcpdump is
+               stopped, then the file is copied out under the scenario's folder; its .meta.json and its evidence entry say how the
+               closing went, with no `step_seq_stop`. The exit code, the verdicts and the message are those of the same scenario
+               with no capture. Where a step stopped the run, what remains is the file and its .meta.json (PMR-S7-R3).
+  CAPTURE-OWN    Two scenarios with a capture each: each has its own folder, file and entries, and nothing goes to `None`. The
+               second one's capture starts whatever became of the first. Ids that would share a folder get their own, inside the
+               folder of captures, and the same one when the scenario runs alone (PMR-S7-R2). The scenario runner does not read
+               the id that was asked for on the command line.
+  CAPTURE-WRONG  Every command that a capture sends, failing in each way it can: the run goes on, no verdict, exit code or
+               message moves, the evidence says what went wrong and names no path of this machine, and the next capture starts. A
+               file that an earlier run left in the node is not taken for this capture's.
+
 NON-VACUITY. RUN-REFUSED and RUN-STAGE are red on the tree before the repair (cassian-gate ed80003). The planted
 mutations and their outcomes are in the message of the commit that landed the legs. SCEN-FAIL, SCEN-ID, SCEN-INPUT and
-NOT-REACHED are red on cassian-gate fbf3dd5, and CAPTURE-REFUSED on 439238d.
+NOT-REACHED are red on cassian-gate fbf3dd5, and CAPTURE-REFUSED, CAPTURE-ENDS, CAPTURE-OWN and
+CAPTURE-WRONG on 439238d.
 
 COVERAGE LIMITS (PBE-P2-8, -14). The stand-in answers as it is told: that containerlab removes a lab when it is asked to
 is not shown here. The five ways of refusing are a list by hand, one for each source and code; a refusal raised later,
@@ -65,6 +81,8 @@ is not driven here. A two-run judges its halves by their records, not by these e
 NOT-REACHED reads the records of ping and tcp tests; the four places do not look at the kind of the test. CAPTURE-REFUSED judges
 the validator's own answer: that an image has no tcpdump is not shown here. Its commands are a list by hand, without `replay`;
 `collect` judges no scenario, and a two-run does so in each half's `up` until handover B29's check lands (WI-11).
+The other capture legs run no tcpdump and no container. A process that is killed from outside closes nothing. Folders are told
+apart as they are written: a file system that takes `S1` for `s1` puts the two in one.
 
 Run:  python3 tests/scenario_isolation_proof.py      Exit 0 = GREEN, 1 = RED.
 """
@@ -74,10 +92,13 @@ import contextlib
 import copy
 import inspect
 import io
+import itertools
 import json
+import os
 import subprocess
 import sys
 import tempfile
+import textwrap
 from pathlib import Path
 
 import yaml
@@ -308,10 +329,10 @@ class Nodes:
 COMMANDS = ("the gate", "run", "test <lab>")
 
 
-def lab_command(command, topo, up_says=None, **asked):
+def lab_command(command, topo, up_says=None, nodes=None, **asked):
     """One of COMMANDS through the engine's own cmd_run and cmd_test, over Nodes. `up` writes the lab's resolved topology,
-    as the real one does, or stops at exit 1 with the text `up_says`; `up`, `down` and `collect` are written down. `asked`:
-    the command's options. Returns a dict."""
+    as the real one does, or stops at exit 1 with the text `up_says`; `up`, `down` and `collect` are written down. `nodes`: what
+    answers in place of Nodes. `asked`: the command's options. Returns a dict."""
     calls = []
     with workspace() as tmp:
         f, lab = tmp / "topo.yaml", A.lab_dir(LAB)
@@ -330,7 +351,7 @@ def lab_command(command, topo, up_says=None, **asked):
         out, code = io.StringIO(), 0
         pairs = [(m, n, v) for m in (cassian, E) for n, v in (
             ("cmd_up", up), ("cmd_down", lambda _ns: calls.append("down")), ("cmd_collect", lambda _ns: calls.append("collect")),
-            ("get_runtime", lambda _t: Nodes()), ("verify_lab_ready", lambda *_a, **_k: None),
+            ("get_runtime", lambda _t: nodes or Nodes()), ("verify_lab_ready", lambda *_a, **_k: None),
             ("_run_containerlab", lambda *_a, **_k: calls.append("containerlab"))) if hasattr(m, n)]
         with patched(pairs), contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
             if command == "test <lab>":
@@ -346,8 +367,12 @@ def lab_command(command, topo, up_says=None, **asked):
                     E.cmd_test(argparse.Namespace(lab=str(f) if command == "the gate" else LAB, **ns))
             except SystemExit as e:
                 code = e.code
+            except Exception as e:  # nothing may escape a command: no exit code is this text
+                code = "%s escaped: %s" % (type(e).__name__, e)
         rec, text = lab / "results.json", out.getvalue()
+        pcap = lab / "artifacts" / "pcap"
         return {"code": code, "calls": calls, "text": text, "record": json.loads(rec.read_text()) if rec.is_file() else {},
+                "captures": {os.path.relpath(p, pcap): p.read_text() for p in tmp.rglob("*") if p.name.endswith((".pcap", ".meta.json"))},
                 "exit": [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("EXIT:")],
                 "lifecycle": [ln.split(":", 1)[1].strip() for ln in text.splitlines() if ln.startswith("Lab lifecycle:")]}
 
@@ -579,6 +604,225 @@ def leg_capture_refused():
           code != 0 and any("containerlab deploy" in t for t in touched), (code, text_out[-300:], touched))
 
 
+class CaptureNodes(Nodes):
+    """Nodes with a shell and a tcpdump, for captures. `log`: what the engine asked for, in order. `wrong`: {the command, by its
+    word in the log: what is raised in its place, or what a start prints}. `files`: {(node, path): (its text, the pid that
+    writes it)}. A ping to `stops_at` ends the process, as a step that refuses does."""
+    def __init__(self, wrong=None, files=None, stops_at=None, tcpdump=True, suffix=""):
+        self.log, self.wrong, self.files, self.live = [], wrong or {}, dict(files or {}), set()
+        self.stops_at, self.tcpdump, self.suffix = stops_at, tcpdump, suffix
+
+    def exec(self, lab, node, cmd, **k):
+        if self.stops_at and self.stops_at in " ".join(map(str, cmd)):
+            CM.die("the node is gone", code=2)
+        return super().exec(lab, node, cmd, **k)
+
+    def substrate_exec(self, _lab, node, cmd, **_k):
+        line, printed, rc = cmd[-1], "", 0
+        word = "start" if "tcpdump " in line and "echo $!" in line else {"test": "look", "kill": "stop", "pkill": "stop", "rm": "clean"}[line.split()[0]]
+        self.log.append((word, node))
+        wrong = self.wrong.get(word)
+        if isinstance(wrong, BaseException):
+            raise wrong
+        if callable(wrong):
+            wrong()
+        for part in line.split("; "):
+            a = part.split(" 2>")[0].split(" >")[0].split(" &&")[0].split()
+            if a[0] == "rm":
+                for f in a[2:]:
+                    self.files.pop((node, f), None)
+            elif a[0] == "test":
+                printed = "OK\n" if (node, a[2]) in self.files else ""
+            elif a[0] in ("kill", "pkill"):
+                self.live -= {int(a[1])} if a[0] == "kill" else set(self.live)
+            else:
+                pid = 100 + len(self.log)
+                printed, rc = ("%d\n" % pid, 0) if wrong is None else wrong
+                if self.tcpdump and rc == 0:
+                    self.files[(node, a[a.index("-w") + 1] + self.suffix)] = ("capture %d" % sum(w == "start" for w, _n in self.log), pid)
+                    self.live.add(pid)
+        return subprocess.CompletedProcess(cmd, rc, printed, "")
+
+    def substrate_copy_from(self, _lab, node, src, dst, **_k):
+        self.log.append(("copy", node))
+        wrong = self.wrong.get("copy")
+        if isinstance(wrong, BaseException):
+            raise wrong
+        if callable(wrong):
+            wrong(dst)
+        text, pid = self.files[(node, src)]
+        Path(dst).write_text(text + (", still being written" if pid in self.live else ""), encoding="utf-8")
+
+
+def with_steps(*scenarios):
+    """The hosts, with these scenarios: (id, steps)."""
+    return hosts_with(lambda t: t.update(scenarios=[{"id": i, "steps": st} for i, st in scenarios]))
+
+
+def entries(r):
+    """The captures' evidence entries of a run, as (scenario, start step, stop step, status, error, file)."""
+    return [tuple(e.get(k) for k in ("scenario_id", "step_seq_start", "step_seq_stop", "tool_status", "error", "pcap_file"))
+            for e in (r["record"].get("authority") or {}).get("supporting_evidence") or [] if e.get("type") == "pcap"]
+
+
+def judged(r):
+    """What a run judged: its exit code, what it says of it, each scenario's and each step's verdict but a capture's, its message."""
+    rec = r["record"]
+    return (r["code"], said(r), [(s["id"], s["verdict"], [st["verdict"] for st in s["steps"]]) for s in rec.get("scenarios") or []],
+            [t.get("verdict") for t in rec.get("tests") or []], rec.get("hard_failure"), [ln for ln in r["text"].splitlines() if "ERROR" in ln])
+
+
+NAME = "001_capture_h1_eth1"
+THERE, GONE = {"run": "there"}, {"run": "not there"}
+GONE_WAIT = {"wait_for": {"type": "ping", "from": "h1", "to": "10.0.1.99", "expect": "pass", "timeout": 1, "interval_s": 1}}
+CLOSED = ["start", "look", "stop", "copy", "clean"]  # what the engine sends for one capture, in this order
+ENDINGS = (  # (how the scenario ends, its steps after the start, --keep-going, the exit code, the stop step of its capture)
+    ("after its last step", [THERE], False, 0, None), ("after its last step", [THERE], True, 0, None),
+    ("a test fails before its stop", [GONE, STOP], False, 1, None), ("a test fails, and it goes on to its stop", [GONE, STOP], True, 1, 3),
+    ("a test fails, and it has no stop", [GONE, THERE], True, 1, None),
+    ("a wait_for fails before its stop", [GONE_WAIT, STOP], False, 1, None),
+    ("a wait_for fails, and it has no stop", [GONE_WAIT, THERE], True, 1, None),
+    ("a step stops the run", [THERE, GONE, STOP], False, 2, None), ("a step stops the run", [THERE, GONE, STOP], True, 2, None))
+
+
+def leg_capture_ends():
+    for how, rest, going, code, stop in ENDINGS:
+        for command in [c for c in COMMANDS if c != "run" or not going]:  # `cassian run` has no --keep-going
+            where = "CAPTURE-ENDS %s%s, %s" % (command, " --keep-going" if going else "", how)
+            stops_at = "10.0.1.99" if code == 2 else None
+            nodes = CaptureNodes(stops_at=stops_at)
+            r = lab_command(command, with_steps(("s", [START] + rest)), nodes=nodes, scenario="s", keep_going=going)
+            bare = lab_command(command, with_steps(("s", [x for x in rest if x != STOP])), nodes=CaptureNodes(stops_at=stops_at),
+                               scenario="s", keep_going=going)
+            check("%s: tcpdump is stopped, then its file is copied out" % where, [w for w, _n in nodes.log] == CLOSED and not nodes.live
+                  and r["captures"].get("s/%s.pcap" % NAME) == "capture 1", (nodes.log, r["captures"]))
+            meta = json.loads(r["captures"].get("s/%s.meta.json" % NAME) or "{}")
+            check("%s: the .meta.json says how it was closed" % where, set(r["captures"]) == {"s/%s.pcap" % NAME, "s/%s.meta.json" % NAME}
+                  and [meta.get(k, "none") for k in ("scenario_id", "step_seq_start", "step_seq_stop", "tool_status", "bytes_written", "error")]
+                  == ["s", 1, stop, "ok", 9, "none"], (sorted(r["captures"]), meta))
+            want = [("s", 1, None, "ok", "", None), ("s", 1, stop, "ok", "", "artifacts/pcap/s/%s.pcap" % NAME)]
+            if code == 2:
+                check("%s: the record is the one with no capture: %s" % (where, "the gate's own, with no evidence" if command == "the gate"
+                      else "none"), entries(r) == [] and bool(r["record"]) == (command == "the gate"), (entries(r), sorted(r["record"])))
+            else:
+                check("%s: its entries say that it started, and how it was closed" % where, entries(r) == want, entries(r))
+            check("%s: exit %d, and what the run judges, as with no capture" % (where, code), r["code"] == code and judged(r) == judged(bare),
+                  (judged(r), judged(bare)))
+
+
+PLAIN = ["s1", "s2", "a_b", "a_b-2", "_", "__", "x.y"]
+ODD = ["a b", "a/b", "a:b", ".", "..", " ", "a b-2", "../s1"]
+
+
+def leg_capture_own():
+    for command in COMMANDS:
+        for label, first, going, code in (("each stopped", [START, THERE, STOP], False, 0), ("the first never stopped", [START, THERE], False, 0),
+                                          ("the first fails and is never stopped", [START, GONE], True, 1)):
+            if going and command == "run":  # it has no --keep-going
+                continue
+            nodes = CaptureNodes()
+            r = lab_command(command, with_steps(("s1", first), ("s2", [START, THERE, STOP])), nodes=nodes, all_scenarios=True, keep_going=going)
+            check("CAPTURE-OWN %s, two scenarios, %s: each capture has its scenario's folder, and both run" % (command, label),
+                  r["code"] == code and [w for w, _n in nodes.log] == CLOSED * 2
+                  and {k: v for k, v in r["captures"].items() if k.endswith(".pcap")} == {"s%d/%s.pcap" % (i, NAME): "capture %d" % i for i in (1, 2)},
+                  (r["code"], nodes.log, r["captures"]))
+            stop = 3 if len(first) == 3 else None
+            check("CAPTURE-OWN %s, two scenarios, %s: each entry carries its own scenario" % (command, label),
+                  entries(r) == [("s1", 1, None, "ok", "", None), ("s1", 1, stop, "ok", "", "artifacts/pcap/s1/%s.pcap" % NAME),
+                                 ("s2", 1, None, "ok", "", None), ("s2", 1, 3, "ok", "", "artifacts/pcap/s2/%s.pcap" % NAME)], entries(r))
+    r = lab_command("the gate", with_steps(("s", [START, THERE, STOP, START, THERE])), nodes=CaptureNodes(), scenario="s")
+    check("CAPTURE-OWN two captures one after the other in a scenario: two files",
+          {k: v for k, v in r["captures"].items() if k.endswith(".pcap")}
+          == {"s/%s.pcap" % NAME: "capture 1", "s/004_capture_h1_eth1.pcap": "capture 2"}, r["captures"])
+    ids = ["a b", "a_b", "a/b", ".", ".."]
+    both = with_steps(*((i, [START, THERE]) for i in ids))
+    r = lab_command("the gate", both, nodes=CaptureNodes(), all_scenarios=True)
+    folders = dict(zip(ids, ("a_b-2", "a_b", "a_b-3", "_", "__")))
+    check("CAPTURE-OWN ids that a folder's name cannot hold: a folder each, and the entries carry the id as written",
+          sorted(k for k in r["captures"] if k.endswith(".pcap")) == sorted("%s/%s.pcap" % (f, NAME) for f in folders.values())
+          and [(e[0], e[5]) for e in entries(r) if e[5]] == [(i, "artifacts/pcap/%s/%s.pcap" % (folders[i], NAME)) for i in ids]
+          and [json.loads(r["captures"]["%s/%s.meta.json" % (folders[i], NAME)])["scenario_id"] for i in ids] == ids, r["captures"])
+    for i in ids:
+        r = lab_command("the gate", both, nodes=CaptureNodes(), scenario=i)
+        check("CAPTURE-OWN the scenario %r run alone: the same folder" % i,
+              sorted(r["captures"]) == ["%s/%s.%s" % (folders[i], NAME, x) for x in ("meta.json", "pcap")], sorted(r["captures"]))
+    wrong, folder_of = [], getattr(E, "_capture_folders", lambda ids: {i: i for i in ids})
+    for three in itertools.permutations(PLAIN + ODD, 3):
+        got = folder_of(list(three))
+        paths = [A.pcap_session_paths(lab_name=LAB, scenario_id=got[i], step_seq=1, label=None, node="h1", iface="eth1")[0].resolve().parent for i in three]
+        if (len(set(paths)) != 3 or any(p.parent != (A.lab_dir(LAB) / "artifacts" / "pcap").resolve() for p in paths)
+                or any(got[i] != i for i in three if i in PLAIN)):
+            wrong.append((three, got))
+    check("CAPTURE-OWN every three of %d ids: three folders in the folder of captures, and a plain name keeps its own" % len(PLAIN + ODD),
+          not wrong, wrong[:3])
+    tree = ast.parse(textwrap.dedent(inspect.getsource(E.cmd_test)))
+    for name in ("run_scenario", "close_capture"):
+        fs = [f for f in ast.walk(tree) if isinstance(f, ast.FunctionDef) and f.name == name]
+        used = [n.lineno for f in fs for n in ast.walk(f) if isinstance(n, ast.Name) and n.id == "scenario_id"]
+        check("CAPTURE-OWN %s is there once, and does not read the id asked for on the command line" % name, len(fs) == 1 and not used, used)
+
+
+def leg_capture_wrong():
+    here = lambda dst=None: CM.die("cannot do it at %s" % (A.lab_dir(LAB) / "x"), code=2)
+    failed = lambda out: subprocess.CalledProcessError(1, ["docker", "cp", "h1:/tmp/x", "/home/of/someone/x"], stderr=out)
+    ways = (("an error of the system", OSError("no docker"), "no docker"), ("a command that fails", failed("no such container\n"), "no such container"),
+            ("a refusal", here, "cannot do it at <lab>/x"), ("an error with no words", OSError(), "OSError"))
+    late = "pcap tmp file not found in node"
+    steps = [("s1", [START, THERE, STOP]), ("s2", [START, THERE])]
+    plain = {c: judged(lab_command(c, with_steps(*((i, [x for x in st if x not in (START, STOP)]) for i, st in steps)), nodes=CaptureNodes(),
+                                   all_scenarios=True)) for c in COMMANDS}
+    for word in ("start", "look", "stop", "copy", "clean"):
+        for way, raised, words in ways:
+            for command in COMMANDS if way == "a refusal" else COMMANDS[:1]:
+                nodes = CaptureNodes(wrong={word: raised})
+                r = lab_command(command, with_steps(*steps), nodes=nodes, all_scenarios=True)
+                at_start = ("failed", words) if word == "start" else ("ok", "")
+                at_end = {"start": ("failed", late), "clean": ("ok", "")}.get(word, ("failed", words))
+                want = [(s, 1, stop) + x for s, end in (("s1", 3), ("s2", None)) for stop, x in ((None, at_start), (end, at_end))]
+                check("CAPTURE-WRONG %s, %s at the %s: the evidence says so, in both scenarios" % (command, way, word),
+                      [e[:5] for e in entries(r)] == want and sum(w == "start" for w, _n in nodes.log) == 2, (entries(r), nodes.log))
+                metas = [json.loads(v) for k, v in sorted(r["captures"].items()) if k.endswith(".meta.json")]
+                check("CAPTURE-WRONG %s, %s at the %s: each .meta.json says the same" % (command, way, word),
+                      [(m["tool_status"], m.get("error", "")) for m in metas] == [at_end] * 2, metas)
+                got = judged(r)
+                check("CAPTURE-WRONG %s, %s at the %s: the run ends as with no capture" % (command, way, word),
+                      got[:5] == plain[command][:5] and got[0] == 0, (got, plain[command]))
+    for label, nodes, first, last in (
+            ("a start that ends at 1", CaptureNodes(wrong={"start": ("", 1)}), ("failed", "tcpdump start failed"), ("failed", late)),
+            ("a start that prints no pid", CaptureNodes(wrong={"start": ("\n", 0)}), ("ok", ""), ("ok", "")),
+            ("a node with no tcpdump, where an earlier run left a file", CaptureNodes(tcpdump=False, files={
+                ("h1", "/tmp/netsim_pcap_001.pcap"): ("an earlier run's", 0)}), ("ok", ""), ("failed", late))):
+        r = lab_command("the gate", with_steps(("s", [START, THERE])), nodes=nodes, scenario="s")
+        check("CAPTURE-WRONG %s: exit 0, and the evidence says what is there" % label,
+              r["code"] == 0 and [e[3:5] for e in entries(r)] == [first, last] and not nodes.live
+              and [v for k, v in r["captures"].items() if k.endswith(".pcap")] == (["capture 1"] if last[0] == "ok" else []), (entries(r), r["captures"]))
+    for suffix in ("0", ""):
+        capped = {"pcap_start": dict(START["pcap_start"], max_kb=2048, max_seconds=9)}
+        nodes = CaptureNodes(suffix=suffix, files={("h1", "/tmp/netsim_pcap_001" + x): ("an earlier run's", 0) for x in ("", "0")})
+        r = lab_command("the gate", with_steps(("s", [capped, THERE])), nodes=nodes, scenario="s")
+        meta = json.loads(r["captures"].get("s/%s.meta.json" % NAME) or "{}")
+        check("CAPTURE-WRONG control: a capture with a cap, whose tcpdump writes `<name>%s`: its own file is copied out" % suffix,
+              r["captures"].get("s/%s.pcap" % NAME) == "capture 1" and (meta.get("max_kb"), meta.get("max_seconds")) == (2048, 9)
+              and not nodes.files, (r["captures"], nodes.files))
+    real = E.write_file
+
+    def full(path, text):
+        if str(path).endswith(".meta.json"):
+            raise OSError(28, "No space left on device", str(path))
+        real(path, text)
+    with patched([(E, "write_file", full)]):
+        r = lab_command("the gate", with_steps(*steps), nodes=CaptureNodes(), all_scenarios=True)
+    check("CAPTURE-WRONG a .meta.json that cannot be written: exit 0, and the entries say so, with no path of this machine",
+          r["code"] == 0 and [e[3:5] for e in entries(r) if e[5]]
+          == [("failed", "[Errno 28] No space left on device: '<lab>/artifacts/pcap/%s/%s.meta.json'" % (s, NAME)) for s in ("s1", "s2")],
+          (r["code"], entries(r)))
+    nodes = CaptureNodes(wrong={"copy": here}, stops_at="10.0.1.99")
+    r = lab_command("the gate", with_steps(("s", [START, GONE])), nodes=nodes, scenario="s")
+    check("CAPTURE-WRONG a closing that fails after a step stopped the run: the run still ends by that step's words",
+          r["code"] == 2 and "the node is gone" in json.dumps(r["record"].get("hard_failure")) and "cannot do it" not in json.dumps(r["record"]),
+          (r["code"], r["record"].get("hard_failure")))
+
+
 leg_run_refused()
 leg_run_stage()
 leg_run_control()
@@ -587,11 +831,15 @@ leg_scen_id()
 leg_scen_input()
 leg_not_reached()
 leg_capture_refused()
+leg_capture_ends()
+leg_capture_own()
+leg_capture_wrong()
 
 if _FAILED:
     print("RESULT: RED -- %d of %d checks failed: %s" % (len(_FAILED), _COUNT[0], "; ".join(_FAILED)))
     sys.exit(1)
 print("RESULT: GREEN -- %d checks: a refused `cassian run` leaves a running lab alone (REQ-PMR-27); a failed scenario exits 1 and "
       "a wrong one 2 (REQ-PMR-43); a test not reached is recorded with what the topology expects of it (REQ-PMR-28); a capture is "
-      "taken on a host only, one at a time (REQ-PMR-19, -22)." % _COUNT[0])
+      "taken on a host only, one at a time (REQ-PMR-19, -22), is filed under its own scenario (REQ-PMR-20), and is closed when that "
+      "ends (REQ-PMR-21)." % _COUNT[0])
 sys.exit(0)
