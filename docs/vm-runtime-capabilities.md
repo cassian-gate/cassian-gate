@@ -63,7 +63,7 @@ These lists are the SONiC provider's declarations: validation reads the same dec
 
 ## Candidate apply on `sonic-vm` nodes
 
-A candidate apply (`cassian test --candidate-config`) attempts every planned node, and one failed apply fails the run: it is not atomic.
+A candidate apply (`cassian test --candidate-config`) attempts every planned node, and one failed apply fails the run: it is not atomic. Where BGP is declared on the node, in the topology, in the `config_db.json` it was given or in the candidate, the apply also waits until `bgpd` answers, for at most 30 seconds, and fails by name if it does not.
 
 In either `sonic_mode`, a candidate that sets `docker_routing_config_mode` or `frr_mgmt_framework_config` under `DEVICE_METADATA.localhost` is refused before any lab (exit code `2`). *Operator instruction, not checked by Cassian:* the `config_db.json` file a preconfigured node's `sonic_config_db` names must not set either key.
 

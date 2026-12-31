@@ -67,7 +67,8 @@ LEGS (from §4.5-g WI-10)
              cheatsheet state each sentence once, and the ones they replace are gone. What they say is held by leg SCEN-FAIL of
              tests/scenario_isolation_proof.py (a run of all scenarios records no declared test), by leg (ii) of
              tests/nos_deny_by_default_proof.py (the redirect) and by leg send-failed of
-             tests/sonic_candidate_contract_proof.py (the record).
+             tests/sonic_candidate_contract_proof.py (the record). The page's sentence on what a candidate apply waits for
+             (WI-12: PMR-S3-R1; REQ-PMR-9) is held by the rows PMR of tests/sonic_candidate_apply_live_proof.py.
   P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
              router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
@@ -407,8 +408,13 @@ W17_TEXTS = (
      " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
      "classes are:\n"),
 )
-# Phase 2 pre-main repairs (PO-14): the sentences of WI-9, WI-10 and WI-11, and the ones they replace.
+# Phase 2 pre-main repairs (PO-14): the sentences of WI-9 to WI-12, and the ones they replace.
 PMR_TEXTS = (
+    ("page", "PMR-S3-R1, what a candidate apply waits for",
+     "\n## Candidate apply on `sonic-vm` nodes\n\nA candidate apply (`cassian test --candidate-config`) attempts every planned "
+     "node, and one failed apply fails the run: it is not atomic. Where BGP is declared on the node, in the topology, in the "
+     "`config_db.json` it was given or in the candidate, the apply also waits until `bgpd` answers, for at most 30 seconds, "
+     "and fails by name if it does not.\n\n"),
     ("cli", "D-9, --all-scenarios",
      "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n  No scenario may come after one that injects "
      "a fault, whether the fault is undone or not. Such a run is refused with exit code `2` before any lab is deployed, and "
@@ -1365,8 +1371,8 @@ def main():
     check("P8-W17 the page, the topology schema and the cheatsheet state amendment 04's texts, each once (REQ-45G-63)",
           not bad, "; ".join(bad))
     bad = pmr_problems(docs)
-    check("PMR-TEXT the CLI reference and the cheatsheet state the sentences of the pre-main repairs, each once, and the ones "
-          "they replace are gone (REQ-PMR-16 to -18)", not bad, "; ".join(bad))
+    check("PMR-TEXT the page, the CLI reference, the cheatsheet and the topology schema state the sentences of the pre-main "
+          "repairs, each once, and the ones they replace are gone (REQ-PMR-9, -16 to -18)", not bad, "; ".join(bad))
     present = "\u2714 sonic-vm image present (%s)" % S.SONIC_DEFAULT_IMAGE
     want = (0, [present], ["docker image inspect " + S.SONIC_DEFAULT_IMAGE], 0,
             ["docker tag vrnetlab/sonic_sonic-vs:201911 " + S.SONIC_DEFAULT_IMAGE])
