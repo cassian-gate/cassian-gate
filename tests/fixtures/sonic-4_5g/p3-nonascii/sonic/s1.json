@@ -1,0 +1,23 @@
+{
+  "BGP_NEIGHBOR": {
+    "198.51.100.28": {
+      "asn": "65071",
+      "local_addr": "198.51.100.29",
+      "name": "r1-zürich"
+    }
+  },
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65072",
+      "hostname": "s1"
+    }
+  },
+  "INTERFACE": {
+    "Ethernet0": {},
+    "Ethernet0|198.51.100.29/31": {}
+  },
+  "LOOPBACK_INTERFACE": {
+    "Loopback0": {},
+    "Loopback0|192.0.2.72/32": {}
+  }
+}

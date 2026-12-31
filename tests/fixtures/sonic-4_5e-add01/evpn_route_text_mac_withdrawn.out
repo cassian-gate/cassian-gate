@@ -1,0 +1,24 @@
+BGP table version is 2, local router ID is 192.0.2.132
+Status codes: s suppressed, d damped, h history, * valid, > best, i - internal
+Origin codes: i - IGP, e - EGP, ? - incomplete
+EVPN type-1 prefix: [1]:[EthTag]:[ESI]:[IPlen]:[VTEP-IP]:[Frag-id]
+EVPN type-2 prefix: [2]:[EthTag]:[MAClen]:[MAC]:[IPlen]:[IP]
+EVPN type-3 prefix: [3]:[EthTag]:[IPlen]:[OrigIP]
+EVPN type-4 prefix: [4]:[ESI]:[IPlen]:[OrigIP]
+EVPN type-5 prefix: [5]:[EthTag]:[IPlen]:[IP]
+
+   Network          Next Hop            Metric LocPrf Weight Path
+                    Extended Community
+Route Distinguisher: 192.0.2.132:2
+ *> [2]:[0]:[48]:[00:11:22:33:48:02]
+                    192.0.2.132                        32768 i
+                    ET:8 RT:65100:10100
+ *> [3]:[0]:[32]:[192.0.2.132]
+                    192.0.2.132                        32768 i
+                    ET:8 RT:65100:10100
+Route Distinguisher: 192.0.2.133:2
+ *>i[3]:[0]:[32]:[192.0.2.133]
+                    192.0.2.133                   100      0 i
+                    RT:65100:10100 ET:8
+
+Displayed 3 prefixes (3 paths)

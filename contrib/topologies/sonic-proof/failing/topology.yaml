@@ -1,0 +1,144 @@
+name: sonic-proof-failing
+
+# The SONiC proof pair's failing half (§4.5-g; REQ-45G-1 to -3). It and
+# passing/topology.yaml differ only in the declared fault: r1's `networks`.
+# A host on each side of one sonic-vm node, ping and tcp through it, BGP to an
+# FRR peer, and the built-in pack sonic-bgp-base. Addresses are RFC 5737.
+
+packs:
+  - sonic-bgp-base
+
+nodes:
+  - name: s1
+    type: sonic-vm
+    runtime: vm
+    image: local/sonic-vm:202405
+    asn: 65094
+    router_id: 192.0.2.95
+    bgp:
+      neighbors:
+        - peer: r1
+          remote_as: 65093
+
+  - name: r1
+    type: frr
+    asn: 65093
+    router_id: 192.0.2.96
+    bgp:
+      neighbors:
+        - peer: s1
+          remote_as: 65094
+
+  - name: h1
+    type: host
+    mac: "00:11:22:33:47:11"
+
+  - name: h2
+    type: host
+    mac: "00:11:22:33:47:12"
+
+links:
+  - endpoints: ["h1:eth1", "s1:eth1"]
+    ipv4: ["198.51.100.66/29", "198.51.100.65/29"]
+
+  - endpoints: ["h2:eth1", "s1:eth2"]
+    ipv4: ["198.51.100.74/29", "198.51.100.73/29"]
+
+  - endpoints: ["r1:eth1", "s1:eth3"]
+    ipv4: ["198.51.100.80/31", "198.51.100.81/31"]
+
+tests:
+  # Through the SONiC node: h1 and h2 sit on different links and s1 is the only
+  # other node on each, so a probe that reaches h2's link crosses s1. A
+  # multi-hop ping with expect: pass is written with to_ip (validate refuses
+  # dst: <node> for it).
+  - name: ping_through_pass
+    kind: ping
+    src: h1
+    to_ip: 198.51.100.74
+    expect: pass
+    timeout_s: 60
+
+  - name: tcp_through_pass
+    kind: tcp
+    src: h1
+    dst: h2
+    port: 8080
+    expect: pass
+
+  # Must-not, closed port: the same path as tcp_through_pass, no listener on 8081.
+  - name: tcp_through_closed_port
+    kind: tcp
+    src: h1
+    dst: h2
+    port: 8081
+    listener: false
+    expect: fail
+
+  # Must-not, nothing answers: an address inside h2's link that no node holds.
+  - name: ping_through_unanswered
+    kind: ping
+    src: h1
+    to_ip: 198.51.100.77
+    expect: fail
+
+  - name: s1_session_to_r1
+    kind: invariant
+    type: bgp_session_up
+    node: s1
+    neighbor: 198.51.100.80
+    expect: pass
+    timeout_s: 60
+
+  # From the SONiC node (§4.5-g WI-12; PO-18 j to l): a tcp test whose src is s1
+  # runs from the guest, by the engine's python3 probe. r1's bgpd listens on 179.
+  # The must-nots: the same path with a port nothing listens on, and the address
+  # inside h2's link that no node holds. They precede the declared test, so the
+  # failing half's run reaches them before its declared failure.
+  - name: tcp_from_s1_pass
+    kind: tcp
+    src: s1
+    dst: r1
+    port: 179
+    listener: false
+    expect: pass
+
+  - name: tcp_from_s1_closed_port
+    kind: tcp
+    src: s1
+    dst: r1
+    port: 8082
+    listener: false
+    expect: fail
+
+  - name: tcp_from_s1_unheld
+    kind: tcp
+    src: s1
+    dst: 198.51.100.77
+    port: 179
+    listener: false
+    expect: fail
+
+  # The one test the declared fault breaks in failing/topology.yaml.
+  - name: s1_learns_r1_network
+    kind: invariant
+    type: route_present
+    node: s1
+    prefix: 192.0.2.96/32
+    expect: pass
+
+scenarios:
+  # PO-18 m: a scenario's wait_for tcp from the guest to r1's BGP port. The gate's
+  # VM step runs it alone, first, on the live passing lab (45G-S11-R1).
+  - id: s1_reaches_r1_bgp_port
+    description: "wait_for tcp from the sonic-vm node s1 to r1:179 is satisfied (§4.5-g PO-18 m)"
+    steps:
+      - wait_for:
+          type: tcp
+          from: s1
+          to: r1
+          port: 179
+          expect: pass
+          timeout: 60
+          interval_s: 2.0
+          per_attempt_timeout_s: 2

@@ -1,0 +1,8 @@
+{
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65002",
+      "frr_mgmt_framework_config": "true"
+    }
+  }
+}

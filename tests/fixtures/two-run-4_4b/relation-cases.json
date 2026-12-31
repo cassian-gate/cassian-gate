@@ -1,0 +1,411 @@
+{
+  "what": "the relation's cases (PO-1; the design pass's E3 cases), each an edit of the recorded equal pair's resolved topologies or records",
+  "base": "recorded/equal",
+  "cases": [
+    {
+      "name": "identity keys only",
+      "edits": [],
+      "expect": {
+        "admitted": true,
+        "substitutions": [
+          {
+            "node": "r2",
+            "baseline": "frr",
+            "change": "sonic-vm",
+            "differing_keys": [
+              "_runtime",
+              "image",
+              "runtime",
+              "sonic_mode",
+              "type"
+            ]
+          }
+        ]
+      }
+    },
+    {
+      "name": "a flipped verdict",
+      "edits": [],
+      "result_edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "tests",
+            {
+              "name": "r1_learns_r2_network"
+            },
+            "observed"
+          ],
+          "value": "fail"
+        },
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "tests",
+            {
+              "name": "r1_learns_r2_network"
+            },
+            "verdict"
+          ],
+          "value": "fail"
+        }
+      ],
+      "expect": {
+        "admitted": true,
+        "substitutions": [
+          {
+            "node": "r2",
+            "baseline": "frr",
+            "change": "sonic-vm",
+            "differing_keys": [
+              "_runtime",
+              "image",
+              "runtime",
+              "sonic_mode",
+              "type"
+            ]
+          }
+        ],
+        "stored_tests": [
+          "r1_learns_r2_network"
+        ]
+      }
+    },
+    {
+      "name": "timing only",
+      "edits": [],
+      "result_edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "tests",
+            {
+              "name": "r1_learns_r2_network"
+            },
+            "duration_ms"
+          ],
+          "value": 99999
+        }
+      ],
+      "expect": {
+        "admitted": true,
+        "substitutions": [
+          {
+            "node": "r2",
+            "baseline": "frr",
+            "change": "sonic-vm",
+            "differing_keys": [
+              "_runtime",
+              "image",
+              "runtime",
+              "sonic_mode",
+              "type"
+            ]
+          }
+        ],
+        "stored_tests": []
+      }
+    },
+    {
+      "name": "r2's ASN",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "nodes",
+            {
+              "name": "r2"
+            },
+            "asn"
+          ],
+          "value": 65099
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "node 'r2': 'asn' differs (baseline 65092, change 65099)"
+        ]
+      }
+    },
+    {
+      "name": "a link address",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "links",
+            0,
+            "ipv4",
+            0
+          ],
+          "value": "198.51.100.60/31"
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "top-level key 'links'[0].ipv4[0] differs (baseline \"198.51.100.56/31\", change \"198.51.100.60/31\")"
+        ]
+      }
+    },
+    {
+      "name": "a test's expectation",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "tests",
+            {
+              "name": "r2_as_path_unadvertised"
+            },
+            "expect"
+          ],
+          "value": "pass"
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "top-level key 'tests'[6].expect differs (baseline \"fail\", change \"pass\")"
+        ]
+      }
+    },
+    {
+      "name": "a missing test",
+      "edits": [
+        {
+          "side": "change",
+          "op": "pop",
+          "path": [
+            "tests",
+            14
+          ]
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "top-level key 'tests': length differs (baseline 15, change 14)"
+        ]
+      }
+    },
+    {
+      "name": "a renamed node",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "nodes",
+            {
+              "name": "r2"
+            },
+            "name"
+          ],
+          "value": "r3"
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "nodes: the node names differ (baseline [\"r1\",\"r2\"], change [\"r1\",\"r3\"])"
+        ]
+      }
+    },
+    {
+      "name": "an added node",
+      "edits": [
+        {
+          "side": "change",
+          "op": "append",
+          "path": [
+            "nodes"
+          ],
+          "value": {
+            "name": "r9",
+            "type": "frr"
+          }
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "nodes: the node names differ (baseline [\"r1\",\"r2\"], change [\"r1\",\"r2\",\"r9\"])"
+        ]
+      }
+    },
+    {
+      "name": "the nodes reordered",
+      "edits": [
+        {
+          "side": "change",
+          "op": "reverse",
+          "path": [
+            "nodes"
+          ]
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "nodes: the node names differ (baseline [\"r1\",\"r2\"], change [\"r2\",\"r1\"])"
+        ]
+      }
+    },
+    {
+      "name": "a scenario step's bound",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "scenarios",
+            0,
+            "steps",
+            0,
+            "wait_for",
+            "timeout"
+          ],
+          "value": 61
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "top-level key 'scenarios'[0].steps[0].wait_for.timeout differs (baseline 60, change 61)"
+        ]
+      }
+    },
+    {
+      "name": "a network added on r1",
+      "edits": [
+        {
+          "side": "change",
+          "op": "append",
+          "path": [
+            "nodes",
+            {
+              "name": "r1"
+            },
+            "networks"
+          ],
+          "value": "192.0.2.199/32"
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "node 'r1': 'networks' differs (baseline [\"192.0.2.93/32\"], change [\"192.0.2.93/32\",\"192.0.2.199/32\"])"
+        ]
+      }
+    },
+    {
+      "name": "an identity key differing on a same-type node",
+      "pair": "baseline-twice",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "nodes",
+            {
+              "name": "r2"
+            },
+            "image"
+          ],
+          "value": "local/frr:other"
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "node 'r2': identity key 'image' differs (baseline <absent>, change \"local/frr:other\") but its type is 'frr' in both"
+        ]
+      }
+    },
+    {
+      "name": "the pair reversed",
+      "pair": "reversed",
+      "edits": [],
+      "expect": {
+        "admitted": false,
+        "count": 1,
+        "items_contain": [
+          "node 'r2': the NOS pair (sonic-vm, frr) is not proven"
+        ]
+      }
+    },
+    {
+      "name": "three differences, listed in order",
+      "edits": [
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "nodes",
+            {
+              "name": "r2"
+            },
+            "asn"
+          ],
+          "value": 65099
+        },
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "links",
+            0,
+            "ipv4",
+            0
+          ],
+          "value": "198.51.100.60/31"
+        },
+        {
+          "side": "change",
+          "op": "set",
+          "path": [
+            "scenarios",
+            0,
+            "steps",
+            0,
+            "wait_for",
+            "timeout"
+          ],
+          "value": 61
+        }
+      ],
+      "expect": {
+        "admitted": false,
+        "count": 3,
+        "items_contain": [
+          "top-level key 'links'[0].ipv4[0] differs",
+          "top-level key 'scenarios'[0].steps[0].wait_for.timeout differs",
+          "node 'r2': 'asn' differs"
+        ],
+        "order": [
+          "top-level key 'links'",
+          "top-level key 'scenarios'",
+          "node 'r2': 'asn'"
+        ]
+      }
+    }
+  ]
+}

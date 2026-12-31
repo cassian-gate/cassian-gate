@@ -1,0 +1,8 @@
+{
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65002",
+      "docker_routing_config_mode": "unified"
+    }
+  }
+}

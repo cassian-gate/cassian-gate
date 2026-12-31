@@ -23,6 +23,11 @@ from cassian_runtime_container import (
     scenario_clear_fault_state,
 )
 
+# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol, REQ-PMR-3 the third.
+from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection, refuse_noncanonical_prefix
+# §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
+from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
+
 def ensure_nc(rt: Runtime, lab: str, node: str) -> None:
     cp = rt.exec(
         lab,
@@ -370,8 +375,6 @@ def _coverage_touch_nodes_from_test(
 import re
 import ipaddress
 
-_RE_NEIGH_LINE = re.compile(r"^\s*(\d{1,3}(?:\.\d{1,3}){3})\s+")
-_RE_IPV4_PREFIX = re.compile(r"\b(\d{1,3}(?:\.\d{1,3}){3}/\d{1,2})\b")
 
 def derive_expected_routes_for_frr(topo: dict[str, Any]) -> dict[str, set[str]]:
     """
@@ -430,132 +433,8 @@ def derive_expected_routes_for_frr(topo: dict[str, Any]) -> dict[str, set[str]]:
 
     return expected
 
-def parse_frr_show_ip_route_prefixes(text: str) -> set[str]:
-    """
-    Parse `vtysh -c "show ip route"` and extract IPv4 prefixes.
-    This avoids fragile column indexes.
-    """
-    out: set[str] = set()
-    if not text:
-        return out
 
-    for line in text.splitlines():
-        m = _RE_IPV4_PREFIX.search(line)
-        if not m:
-            continue
-        p = _normalize_prefix(m.group(1))
-        if p:
-            out.add(p)
-    return out
 
-def parse_frr_show_ip_route_prefixes_json(raw: str) -> set[str]:
-    """
-    Parse `vtysh -c "show ip route json"` into a set of prefixes like "192.168.1.0/24".
-    Returns empty set if raw isn't valid/expected JSON.
-    """
-    raw = (raw or "").strip()
-    if not raw:
-        return set()
-
-    try:
-        doc = json.loads(raw)
-    except Exception:
-        return set()
-
-    prefixes: set[str] = set()
-
-    # FRR typically returns keys as prefixes at the top level (e.g. "10.0.0.0/31": {...})
-    # Some versions may wrap under "routes" or "routeTable"; handle a couple common shapes.
-    if isinstance(doc, dict):
-        if "routes" in doc and isinstance(doc["routes"], dict):
-            route_dict = doc["routes"]
-        else:
-            route_dict = doc
-
-        for k, v in route_dict.items():
-            if not isinstance(k, str):
-                continue
-            # keep only things that look like prefixes
-            try:
-                ipaddress.ip_network(k, strict=False)
-            except Exception:
-                continue
-            prefixes.add(k)
-
-    return prefixes
-
-def parse_frr_bgp_summary_neighbors_json(out: str) -> dict[str, dict[str, Any]]:
-    """
-    Parse FRR `show bgp summary json`.
-
-    Observed schema (FRR):
-      {
-        "ipv4Unicast": {
-          "peers": {
-            "10.0.0.1": { "state": "Established", "pfxRcd": 1, "peerState": "OK", ... },
-            ...
-          }
-        }
-      }
-
-    Returns:
-      { "<neighbor_ip>": {"established": bool, "raw": "<state>"} }
-
-    Notes:
-      - We treat `state` as authoritative when present.
-      - We only fall back to `peerState` / `pfxRcd` if `state` is missing, because
-        `pfxRcd` can remain non-zero even after an admin shutdown (stale last-known).
-    """
-    import json
-
-    if not out:
-        return {}
-
-    try:
-        obj = json.loads(out)
-    except Exception:
-        return {}
-
-    v4 = obj.get("ipv4Unicast")
-    if not isinstance(v4, dict):
-        return {}
-
-    peers = v4.get("peers")
-    if not isinstance(peers, dict):
-        return {}
-
-    res: dict[str, dict[str, Any]] = {}
-
-    for nbr_ip, pdata in peers.items():
-        if not isinstance(nbr_ip, str):
-            continue
-        if not _RE_NEIGH_LINE.match(nbr_ip + " "):
-            continue
-
-        established = False
-        raw_state = ""
-
-        if isinstance(pdata, dict):
-            state = pdata.get("state")
-            peer_state = pdata.get("peerState")
-            pfx = pdata.get("pfxRcd")
-
-            # Authoritative: `state` if present
-            if isinstance(state, str) and state.strip():
-                raw_state = state.strip()
-                established = raw_state.lower().startswith("estab")
-            else:
-                # Fallback signals only if `state` is missing
-                if isinstance(peer_state, str) and peer_state.strip().upper() == "OK":
-                    established = True
-                elif isinstance(pfx, int):
-                    established = True
-                elif isinstance(pfx, str) and pfx.isdigit():
-                    established = True
-
-        res[nbr_ip] = {"established": bool(established), "raw": raw_state}
-
-    return res
 
 def _node_index_by_name(topo: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """
@@ -617,66 +496,6 @@ def derive_expected_bgp_neighbors_from_links(topo: dict[str, Any]) -> dict[str, 
     return expected
 
 
-def parse_frr_bgp_summary_neighbors(out: str) -> dict[str, dict[str, Any]]:
-    """
-    Parse `show bgp summary` and return:
-      { "<neighbor_ip>": {"established": bool, "raw": "<line>"} }
-
-    Robust logic:
-      - Find the table header and locate the 'State/PfxRcd' column index.
-      - Neighbor rows start with an IPv4 address.
-      - Established if State/PfxRcd token is numeric OR equals 'Established' (case-insensitive).
-    """
-    obs: dict[str, dict[str, Any]] = {}
-    if not out:
-        return obs
-    if "No BGP neighbors found" in out:
-        return obs
-
-    lines = out.splitlines()
-
-    # 1) Find header and determine column index for State/PfxRcd
-    state_idx: int | None = None
-    for line in lines:
-        if "Neighbor" in line and "State/PfxRcd" in line:
-            cols = line.split()
-            # Example header tokens:
-            # Neighbor V AS MsgRcvd MsgSent TblVer InQ OutQ Up/Down State/PfxRcd PfxSnt Desc
-            for i, c in enumerate(cols):
-                if c == "State/PfxRcd":
-                    state_idx = i
-                    break
-            break
-
-    # Fallback: if we can't find header, keep a safe heuristic:
-    # treat as established if ANY token is exactly 'Established' OR ANY token is purely numeric
-    fallback = (state_idx is None)
-
-    for line in lines:
-        m = _RE_NEIGH_LINE.match(line)
-        if not m:
-            continue
-
-        ip = m.group(1)
-        cols = line.split()
-
-        established = False
-        if fallback:
-            if any(c.lower() == "established" for c in cols):
-                established = True
-            else:
-                # In established rows there is typically at least one numeric token at State/PfxRcd,
-                # but fallback is less precise; still better than "last token".
-                established = any(c.isdigit() for c in cols)
-        else:
-            if len(cols) > state_idx:
-                state = cols[state_idx]
-                if state.isdigit() or state.lower() == "established":
-                    established = True
-
-        obs[ip] = {"established": established, "raw": line.rstrip("\n")}
-
-    return obs
 
 def compare_expected_vs_observed_bgp(expected: set[str], observed: dict[str, dict[str, Any]]) -> dict[str, Any]:
     obs_set = set(observed.keys())
@@ -703,7 +522,8 @@ def compare_expected_vs_observed_bgp(expected: set[str], observed: dict[str, dic
         "ok": ok,
     }
 
-def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_evpn: bool = False) -> None:
+def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_evpn: bool = False,
+                 stats: "dict | None" = None) -> int:
     """
     Wait for BGP to be Established-ish on a node.
 
@@ -716,11 +536,26 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
 
     Anything like Idle/Active/Connect/OpenSent/OpenConfirm is not OK.
     "(Policy)" is not OK.
+
+    S30-R13, S30-R18 and S30-R20 (founder rulings 2026-10-14, BL-P2-4.5c-216's
+    fix): returns the number of attempts it made. When `stats` is given it is
+    updated with that number on every attempt (`stats["attempts"]`) and, just
+    before the timeout's die, with `stats["timed_out"] = True`, so the caller can
+    record the count on either exit. Bounds, interval and timeout are unchanged.
+    Declared under DC v2.1 §14 item 8.
+
+    §4.5-e addendum 01, rule B28 (REQ-45E-83; 45E-S23-R3, -R5): with `require_evpn`,
+    a peer of the EVPN summary whose state is Established is up only when FRR's
+    neighbour read shows the EVPN family advertisedAndReceived. A peer not
+    negotiated is listed `<peer ip>:NoNeg` (U16), and a neighbour read with no
+    answer `<peer ip>:no-answer`; either is "not yet". Bounds, interval, `stats`
+    and the timeout's form are unchanged. Declared under DC v2.1 §14 item 8.
     """
     import json
     import time
 
     start = time.time()
+    attempts = 0
     last_summary = ""
     last_neigh_lines: list[str] = []
     last_evpn_details = ""
@@ -762,6 +597,14 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
             state = str((meta or {}).get("state", ""))
             if state.lower() != "established":
                 bad.append(f"{peer_ip}:{state or 'unknown'}")
+                continue
+            # Rule B28 (REQ-45E-83): the family must be negotiated, read for the address the summary keys the peer by.
+            ncp = rt.exec(lab, node, _frr_evpn_neighbor_argv(peer_ip), check=False, capture_output=True)
+            cap = _frr_evpn_capability_value(getattr(ncp, "returncode", None), getattr(ncp, "stdout", ""), peer_ip)
+            if cap == "no-answer":
+                bad.append(f"{peer_ip}:no-answer")  # 45E-S23-R5
+            elif cap != "advertisedAndReceived":
+                bad.append(f"{peer_ip}:NoNeg")  # U16
         if bad:
             last_evpn_details = "\n".join(bad)
             return False
@@ -770,6 +613,9 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
         return True
 
     while True:
+        attempts += 1
+        if stats is not None:
+            stats["attempts"] = attempts
         cp = rt.exec(lab, node, ["vtysh", "-c", "show bgp summary"], check=False, capture_output=True)
         last_summary = cp.stdout or ""
         out = last_summary
@@ -795,12 +641,14 @@ def wait_for_bgp(rt: Runtime, lab: str, node: str, timeout: int = 30, require_ev
 
                 if all(is_up(s) for s in states):
                     if not require_evpn or evpn_neighbors_up():
-                        return
+                        return attempts
 
         if time.time() - start > timeout:
             details = "\n".join(last_neigh_lines) if last_neigh_lines else "(no neighbor lines found)"
             if require_evpn and last_evpn_details:
                 details = f"{details}\nEVPN:\n{last_evpn_details}"
+            if stats is not None:
+                stats["timed_out"] = True
             die(f"{node}: BGP did not converge within {timeout}s:\n{details}")
 
         time.sleep(1)
@@ -1158,6 +1006,38 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
 
         return matches
 
+    # §4.5-g WI-14 (amendment 01; 45G-S13-R2, -R3; REQ-45G-51, -52; BR-23): a scenario step a vm-runtime node cannot carry
+    # is refused here, before any lab, with the provider's own reason. Each die passes code=2: `up` does not map 1 to 2.
+    node_decl: dict[str, dict] = {
+        n.get("name"): n
+        for n in (topo.get("nodes") or [])
+        if isinstance(n, dict) and isinstance(n.get("name"), str)
+    }
+
+    # REQ-PMR-19 (B36; rulings 5, 12): a capture is taken on a host, given by `node` and `iface`. The node's type decides, and
+    # its image is not looked at. A vm-runtime node keeps T-16's text, with its provider's own reason.
+    capture_valid = "Valid: capture on a 'host' node, by 'node' and 'iface'."
+
+    def _refuse_capture_on_node(where: str, field: str, name: str) -> None:
+        """U-8, the node: refuse a capture on a node that is no host."""
+        ntype = str((node_decl.get(name) or {}).get("type") or "").strip()
+        why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
+        if why is None and ntype.lower() == "host":
+            return
+        if why is None:
+            why = ("a capture needs tcpdump on the node, and Cassian Gate counts on it on 'host' nodes only, whatever image "
+                   "the node uses")
+        die(f"{where}.target: '{field}: {name}' names a node of type '{ntype}', where packet capture is refused. Why: {why}. "
+            f"{capture_valid}", code=2)
+
+    def _refuse_capture_on_link(where: str, a: str, b: str) -> None:
+        """U-8, the link form: refused on any node. An end that is a vm-runtime node is named with its own reason, as T-16 does."""
+        for field, name in (("a", a), ("b", b)):
+            if nos_vm_node_refusal(node_decl.get(name), "packet_capture") is not None:
+                _refuse_capture_on_node(where, field, name)
+        die(f"{where}.target: 'a: {a}, b: {b}' names a link, where packet capture is refused. Why: a capture runs on one node's "
+            f"interface, and a link names two. {capture_valid}", code=2)
+
     for si, sc in enumerate(scenarios, start=1):
         ctx = f"scenarios[{si}]"
 
@@ -1182,6 +1062,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
         if not isinstance(steps, list) or not steps:
             die(f"scenario '{sid}': 'steps' must be a non-empty list")
 
+        capture_at: int | None = None  # REQ-PMR-22 (B37): the step whose capture is still running, if one is
         for step_i, step in enumerate(steps, start=1):
             sctx = f"scenario '{sid}' step[{step_i}]"
 
@@ -1322,6 +1203,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.pcap_start.target.node: unknown node '{node_s}'")
+                    _refuse_capture_on_node(f"{sctx}.pcap_start", "node", node_s)
 
                     # iface must exist on that node in topo['links'] endpoints
                     links = topo.get("links", []) or []
@@ -1381,28 +1263,12 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         if not isinstance(b_if, str) or not b_if.strip():
                             die(f"{sctx}.pcap_start.target.b_if: must be a non-empty string")
 
-                    a = str(tgt.get("a") or "").strip()
-                    b = str(tgt.get("b") or "").strip()
-                    matches = _link_matches(a, b)
+                    _refuse_capture_on_link(f"{sctx}.pcap_start", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                    if a_if is None and b_if is None:
-                        if len(matches) == 0:
-                            die(f"{sctx}.pcap_start.target: no declared link found between {a} and {b}")
-                        if len(matches) > 1:
-                            die(
-                                f"{sctx}.pcap_start.target: ambiguous links between {a} and {b} "
-                                f"({len(matches)} found); provide a_if/b_if"
-                            )
-                    else:
-                        a_if_s = str(a_if).strip()
-                        b_if_s = str(b_if).strip()
-                        if (a_if_s, b_if_s) not in matches:
-                            known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                            die(
-                                f"{sctx}.pcap_start.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                f"does not match any declared link between {a} and {b}. "
-                                f"Known links: {known}"
-                            )
+                if capture_at is not None:
+                    die(f"{sctx}.pcap_start: a capture is already running, started at step[{capture_at}]. Why: a scenario runs one "
+                        f"capture at a time. Valid: stop it with pcap_stop before step[{step_i}].", code=2)
+                capture_at = step_i
 
             # ---- pcap_stop ----
             if "pcap_stop" in step:
@@ -1460,6 +1326,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         }
                         if node_s not in by_name:
                             die(f"{sctx}.pcap_stop.target.node: unknown node '{node_s}'")
+                        _refuse_capture_on_node(f"{sctx}.pcap_stop", "node", node_s)
 
                         links = topo.get("links", []) or []
 
@@ -1516,28 +1383,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                             if not isinstance(b_if, str) or not b_if.strip():
                                 die(f"{sctx}.pcap_stop.target.b_if: must be a non-empty string")
 
-                        a = str(tgt.get("a") or "").strip()
-                        b = str(tgt.get("b") or "").strip()
-                        matches = _link_matches(a, b)
+                        _refuse_capture_on_link(f"{sctx}.pcap_stop", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                        if a_if is None and b_if is None:
-                            if len(matches) == 0:
-                                die(f"{sctx}.pcap_stop.target: no declared link found between {a} and {b}")
-                            if len(matches) > 1:
-                                die(
-                                    f"{sctx}.pcap_stop.target: ambiguous links between {a} and {b} "
-                                    f"({len(matches)} found); provide a_if/b_if"
-                                )
-                        else:
-                            a_if_s = str(a_if).strip()
-                            b_if_s = str(b_if).strip()
-                            if (a_if_s, b_if_s) not in matches:
-                                known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                                die(
-                                    f"{sctx}.pcap_stop.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                    f"does not match any declared link between {a} and {b}. "
-                                    f"Known links: {known}"
-                                )
+                capture_at = None
 
             # ---- run ----
             if "run" in step:
@@ -1733,10 +1581,27 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.fault.{action}.node: unknown node '{node_s}'")
+                    _why = nos_vm_node_refusal(by_name[node_s], action)
+                    if _why is not None:
+                        die(
+                            f"{sctx}.fault.{action}: 'node: {node_s}' names a node of type '{by_name[node_s].get('type')}', "
+                            f"where this fault is refused. Why: {_why}. Valid: give 'node' a node whose resolved runtime "
+                            f"is 'container'.",
+                            code=2,
+                        )
 
                     if not isinstance(prefix, str) or not prefix.strip():
                         die(f"{sctx}.fault.{action}.prefix: must be a non-empty string")
-                    _normalize_prefix(prefix.strip())
+                    # REQ-PMR-4 (B03; U-18, U-19): the one prefix rule, and a value that names no network is refused.
+                    refuse_noncanonical_prefix(
+                        prefix, f"{sctx}.fault.{action}.prefix", ipv4_only=f"the fault {action} is IPv4 only"
+                    )
+                    if _normalize_prefix(prefix.strip()) is None:
+                        die(
+                            f"{sctx}.fault.{action}.prefix: '{prefix}' is not a prefix. Why: the fault drops one network, "
+                            "and this names none. Valid: an IPv4 prefix with its mask, for example '192.0.2.0/24'.",
+                            code=2,
+                        )
 
                 else:
                     # interface_down / interface_up
@@ -2053,6 +1918,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -2095,6 +1963,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -2113,6 +1984,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -2177,8 +2051,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     die(f"{sctx}.wait_for_bgp.node: unknown node '{node}'")
 
                 nt = nrec.get("type") or nrec.get("kind")
-                if nt != "frr":
-                    die(f"{sctx}.wait_for_bgp.node: node '{node}' is not type/kind 'frr' (got {nt!r})")
+                _why = nos_wait_for_bgp_rejection(str(nt or ""))
+                if _why is not None:
+                    die(f"{sctx}.wait_for_bgp.node: node '{node}' {_why}")
 
 def build_test_index(topo: dict[str, Any]) -> dict[str, dict[str, Any]]:
     """
@@ -2465,7 +2340,7 @@ def _pcap_resolve_target_to_node_iface(topo: dict[str, Any], target: dict[str, A
     return node, iface
 
 def _pcap_tool_precheck(rt: "Runtime", lab: str, node: str) -> tuple[bool, str]:
-    cp = rt.exec(lab, node, ["sh", "-lc", "command -v tcpdump >/dev/null"], check=False, capture_output=True)
+    cp = rt.substrate_exec(lab, node, ["sh", "-lc", "command -v tcpdump >/dev/null"], check=False, capture_output=True)
     if cp.returncode != 0:
         return False, "tcpdump not found"
     return True, "ok"
@@ -2516,7 +2391,7 @@ def _pcap_start(
     parts.append(f"nohup sh -lc {json.dumps(sh_cmd)} >/dev/null 2>&1 & echo $! > {pidfile}")
 
     script = " ; ".join(parts)
-    cp = rt.exec(lab, node, ["sh", "-lc", script], check=False, capture_output=True)
+    cp = rt.substrate_exec(lab, node, ["sh", "-lc", script], check=False, capture_output=True)
     if cp.returncode != 0:
         return False, "tcpdump start failed"
     return True, "ok"
@@ -2534,7 +2409,7 @@ def _pcap_stop(rt: "Runtime", lab: str, node: str, pidfile: str) -> tuple[bool, 
         "fi ; "
         "true"
     )
-    cp = rt.exec(lab, node, ["sh", "-lc", script], check=False, capture_output=True)
+    cp = rt.substrate_exec(lab, node, ["sh", "-lc", script], check=False, capture_output=True)
     if cp.returncode != 0:
         return False, "tcpdump stop failed"
     return True, "ok"
@@ -2707,7 +2582,7 @@ def execute_scenario(
                 # copy pcap out (best-effort, non-gating)
                 cp_ok = True
                 try:
-                    rt.copy_from_node(lab, node, tmp_pcap, out_pcap, check=True)
+                    rt.substrate_copy_from(lab, node, tmp_pcap, out_pcap, check=True)
                 except Exception:
                     cp_ok = False
                     tool_status = "failed"
@@ -2715,7 +2590,7 @@ def execute_scenario(
                         err = "pcap copy-out failed"
 
                 # attempt to remove tmp pcap (never fail)
-                rt.exec(lab, node, ["sh", "-lc", f"rm -f {tmp_pcap} 2>/dev/null || true"], check=False)
+                rt.substrate_exec(lab, node, ["sh", "-lc", f"rm -f {tmp_pcap} 2>/dev/null || true"], check=False)
 
                 # bytes written (host-side)
                 bytes_written = 0
@@ -2913,12 +2788,12 @@ def execute_scenario(
             _pcap_stop(rt, lab, node, pidfile)
             try:
                 Path(out_pcap).parent.mkdir(parents=True, exist_ok=True)
-                rt.copy_from_node(lab, node, tmp_pcap, out_pcap, check=True)
+                rt.substrate_copy_from(lab, node, tmp_pcap, out_pcap, check=True)
             except Exception:
                 tool_status = "failed"
                 if not err:
                     err = "pcap copy-out failed"
-            rt.exec(lab, node, ["sh", "-lc", f"rm -f {tmp_pcap} 2>/dev/null || true"], check=False)
+            rt.substrate_exec(lab, node, ["sh", "-lc", f"rm -f {tmp_pcap} 2>/dev/null || true"], check=False)
 
         bytes_written = 0
         try:
@@ -3012,17 +2887,22 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         want_set = set(want_list)
 
         missing = sorted(want_set - available_set)
+        # An id that the topology does not have is an input error, 2, on every command (PMR-S1-R2; for the last refusal of
+        # this function, PMR-S6-R1).
         if missing:
             if not available_ids:
                 die(
-                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})"
+                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})",
+                    code=2,
                 )
             if len(missing) == 1:
                 die(
-                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}"
+                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}",
+                    code=2,
                 )
             die(
-                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}"
+                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}",
+                code=2,
             )
 
         scenarios = [s for s in scenarios_all if str(s.get("id", "")).strip() in want_set]
@@ -3070,7 +2950,7 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         missing = [sid for sid in (str(x) for x in scenario_ids) if sid not in topo_ids]
         if missing:
             missing_sorted = ", ".join(sorted(missing))
-            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}")
+            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}", code=2)
 
 def _fmt_dur_s(dur_ms: object) -> str:
     try:
@@ -3080,6 +2960,30 @@ def _fmt_dur_s(dur_ms: object) -> str:
         return f"{ms/1000.0:.1f}s"
     except Exception:
         return ""
+
+def _scenario_run_step_block(results: dict, scenario_id: str, step_index) -> list[str]:
+    """
+    BL-P2-4.5c-237 (REQ-45E-11, rule B05): the observed-state block for a failed scenario `run` step,
+    rendered from the record of that step's scenario_test_run event (same scenario id and step index; the
+    last such event when there is more than one) exactly as a failed declared test renders its record: a
+    dict observed_state renders the `observed:` block; any other value renders the absence block.
+    """
+    rec: dict = {}
+    for ev in results.get("events") or []:
+        if (
+            isinstance(ev, dict)
+            and ev.get("type") == "scenario_test_run"
+            and str(ev.get("scenario_id") or "").strip() == scenario_id
+            and ev.get("step") == step_index
+        ):
+            rec = ev
+    observed_state = rec.get("observed_state")
+    if isinstance(observed_state, dict):
+        return _format_observed_state_block(observed_state, bool(rec.get("observed_state_truncated")))
+    return _format_observed_state_absence_block(
+        rec.get("meta") or {}, rec.get("from", ""), rec.get("to", ""), rec.get("expected", "")
+    )
+
 
 def _render_scenarios_summary(results: dict) -> str:
     scenarios = results.get("scenarios") or []
@@ -3293,6 +3197,14 @@ def _render_scenarios_summary(results: dict) -> str:
                 line_parts.append(f"dur={dur_step}")
 
             out.append("  " + " ".join(line_parts))
+
+            # BL-P2-4.5c-237 (REQ-45E-11, rule B05): a failed `run` step renders its record's block directly
+            # beneath its line; a passed step renders none.
+            if stype == "run" and str(st.get("verdict") or "").strip().lower() == "fail":
+                _step_index = st.get("step") if isinstance(st.get("step"), int) else i
+                out.extend(
+                    _scenario_run_step_block(results, str(s.get("id") or "").strip(), _step_index)
+                )
 
     return "\n".join(out) + "\n"
 
@@ -3590,12 +3502,12 @@ def _format_test_summary(results: dict) -> str:
 
     if failed_tests:
         lines.append("failed_tests:")
-        cap = 10
+        # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed test is named; no cap and no over-cap line.
         for (
             name, kind, src, dst, err,
             observed_state, observed_state_truncated,
             inv_meta, inv_expected,
-        ) in failed_tests[:cap]:
+        ) in failed_tests:
             line = f" - {name} ({kind}) {src}->{dst}"
             if err:
                 line += f" : {err}"
@@ -3648,8 +3560,6 @@ def _format_test_summary(results: dict) -> str:
                     lines.append(
                         "      detail: (structured failure detail unavailable: assertion satisfied, declared expectation was fail)"
                     )
-        if len(failed_tests) > cap:
-            lines.append(f" - (+{len(failed_tests) - cap} more)")
     else:
         lines.append("failed_tests: (none)")
 
@@ -3685,11 +3595,9 @@ def _format_test_summary(results: dict) -> str:
         failed_scenarios.sort()
         if failed_scenarios:
             lines.append("failed_scenarios:")
-            cap = 10
-            for sid in failed_scenarios[:cap]:
+            # §4.5-g T-9 (G-LD-6; REQ-45G-24): every failed scenario is named; no cap and no over-cap line.
+            for sid in failed_scenarios:
                 lines.append(f" - {sid}")
-            if len(failed_scenarios) > cap:
-                lines.append(f" - (+{len(failed_scenarios) - cap} more)")
         else:
             lines.append("failed_scenarios: (none)")
 

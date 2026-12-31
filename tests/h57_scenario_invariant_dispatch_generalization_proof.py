@@ -15,7 +15,7 @@ verdict, no "missing src/dst") is exercised separately as an operator
 verification command per the §6.7.2 extension model.
 
 Proof obligations (handover §15.2):
-  P-H57-COV  every one of the 13 catalog invariant types (sourced from
+  P-H57-COV  every one of the 16 catalog invariant types (sourced from
              cassian_model.py) routes through run_invariant_test from the
              scenario path -- the patched guard is type-agnostic
              (kind == "invariant"), with no per-inv_type gating.
@@ -47,7 +47,7 @@ _SRC = os.path.join(os.path.dirname(_HERE), "src")
 _ENGINE = os.path.join(_SRC, "cassian_engine.py")
 _MODEL = os.path.join(_SRC, "cassian_model.py")
 
-# Authoritative copy of the 13-type invariant catalog, used to cross-check the
+# Authoritative copy of the 16-type invariant catalog, used to cross-check the
 # catalog actually declared in cassian_model.py (drift guard).
 EXPECTED_CATALOG = (
     "bgp_session_up",
@@ -61,6 +61,7 @@ EXPECTED_CATALOG = (
     "route_not_advertised_to",
     "evpn_mac_route_present",
     "evpn_mac_route_absent",
+    "evpn_mac_route_valid",  # section 4.5-e (REQ-45E-26; 45E-S4-R1)
     "evpn_vni_route_present",
     "evpn_bgp_session_up",
     "ospf_neighbor_up",
@@ -82,9 +83,15 @@ def _read(path):
 
 
 def _extract_catalog(model_src):
-    # Pull the quoted invariant type names from the `if inv_type not in ( ... ):`
-    # catalog tuple in cassian_model.py.
-    m = re.search(r"if inv_type not in \((.*?)\):", model_src, re.DOTALL)
+    # Pull the quoted invariant type names from the admission tuple, hoisted
+    # unchanged into the module constant `_INVARIANT_TYPES` in cassian_model.py
+    # (founder ruling A-prime and Decision 4 (a), 2026-09-28). Read only when the
+    # admission check `if inv_type not in _INVARIANT_TYPES:` reads that constant.
+    if not re.search(r"^\s*if inv_type not in _INVARIANT_TYPES:", model_src,
+                     re.MULTILINE):
+        return ()
+    m = re.search(r"^_INVARIANT_TYPES\b[^=\n]*=\s*\((.*?)\)", model_src,
+                  re.DOTALL | re.MULTILINE)
     if not m:
         return ()
     return tuple(re.findall(r'"([a-z_]+)"', m.group(1)))
@@ -133,7 +140,7 @@ def main():
         checks.append((name, bool(cond)))
 
     # --- catalog drift guard ---
-    check("catalog has 15 types", len(catalog) == 15)
+    check("catalog has 16 types", len(catalog) == 16)
     check("catalog matches expected set", set(catalog) == set(EXPECTED_CATALOG))
 
     # --- source validation of the patched dispatch seam ---

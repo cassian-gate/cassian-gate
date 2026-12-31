@@ -1,8 +1,29 @@
 name: vm-three-nodes-two-hosts-fw-outcomes
 
+# Repaired at §4.5-g WI-9 (REQ-45G-33; ruling 45G-S7-R2; row BL-P2-S1D2-75).
+#
+# Every must-not here fails for its declared reason (BR-11):
+# - The two scenarios probe the segment their fault breaks: a ping from fw1
+#   to s1's address on the bounced link (fw1:eth2-s1:eth1, 198.51.100.105).
+#   Each runs that ping as a positive before the fault, expects it to fail
+#   while the fault holds, and expects it to pass after the fault is cleared,
+#   so every run shows that the failure is the fault's.
+# - The four top-level must-nots (h1 to h2, in four probe forms) fail because
+#   no node routes between h1's and h2's subnets: Cassian configures no
+#   address on the linux endpoints r1 and r2, so h1's gateway 192.168.1.1 is
+#   held by no node, and no route on s1 back to 192.168.1.0/24. A topology
+#   cannot add a static route (v1 boundary). With those addresses and routes
+#   configured by hand, the same four probes pass (§4.5-g's lab trial for
+#   handover §18 criterion 10).
+#
+# The link addresses are RFC 5737 (198.51.100.100 to .107), outside the
+# sonic-vm image's stock ranges 10.0.0.0/26 and 10.1.0.0/24, so no stock
+# address on s1 answers for another node; fw1's interfaces and route next-hops
+# agree with the links.
+
 nodes:
-  # Linux nodes are used only as deterministic endpoints for links/ifnames
-  # (no routing intent is encoded; v1 truthful expectations use expect: fail).
+  # Linux nodes are deterministic endpoints for links and interface names
+  # only: Cassian configures no address and no route on them.
   - name: r1
     type: linux
 
@@ -29,12 +50,12 @@ nodes:
     type: nft-fw
     routed: true
     interfaces:
-      eth1: 10.0.0.3/31
-      eth2: 10.0.0.4/31
-      eth3: 10.0.0.7/31
+      eth1: 198.51.100.103/31
+      eth2: 198.51.100.104/31
+      eth3: 198.51.100.106/31
     routes:
-      - "192.168.1.0/24 via 10.0.0.2"
-      - "192.168.2.0/24 via 10.0.0.5"
+      - "192.168.1.0/24 via 198.51.100.102"
+      - "192.168.2.0/24 via 198.51.100.105"
     allow_icmp: true
     allow_tcp: [443]
 
@@ -43,23 +64,23 @@ links:
     ipv4: ["192.168.1.10/24", "192.168.1.1/24"]
 
   - endpoints: ["r1:eth2", "r2:eth1"]
-    ipv4: ["10.0.0.0/31", "10.0.0.1/31"]
+    ipv4: ["198.51.100.100/31", "198.51.100.101/31"]
 
   - endpoints: ["r2:eth2", "fw1:eth1"]
-    ipv4: ["10.0.0.2/31", "10.0.0.3/31"]
+    ipv4: ["198.51.100.102/31", "198.51.100.103/31"]
 
   - endpoints: ["fw1:eth2", "s1:eth1"]
-    ipv4: ["10.0.0.4/31", "10.0.0.5/31"]
+    ipv4: ["198.51.100.104/31", "198.51.100.105/31"]
 
   - endpoints: ["s1:eth2", "h2:eth1"]
     ipv4: ["192.168.2.1/24", "192.168.2.10/24"]
 
   # Second parallel link between fw1 and s1 to require explicit disambiguation in link faults.
   - endpoints: ["fw1:eth3", "s1:eth3"]
-    ipv4: ["10.0.0.6/31", "10.0.0.7/31"]
+    ipv4: ["198.51.100.106/31", "198.51.100.107/31"]
 
 tests:
-  # Truthful v1 expectation: no routing is inferred/validated; multi-hop reachability is not assumed.
+  # Must-nots: no node routes between h1's and h2's subnets (the header says why).
   - name: h1_to_h2_ping
     kind: ping
     src: h1
@@ -89,11 +110,20 @@ tests:
     port: 443
     expect: fail
 
+  # The positive each scenario runs before its fault and after recovery: fw1
+  # reaches s1's address on the link the scenarios bounce.
+  - name: fw1_to_s1_eth1_ping
+    kind: ping
+    src: fw1
+    to_ip: 198.51.100.105
+    expect: pass
+    timeout_s: 60
+
 scenarios:
   - id: vm_bounce_link_fw1_s1_recover
-    description: "Bounce the fw1<->s1 primary link (explicit endpoints) and verify h1->h2 remains failed (v1 truthful, no routing auto-config)"
+    description: "Bounce the fw1<->s1 primary link (explicit endpoints): fw1's ping to s1's address on it fails while the link is down and passes again after the link is restored"
     steps:
-      - run: h1_to_h2_ping
+      - run: fw1_to_s1_eth1_ping
 
       - fault:
           link_down:
@@ -104,8 +134,8 @@ scenarios:
 
       - wait_for:
           type: ping
-          from: h1
-          to: 192.168.2.10
+          from: fw1
+          to: 198.51.100.105
           expect: fail
           timeout: 10
           interval_s: 1.0
@@ -119,18 +149,18 @@ scenarios:
 
       - wait_for:
           type: ping
-          from: h1
-          to: h2
-          expect: fail
-          timeout: 10
+          from: fw1
+          to: 198.51.100.105
+          expect: pass
+          timeout: 60
           interval_s: 1.0
 
-      - run: h1_to_h2_ping
+      - run: fw1_to_s1_eth1_ping
 
   - id: vm_bounce_interface_s1_eth1_recover
-    description: "Bounce s1:eth1 and verify h1->h2 remains failed (v1 truthful, no routing auto-config)"
+    description: "Bounce s1:eth1: fw1's ping to s1's address on that link fails while the interface is down and passes again after it is restored"
     steps:
-      - run: h1_to_h2_ping
+      - run: fw1_to_s1_eth1_ping
 
       - fault:
           interface_down:
@@ -139,8 +169,8 @@ scenarios:
 
       - wait_for:
           type: ping
-          from: h1
-          to: 192.168.2.10
+          from: fw1
+          to: 198.51.100.105
           expect: fail
           timeout: 10
           interval_s: 1.0
@@ -152,11 +182,10 @@ scenarios:
 
       - wait_for:
           type: ping
-          from: h1
-          to: h2
-          expect: fail
-          timeout: 10
+          from: fw1
+          to: 198.51.100.105
+          expect: pass
+          timeout: 60
           interval_s: 1.0
 
-      - run: h1_to_h2_ping
-
+      - run: fw1_to_s1_eth1_ping

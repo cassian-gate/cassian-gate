@@ -1,0 +1,23 @@
+{
+  "BGP_NEIGHBOR": {
+    "198.51.100.58": {
+      "asn": "65093",
+      "local_addr": "198.51.100.59",
+      "name": "r1"
+    }
+  },
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65094",
+      "hostname": "r2"
+    }
+  },
+  "INTERFACE": {
+    "Ethernet0": {},
+    "Ethernet0|198.51.100.59/31": {}
+  },
+  "LOOPBACK_INTERFACE": {
+    "Loopback0": {},
+    "Loopback0|192.0.2.97/32": {}
+  }
+}

@@ -1,0 +1,1144 @@
+{
+  "base_commit": "7da3f34a2165e06667efb9d9ec46e12ad69957c6",
+  "command": "python3 -B tests/two_run_baseline_topology_proof.py --capture-shipped-base <worktree of base_commit> tests/fixtures/two-run-4_4b/shipped-base.json",
+  "scenarios": {
+    "apply-failed": {
+      "baseline_diff": null,
+      "bundle": "<WORK>/labs/clab-two-run-planted-loopback-frr/two_run",
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": false,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr-change",
+        "labs/clab-two-run-planted-loopback-frr-change/results.json",
+        "labs/clab-two-run-planted-loopback-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.txt"
+      ],
+      "stderr": "ERROR: change: candidate apply failed (tests/scenarios did not run)\n",
+      "stdout": "",
+      "summary_json": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 38,
+                  "change": 284
+                }
+              },
+              "name": "r2_session_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 271
+                }
+              },
+              "name": "r2_bgp_neighbor_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 33
+                }
+              },
+              "name": "r1_session_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 263
+                }
+              },
+              "name": "r2_has_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 24,
+                  "change": 262
+                }
+              },
+              "name": "r2_route_prefix_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 267
+                }
+              },
+              "name": "r2_as_path_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 2070,
+                  "change": 2512
+                }
+              },
+              "name": "r2_as_path_unadvertised"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 30,
+                  "change": 267
+                }
+              },
+              "name": "r2_route_absent_unused"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 29
+                }
+              },
+              "name": "r1_advertises_network_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 261
+                }
+              },
+              "name": "r2_link_route_present"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 66,
+                  "change": 73
+                }
+              },
+              "name": "r1_ping_r2_link"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 30
+                },
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          }
+        }
+      },
+      "summary_txt": "Cassian Gate two-run diff (evidence-only)\nbase_lab: two-run-planted-loopback-frr\nbaseline_overall: pass\nchange_overall: fail\ncomparability_ok: true\ntest_diffs: 12\n - r2_session_to_r1: duration_ms\n - r2_bgp_neighbor_r1: duration_ms\n - r1_session_to_r2: duration_ms\n - r2_has_r1_network: duration_ms\n - r2_route_prefix_r1_network: duration_ms\n - r2_as_path_r1_network: duration_ms\n - r2_as_path_unadvertised: duration_ms\n - r2_route_absent_unused: duration_ms\n - r1_advertises_network_to_r2: duration_ms\n - r2_link_route_present: duration_ms\n - r1_ping_r2_link: duration_ms\n - r1_learns_r2_network: duration_ms, observed, verdict\nscenario_diffs: 0\n"
+    },
+    "baseline-missing": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml"
+      ],
+      "stderr": "ERROR: baseline: hard failure (missing results.json)\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    },
+    "change-missing": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr-change",
+        "labs/clab-two-run-planted-loopback-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml"
+      ],
+      "stderr": "ERROR: change: hard failure (missing results.json)\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    },
+    "comparison-invalid": {
+      "baseline_diff": null,
+      "bundle": "<WORK>/labs/clab-two-run-planted-loopback-frr/two_run",
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": false,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr-change",
+        "labs/clab-two-run-planted-loopback-frr-change/results.json",
+        "labs/clab-two-run-planted-loopback-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.txt"
+      ],
+      "stderr": "ERROR: comparison invalid: topology identity mismatch (normalized resolved topology differs)\n",
+      "stdout": "",
+      "summary_json": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [
+            "topology identity mismatch (normalized resolved topology differs)"
+          ],
+          "ok": false
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 38,
+                  "change": 284
+                }
+              },
+              "name": "r2_session_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 271
+                }
+              },
+              "name": "r2_bgp_neighbor_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 33
+                }
+              },
+              "name": "r1_session_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 263
+                }
+              },
+              "name": "r2_has_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 24,
+                  "change": 262
+                }
+              },
+              "name": "r2_route_prefix_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 267
+                }
+              },
+              "name": "r2_as_path_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 2070,
+                  "change": 2512
+                }
+              },
+              "name": "r2_as_path_unadvertised"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 30,
+                  "change": 267
+                }
+              },
+              "name": "r2_route_absent_unused"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 29
+                }
+              },
+              "name": "r1_advertises_network_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 261
+                }
+              },
+              "name": "r2_link_route_present"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 66,
+                  "change": 73
+                }
+              },
+              "name": "r1_ping_r2_link"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 30
+                },
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "996c5c645d03b9be27d77cc7ea7eef57eb863d31960e88551480b1647b182dad"
+          }
+        }
+      },
+      "summary_txt": "Cassian Gate two-run diff (evidence-only)\nbase_lab: two-run-planted-loopback-frr\nbaseline_overall: pass\nchange_overall: fail\ncomparability_ok: false\ncomparability_errors:\n - topology identity mismatch (normalized resolved topology differs)\ntest_diffs: 12\n - r2_session_to_r1: duration_ms\n - r2_bgp_neighbor_r1: duration_ms\n - r1_session_to_r2: duration_ms\n - r2_has_r1_network: duration_ms\n - r2_route_prefix_r1_network: duration_ms\n - r2_as_path_r1_network: duration_ms\n - r2_as_path_unadvertised: duration_ms\n - r2_route_absent_unused: duration_ms\n - r1_advertises_network_to_r2: duration_ms\n - r2_link_route_present: duration_ms\n - r1_ping_r2_link: duration_ms\n - r1_learns_r2_network: duration_ms, observed, verdict\nscenario_diffs: 0\n"
+    },
+    "dir-planted-half-silent": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [
+        "up",
+        "test",
+        "collect"
+      ],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml"
+      ],
+      "stderr": "ERROR: two-run: failed to read JSON <WORK>/labs/clab-two-run-planted-loopback-frr-baseline/results.json: [Errno 21] Is a directory: '<WORK>/labs/clab-two-run-planted-loopback-frr-baseline/results.json'\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    },
+    "dir-planted-half-writes": {
+      "baseline_diff": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          }
+        }
+      },
+      "bundle": "<WORK>/labs/clab-two-run-planted-loopback-frr/two_run",
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": true,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr-change",
+        "labs/clab-two-run-planted-loopback-frr-change/results.json",
+        "labs/clab-two-run-planted-loopback-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.txt"
+      ],
+      "stderr": "ERROR: two-run: CHANGE verdict is FAIL\n",
+      "stdout": "",
+      "summary_json": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 38,
+                  "change": 284
+                }
+              },
+              "name": "r2_session_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 271
+                }
+              },
+              "name": "r2_bgp_neighbor_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 33
+                }
+              },
+              "name": "r1_session_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 263
+                }
+              },
+              "name": "r2_has_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 24,
+                  "change": 262
+                }
+              },
+              "name": "r2_route_prefix_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 267
+                }
+              },
+              "name": "r2_as_path_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 2070,
+                  "change": 2512
+                }
+              },
+              "name": "r2_as_path_unadvertised"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 30,
+                  "change": 267
+                }
+              },
+              "name": "r2_route_absent_unused"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 29
+                }
+              },
+              "name": "r1_advertises_network_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 261
+                }
+              },
+              "name": "r2_link_route_present"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 66,
+                  "change": 73
+                }
+              },
+              "name": "r1_ping_r2_link"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 30
+                },
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          }
+        }
+      },
+      "summary_txt": "Cassian Gate two-run diff (evidence-only)\nbase_lab: two-run-planted-loopback-frr\nbaseline_overall: pass\nchange_overall: fail\ncomparability_ok: true\ntest_diffs: 12\n - r2_session_to_r1: duration_ms\n - r2_bgp_neighbor_r1: duration_ms\n - r1_session_to_r2: duration_ms\n - r2_has_r1_network: duration_ms\n - r2_route_prefix_r1_network: duration_ms\n - r2_as_path_r1_network: duration_ms\n - r2_as_path_unadvertised: duration_ms\n - r2_route_absent_unused: duration_ms\n - r1_advertises_network_to_r2: duration_ms\n - r2_link_route_present: duration_ms\n - r1_ping_r2_link: duration_ms\n - r1_learns_r2_network: duration_ms, observed, verdict\nscenario_diffs: 0\n"
+    },
+    "engine-L3997": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": null,
+      "stderr": "ERROR: --two-run requires --two-run-topology <topology.yaml>\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    },
+    "engine-L3999": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": null,
+      "stderr": "ERROR: --two-run requires --candidate-config <dir> (used for the change run)\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    },
+    "equal-records": {
+      "baseline_diff": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": []
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-equal-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "4827173589bd4e6d0965644cdfa2b960208d61d9ae30949cab63aa8e48b98235"
+          },
+          "change": {
+            "overall": "pass",
+            "topo_hash": "4827173589bd4e6d0965644cdfa2b960208d61d9ae30949cab63aa8e48b98235"
+          }
+        }
+      },
+      "bundle": "<WORK>/labs/clab-two-run-equal-frr/two_run",
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": true,
+      "code": 0,
+      "labs": [
+        "labs/clab-two-run-equal-frr",
+        "labs/clab-two-run-equal-frr-baseline",
+        "labs/clab-two-run-equal-frr-baseline/results.json",
+        "labs/clab-two-run-equal-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-equal-frr-change",
+        "labs/clab-two-run-equal-frr-change/results.json",
+        "labs/clab-two-run-equal-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-equal-frr/two_run",
+        "labs/clab-two-run-equal-frr/two_run/_tmp",
+        "labs/clab-two-run-equal-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-equal-frr/two_run/_tmp/change.topology.yaml",
+        "labs/clab-two-run-equal-frr/two_run/baseline",
+        "labs/clab-two-run-equal-frr/two_run/baseline/results.json",
+        "labs/clab-two-run-equal-frr/two_run/baseline/topology.resolved.yaml",
+        "labs/clab-two-run-equal-frr/two_run/change",
+        "labs/clab-two-run-equal-frr/two_run/change/results.json",
+        "labs/clab-two-run-equal-frr/two_run/change/topology.resolved.yaml",
+        "labs/clab-two-run-equal-frr/two_run/diff",
+        "labs/clab-two-run-equal-frr/two_run/diff/summary.json",
+        "labs/clab-two-run-equal-frr/two_run/diff/summary.txt"
+      ],
+      "stderr": "",
+      "stdout": "✅ two-run PASS: bundle at <WORK>/labs/clab-two-run-equal-frr/two_run\n",
+      "summary_json": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 247
+                }
+              },
+              "name": "r2_session_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 31,
+                  "change": 248
+                }
+              },
+              "name": "r2_bgp_neighbor_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 29,
+                  "change": 30
+                }
+              },
+              "name": "r1_session_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 33,
+                  "change": 243
+                }
+              },
+              "name": "r2_has_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 22,
+                  "change": 259
+                }
+              },
+              "name": "r2_route_prefix_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 33,
+                  "change": 251
+                }
+              },
+              "name": "r2_as_path_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 2069,
+                  "change": 2495
+                }
+              },
+              "name": "r2_as_path_unadvertised"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 253
+                }
+              },
+              "name": "r2_route_absent_unused"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 29,
+                  "change": 27
+                }
+              },
+              "name": "r1_advertises_network_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 27,
+                  "change": 250
+                }
+              },
+              "name": "r2_link_route_present"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 74,
+                  "change": 73
+                }
+              },
+              "name": "r1_ping_r2_link"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 30
+                }
+              },
+              "name": "r1_as_path_r2_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 29,
+                  "change": 248
+                }
+              },
+              "name": "r2_advertises_network_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 66,
+                  "change": 71
+                }
+              },
+              "name": "r1_ping_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-equal-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "4827173589bd4e6d0965644cdfa2b960208d61d9ae30949cab63aa8e48b98235"
+          },
+          "change": {
+            "overall": "pass",
+            "topo_hash": "4827173589bd4e6d0965644cdfa2b960208d61d9ae30949cab63aa8e48b98235"
+          }
+        }
+      },
+      "summary_txt": "Cassian Gate two-run diff (evidence-only)\nbase_lab: two-run-equal-frr\nbaseline_overall: pass\nchange_overall: pass\ncomparability_ok: true\ntest_diffs: 14\n - r2_session_to_r1: duration_ms\n - r2_bgp_neighbor_r1: duration_ms\n - r1_session_to_r2: duration_ms\n - r2_has_r1_network: duration_ms\n - r2_route_prefix_r1_network: duration_ms\n - r2_as_path_r1_network: duration_ms\n - r2_as_path_unadvertised: duration_ms\n - r2_route_absent_unused: duration_ms\n - r1_advertises_network_to_r2: duration_ms\n - r2_link_route_present: duration_ms\n - r1_ping_r2_link: duration_ms\n - r1_as_path_r2_network: duration_ms\n - r2_advertises_network_to_r1: duration_ms\n - r1_ping_r2_network: duration_ms\nscenario_diffs: 0\n"
+    },
+    "planted-records": {
+      "baseline_diff": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          }
+        }
+      },
+      "bundle": "<WORK>/labs/clab-two-run-planted-loopback-frr/two_run",
+      "calls": [
+        "up",
+        "test",
+        "collect",
+        "down",
+        "up",
+        "test",
+        "collect",
+        "down"
+      ],
+      "change_has_baseline_diff": true,
+      "code": 1,
+      "labs": [
+        "labs/clab-two-run-planted-loopback-frr",
+        "labs/clab-two-run-planted-loopback-frr-baseline",
+        "labs/clab-two-run-planted-loopback-frr-baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr-baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr-change",
+        "labs/clab-two-run-planted-loopback-frr-change/results.json",
+        "labs/clab-two-run-planted-loopback-frr-change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/baseline.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/_tmp/change.topology.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/baseline/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/results.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/change/topology.resolved.yaml",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.json",
+        "labs/clab-two-run-planted-loopback-frr/two_run/diff/summary.txt"
+      ],
+      "stderr": "ERROR: two-run: CHANGE verdict is FAIL\n",
+      "stdout": "",
+      "summary_json": {
+        "authority": "supporting_evidence",
+        "comparability": {
+          "errors": [],
+          "ok": true
+        },
+        "diffs": {
+          "scenarios": [],
+          "tests": [
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 38,
+                  "change": 284
+                }
+              },
+              "name": "r2_session_to_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 271
+                }
+              },
+              "name": "r2_bgp_neighbor_r1"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 33
+                }
+              },
+              "name": "r1_session_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 32,
+                  "change": 263
+                }
+              },
+              "name": "r2_has_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 24,
+                  "change": 262
+                }
+              },
+              "name": "r2_route_prefix_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 267
+                }
+              },
+              "name": "r2_as_path_r1_network"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 2070,
+                  "change": 2512
+                }
+              },
+              "name": "r2_as_path_unadvertised"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 30,
+                  "change": 267
+                }
+              },
+              "name": "r2_route_absent_unused"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 29
+                }
+              },
+              "name": "r1_advertises_network_to_r2"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 35,
+                  "change": 261
+                }
+              },
+              "name": "r2_link_route_present"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 66,
+                  "change": 73
+                }
+              },
+              "name": "r1_ping_r2_link"
+            },
+            {
+              "changes": {
+                "duration_ms": {
+                  "baseline": 28,
+                  "change": 30
+                },
+                "observed": {
+                  "baseline": "pass",
+                  "change": "fail"
+                },
+                "verdict": {
+                  "baseline": "pass",
+                  "change": "fail"
+                }
+              },
+              "name": "r1_learns_r2_network"
+            }
+          ]
+        },
+        "schema_version": "1",
+        "statement": "This diff is evidence-only and never determines verdicts.",
+        "two_run": {
+          "base_lab": "two-run-planted-loopback-frr",
+          "baseline": {
+            "overall": "pass",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          },
+          "change": {
+            "overall": "fail",
+            "topo_hash": "49d41981514ba7b7dec2b93446951992e8489c10760b35fba7835345bb011f3d"
+          }
+        }
+      },
+      "summary_txt": "Cassian Gate two-run diff (evidence-only)\nbase_lab: two-run-planted-loopback-frr\nbaseline_overall: pass\nchange_overall: fail\ncomparability_ok: true\ntest_diffs: 12\n - r2_session_to_r1: duration_ms\n - r2_bgp_neighbor_r1: duration_ms\n - r1_session_to_r2: duration_ms\n - r2_has_r1_network: duration_ms\n - r2_route_prefix_r1_network: duration_ms\n - r2_as_path_r1_network: duration_ms\n - r2_as_path_unadvertised: duration_ms\n - r2_route_absent_unused: duration_ms\n - r1_advertises_network_to_r2: duration_ms\n - r2_link_route_present: duration_ms\n - r1_ping_r2_link: duration_ms\n - r1_learns_r2_network: duration_ms, observed, verdict\nscenario_diffs: 0\n"
+    },
+    "two-run-L308": {
+      "baseline_diff": null,
+      "bundle": null,
+      "calls": [],
+      "change_has_baseline_diff": null,
+      "code": 1,
+      "labs": null,
+      "stderr": "ERROR: two-run: missing required --candidate-config for CHANGE run\n",
+      "stdout": "",
+      "summary_json": null,
+      "summary_txt": null
+    }
+  },
+  "what": "outputs of the base commit's code for PO-2's shipped scenarios and PO-16's controls, each scenario run by this script's lab-free driver"
+}

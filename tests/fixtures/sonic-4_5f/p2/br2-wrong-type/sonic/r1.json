@@ -1,0 +1,14 @@
+{
+  "BGP_NEIGHBOR": {
+    "198.51.100.1": {
+      "asn": "65001",
+      "name": "r1"
+    }
+  },
+  "DEVICE_METADATA": {
+    "localhost": {
+      "bgp_asn": "65002",
+      "hostname": "s1"
+    }
+  }
+}
