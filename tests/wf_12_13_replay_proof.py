@@ -368,12 +368,22 @@ for _p in ("summary_failed_list_proof.py",  # PO-5, REQ-45G-24
     LISTED.append(_p)
 
 # Phase 2 pre-main repairs (handover §14.2, Annex A S-21; REQ-PMR-31; PO-19): the item's new proofs, each entered with
-# the lab-free step that runs it (REQ-45E-15), and read as its invocation.
+# the lab-free step that runs it (REQ-45E-15), and read as its invocation: a whole line of the gate, because the first
+# name also begins the second's line, and the hosted step would answer for a lab-free one that is gone.
+def _gate_runs(line: str, text: str) -> bool:
+    return line in [_l.strip() for _l in text.splitlines()]
+
+
 for _p in ("scenario_isolation_proof.py",  # PO-10 to -13, -16, -20, lab-free
            "scenario_isolation_proof.py --hosted",  # PO-11's leg on an FRR lab
            "prefix_canonical_rejection_proof.py"):  # PO-1, PO-2
-    check(f"Phase 2 pre-main repairs entry is CI-wired: python tests/{_p} present in the gate", f"python tests/{_p}" in gate)
+    check(f"Phase 2 pre-main repairs entry is CI-wired: python tests/{_p} is a line of the gate",
+          _gate_runs(f"python tests/{_p}", gate))
     LISTED.append(_p)
+_gate_nv19 = "".join(_l for _l in gate.splitlines(keepends=True) if _l.strip() != "python tests/scenario_isolation_proof.py")
+check("NV PO-19 a gate that runs only the hosted leg of the isolation proof reds the lab-free entry",
+      _gate_runs("python tests/scenario_isolation_proof.py --hosted", _gate_nv19)
+      and not _gate_runs("python tests/scenario_isolation_proof.py", _gate_nv19))
 
 # REQ-45F-48: the docs step uses the gate's own Python setup and sets up no interpreter of its own. Read from the
 # parsed workflow: exactly one step runs `mkdocs build`; it takes no action (`uses:`), it makes its venv with the
