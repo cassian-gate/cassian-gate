@@ -41,7 +41,9 @@ LEGS (from §4.5-g WI-10)
              `frr` and `sonic-vm` types is checked here.
   P8-W17     REQ-45G-63 (T-35 to T-43; S-25 to S-31): the page, the topology schema and the cheatsheet state amendment 04's
              texts, each once. What they say is held (BR-33) by legs X3 and K of tests/unusable_read_sweep_proof.py (T-36,
-             T-37, T-39, T-41's prefix), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
+             T-37, T-39, T-41's prefix) and by its legs POLL, ADV and ADDR (T-36's `router_id`, D-17; the wait on
+             route_advertised_to of T-37 and D-12, T-37's step; Phase 2 pre-main repairs WI-3, -4, -6, -7), by leg EM-PEER of
+             tests/evpn_eval_match_proof.py (T-39 and D-17's key of a session; WI-8), by leg D-2 of tests/vm_runtime_validate_rejection_proof.py (T-40's refusal on a
              generated node), by tests/vm_guest_probe_rc5_proof.py (T-43's 300 seconds), and by the five legs below.
   P17-TAG    T-38: with another SONiC version behind the tag, `cassian doctor` reports the image present, and
              contrib/sonic-image-build/build.sh gives the tag to the first image `docker images` lists whose name holds
@@ -51,14 +53,22 @@ LEGS (from §4.5-g WI-10)
              number when `asn` is not declared; a link of a sonic-vm node without `ipv4` gets one from 10.0.0.0/16, from
              10.0.0.0 on, which validate passes; the smoke example's link is in that range; and validate refuses
              `route_absent` on each prefix of the image on a preconfigured node too (rows BL-P2-4.5c-9, BL-P2-S1D2-15).
-  P17-CHECK  T-41: validate admits a malformed `router_id` on a sonic-vm node outside `fabric.evpn`, and refuses it on a
-             SONiC leaf inside; it admits a `prefix` without a mask in every check that takes one (row BL-P2-4.5c-249);
-             and no topology file git tracks runs a test with `src_if` from a sonic-vm node.
+  P17-CHECK  T-41: no topology file git tracks runs a test with `src_if` from a sonic-vm node. What the page no longer
+             says (Phase 2 pre-main repairs): a malformed `router_id` is refused on a sonic-vm node outside
+             `fabric.evpn` as on a SONiC leaf inside (REQ-PMR-6; PO-3, tests/vm_runtime_validate_rejection_proof.py), and
+             a `prefix` without a mask is refused in every check that takes one (REQ-PMR-1; PO-1,
+             tests/prefix_canonical_rejection_proof.py).
   P17-POINT  T-42: the two documents state what the page points to.
   P17-WINDOW T-43: the readiness window has one value, written once in src/, and one reader, which takes it from no
              argument.
              P17-TAG, P17-CHECK and part of P17-IMAGE hold known defects or gaps, as the page states them. When one is
              repaired its leg turns red, and the page's sentence changes with it. A row stays OPEN until then.
+  PMR-TEXT   Phase 2 pre-main repairs, PO-14 (WI-9: REQ-PMR-16 to -18; D-9's first half, D-10, D-15): the CLI reference and the
+             cheatsheet state each sentence once, and the ones they replace are gone. What they say is held by leg SCEN-FAIL of
+             tests/scenario_isolation_proof.py (a run of all scenarios records no declared test), by leg (ii) of
+             tests/nos_deny_by_default_proof.py (the redirect) and by leg send-failed of
+             tests/sonic_candidate_contract_proof.py (the record). The page's sentence on what a candidate apply waits for
+             (WI-12: PMR-S3-R1; REQ-PMR-9) is held by the rows PMR of tests/sonic_candidate_apply_live_proof.py.
   P8-ROUTES  REQ-45G-58 (45G-S15-R3; S27-R8): the shipped derivation of expected routes gives an `frr` node with a
              router_id its loopback and a `sonic-vm` node with one nothing, so `status --routes` expects nothing of it.
   P22-SKIP   REQ-45G-54 (PO-22; T-18; BR-26): `cmd_run --capture-config`, in process, on a temporary lab of one node
@@ -86,7 +96,8 @@ LEGS (from §4.5-g WI-10)
              boundary paragraph.
   P9-TEXTS   REQ-45G-11, -16, -18, -32, -36 (45G-S16-R1 to -R4, -R6): the page, the CLI reference and the README state
              the texts ratified for the declaration, each once. The refusal the spine sentence states is U2's, in
-             tests/evpn_gen_proof.py.
+             tests/evpn_gen_proof.py. The Lifecycle item's wait for bgpd (Phase 2 pre-main repairs WI-5, REQ-PMR-8) is
+             PO-5's, in tests/sonic_provision_supply_proof.py.
   P9-DECL    REQ-45G-36 (PO-9's single-carrier leg): of every line in every file git tracks, exactly one declares SONiC
              supported. It is the ratified line, and it is the first text on the page after the boundary paragraph.
   P9-HEADS   REQ-45G-18: the section right after the declaration is the checklist's, and it states what "supported"
@@ -119,6 +130,9 @@ COVERAGE LIMITS (PBE-P2-8, as PBE-P2-14 reads it)
   - The sentence legs pin S-11's text, T-19 to T-21, T-25 to T-27, T-29 to T-34 and T-35 to T-43; a sentence restated
     elsewhere is not read, nor is an opposite one.
   - P17-TAG's tools are stand-ins: that no other part of the product reads the image's version is not shown.
+  - T-37's reply without a list straight after `cassian up` was read on real guests (Phase 2 pre-main repairs, WI-5, the
+    record of PO-6: on both generated boots that were read from the return of `up`, for under 0.3 s; not on the one
+    preconfigured boot read so). No guest is read here, and `frr` was not measured.
   - P17-IMAGE's captures are of one image and two boots (their folders' capture procedures); no guest is read here.
   - P17-CHECK reads `src_if` in topology files only, and not on a guest. P17-POINT reads that a sentence is there.
   - P8-ROUTES reads the derivation. That `status --routes` prints no ROUTES line for a `sonic-vm` node, and that
@@ -225,7 +239,10 @@ PRE_TEXT = (" (`sonic_mode: preconfigured`) validation accepts these keys, and C
             "`config_db.json` file you supply is the node's configuration.")
 STEPS_TEXT = ("he fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that "
               "names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at "
-              "validation time with exit code `2`.")
+              "validation time with exit code `2`."
+              # D-6 (Phase 2 pre-main repairs WI-10): the sentence stays for `sonic-vm`, and points to the general rule
+              " A capture is taken on a `host` node only: the rule is in the [cheatsheet](cheatsheet.md), under "
+              '"`pcap_start` and `pcap_stop`".')
 W14_TEXTS = (  # (document, what, text)
     ("page", "S-13, the refused keys", "- **Refused keys on a generated node:** " + KEYS_TEXT),
     ("page", "S-13, a preconfigured node", "- **On a preconfigured node**" + PRE_TEXT),
@@ -262,9 +279,9 @@ W16_TEXTS = (
     ("page", "T-29, S-23", "\n- **IPv6 prefixes:** a test on the node with an IPv6 `prefix` fails when it runs, whatever `expect` "
      "says, and names IPv6 as unsupported; a `wait_for` with one is rejected at validation time.\n"),
     ("page", "T-30, S-24", "\n- **Stops without a record:** the run stops at exit `2`, with no failed record, when "
-     "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value, and when "
-     "`route_advertised_to` or `route_not_advertised_to` gets a JSON reply without a list of advertised routes, as it does "
-     "for a peer that is not a BGP neighbour of the node.\n"),
+     "`bgp_med_equals` or `bgp_localpref_equals` finds the route missing or without the value.\n"),
+    ("schema", "D-8, the missing mask", "non-canonical values are rejected at validation time, a missing mask among them: "
+     "write `192.0.2.0/24`, or `192.0.2.0/32` for that one address, never `192.0.2.0`."),
     ("schema", "T-31, the IPv6 rule", "An IPv6 prefix (e.g. `2001:db8::/32`) validates. Every invariant type that takes a "
      "`prefix` (`route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `bgp_med_equals`, "
      "`bgp_localpref_equals`, `bgp_community` and `bgp_as_path`) then fails it explicitly on `frr` and on `sonic-vm`, "
@@ -280,32 +297,99 @@ W16_TEXTS = (
 W16_GONE = (("schema", "`node` (an FRR node)"), ("schema", "(a non-FRR or unknown `node` is rejected at validation)"),
             ("schema", "For `route_present` and `route_absent`, collection on"),
             ("cheat", "FRR node (`type: frr`) where the route must be observed"), ("cheat", "a non-`frr` / unknown `node`"),
-            ("cheat", "(FRR-typed)"))
+            ("cheat", "(FRR-typed)"),
+            # Phase 2 pre-main repairs WI-4 (REQ-PMR-29, -41): this type no longer fails at its first read with no answer.
+            ("schema", "condition types `bgp_session_up`, `route_present`, `route_advertised_to`,"),
+            ("page", "`bgp_session_up` or `route_advertised_to`, run straight after"),
+            # Phase 2 pre-main repairs WI-5 (REQ-PMR-8, -29; D-3): `up` waits for bgpd, so this wait's first read is answered.
+            ("page", "`bgp_session_up`, run straight after"),
+            # Phase 2 pre-main repairs WI-3 (REQ-PMR-29; D-1 to D-3): a reply without a list is a failed record, not a stop
+            # and not a pass.
+            ("page", "gets a JSON reply without a list of advertised routes"),
+            ("page", "it passes when the JSON reply has no list of advertised routes"),
+            # Phase 2 pre-main repairs WI-6 (REQ-PMR-35, -29; D-2): the peer's `router_id` is read too.
+            ("page", "that shares no addressed link with the node, for"),
+            # Phase 2 pre-main repairs WI-7 (REQ-PMR-38, -29): a must-not looks beyond the named peer.
+            ("cheat", "is not observed as advertised to the named peer.\n"),
+            # Phase 2 pre-main repairs WI-8 (REQ-PMR-13, -14, -29; D-3, D-7): an EVPN session is looked for beyond the link.
+            *[(where, "looks for the session only at the peer's IPv4 address") for where in ("page", "schema", "cheat")],
+            *[(where, "can pass while the session is up") for where in ("page", "schema", "cheat")])
 # T-36 to T-43 (§4.5-g WI-17; amendment 04 §6). T-35 is in DECLARATION and W11_TEXTS.
 W17_TEXTS = (
     ("page", "T-36, S-25, the other stops",
-     "\n- **Other stops of that kind:** the ones above are not all. For the same four types, and for `bgp_community` and "
+     "\n- **Other stops of that kind:** the ones above are not all. For the same two types, and for `bgp_community` and "
      "`bgp_as_path`, a command that fails stops the run in the same way. So does a reply that cannot be read, for the "
-     "first four, and a `peer` that shares no addressed link with the node, for `route_advertised_to` and "
-     "`route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
+     "first two, and a `peer` that shares no addressed link with the node and has no `router_id`, for "
+     "`route_advertised_to` and `route_not_advertised_to`. For the four EVPN types, a command that fails, or a reply that is not JSON, can stop "
      "the run too. None of these stops, here or above, prints a reason or writes a `results.json`.\n"),
     ("page", "T-37, S-26, the known limits",
-     "\n- **Known limits:** `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link "
-     "between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with "
-     "`expect: fail` can pass while the session is up. A `wait_for` of type `bgp_session_up` or `route_advertised_to`, "
-     "run straight after `cassian up`, can fail on a healthy network: it ends at the first read that gets no answer, "
-     "where `wait_for_bgp` keeps polling. A `wait_for` on `route_advertised_to` with `expect: fail` passes when the JSON "
-     "reply has no list of advertised routes.\n"),
+     "\n- **Known limits:** If no address of the peer gives a JSON reply with a list of "
+     "advertised routes, as for a peer that is not a BGP neighbour of the node, `route_advertised_to` and "
+     "`route_not_advertised_to` have no answer. A check that passes only if the route is not advertised has one all the same "
+     "if the route goes out at an address that the topology gives no node: it fails. Straight after `cassian up`, the read toward a neighbour that is about to "
+     "come up can give a reply without a list. A `wait_for` on `route_advertised_to` keeps polling through a read that "  # D-13
+     "gets no answer, and fails if its last read gets none. A test of `route_advertised_to` or `route_not_advertised_to` "
+     "that a scenario step runs at that moment fails, with a record.\n"),
+    ("schema", "D-12, the wait on advertised routes",
+     " For `route_advertised_to`, a JSON reply without a list of advertised routes gives no answer either, unless another "
+     "address of the peer gives a list, and a read that gives no answer means \"not yet\": the step reads again at its interval until its timeout, and only an answer can pass "
+     "it. If its last read gave no answer, it fails with the same text, whatever `expect:` says. With `expect: fail` the step "
+     "can also read the node's other sessions (section 4.4); a reply without a list from one of those is no answer, unless "
+     "another read has the route. An answer, an empty table included, is polled as before."),
+    ("schema", "D-17, every address of the peer",
+     "\n* Every address that the topology gives the peer and that a session with the node can use is read: its IPv4 address "
+     "on each link between the two nodes, and its `router_id`. `advertised_routes` holds what the node advertises to any "
+     "of them.\n"),
+    ("schema", "D-17, the other sessions that a must-not reads",
+     "\n* A must-not is a check that passes only if the route is not advertised: `route_not_advertised_to` with `expect: "
+     "pass`, or `route_advertised_to` with `expect: fail`. If the route is at none of the addresses above, a must-not looks "
+     "at the node's other Established sessions of the IPv4 unicast family. A must-not also reads a session at any other "
+     "address that the topology gives the peer. `advertised_routes` then holds what the node advertises there too. If the "
+     "route is not there either, it reads each session at an address that the topology gives no node, or under an interface "
+     "name. If the route goes out on one of these, the check fails. If the list of sessions or one of these reads gives no "
+     "answer, and no read has the route, the check has no answer and fails.\n"),
+    ("schema", "D-17, the key undeclared_address",
+     "\n* `undeclared_address` is in the payload only where the route goes out at an address that the topology gives no node. "
+     "It holds that address, or the interface name, and the record's `error` names it too. `advertised_routes` does not hold "
+     "that route, because it is not advertised to an address of the peer.\n"),
+    ("schema", "D-17, whose an address is",
+     "\n* An address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not that "
+     "is right can fail because of it; one that is wrong never passes because of it. The way out is to give the node its "
+     "`router_id` in the topology. Any other address of the peer that the topology also gives to another node counts as that "
+     "node's, and a must-not does not read a session there.\n"),
+    ("cheat", "route_not_advertised_to's two outcomes",
+     "\n- It passes when the specified prefix is not observed as advertised to the named peer, nor at an address that the "
+     "topology gives no node.\n- It fails when the prefix is observed as advertised to that peer, or at such an address, "
+     "which the record then names.\n"),
     ("page", "T-38, S-27, the image's version",
      " as advisory checks. Neither it nor the build script checks which SONiC version carries that tag.\n"),
     ("schema", "T-39, the session's address",
-     "\n* `evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
-     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
-     "pass while the session is up\n"),
+     "\n* `evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a "
+     "session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. "
+     "With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is "
+     "with another node of the topology. A must-not also reads a session at any other address that the topology "
+     "gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, "
+     "or under an interface name; if one is up, the check fails and the record names the address. If one of these "
+     "reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An "
+     "address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not "
+     "that is right can fail because of it; one that is wrong never passes because of it. The way out is to give "
+     "the node its `router_id` in the topology\n"),
+    ("schema", "D-17, the key undeclared_address of a session",
+     "\n* `undeclared_address` is in the payload only where the session that is up is at an address that the "
+     "topology gives no node. It holds that address, or the interface name, and the record's `error` names it too. "
+     "`state` then speaks of the peer, not of that session.\n* Any other address of the peer that the topology also "
+     "gives to another node counts as that node's, and a must-not does not read a session there.\n"),
     ("cheat", "T-39, the session's address",
-     "\n\n`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. "
-     "If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can "
-     "pass while the session is up.\n"),
+     "\n\n`evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a "
+     "session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. "
+     "With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is "
+     "with another node of the topology. A must-not also reads a session at any other address that the topology "
+     "gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, "
+     "or under an interface name; if one is up, the check fails and the record names the address. If one of these "
+     "reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An "
+     "address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not "
+     "that is right can fail because of it; one that is wrong never passes because of it. The way out is to give "
+     "the node its `router_id` in the topology.\n"),
     ("page", "T-40, S-28, what the image brings",
      "\n- **What the image brings:** a generated node keeps the image's own addresses (`10.0.0.0/31` to `10.0.0.62/31` "
      "on its ports, `10.1.0.1/32` on its loopback) and its own BGP neighbours beside yours. If a link of the node has no "
@@ -315,9 +399,7 @@ W17_TEXTS = (
      "addresses. A node with `bgp.neighbors` and no `asn` keeps the image's AS number, `65100`. In either `sonic_mode`, "
      "`route_absent` on a prefix the image installs is rejected at validation time with exit code `2`.\n"),
     ("page", "T-41, S-29, not checked or not proven",
-     "\n- **Not checked, or not proven:** outside `fabric.evpn`, `validate` does not check the form of a `sonic-vm` "
-     "node's `router_id`. A test's `src_if` is not proven on a `sonic-vm` node. `validate` accepts a `prefix` without a "
-     "mask and reads it as a `/32`: a must-not on `192.0.2.0` can pass while `192.0.2.0/24` is there.\n"),
+     "\n- **Not checked, or not proven:** a test's `src_if` is not proven on a `sonic-vm` node.\n"),
     ("page", "T-42, S-30, stated elsewhere",
      "\n- **Stated elsewhere:** the limits of `cassian status` on a `sonic-vm` node, and the `show` commands an `exec` "
      "test refuses, are in the [CLI reference](cli-reference-v1.md). What a candidate must restate, and may not carry, "
@@ -326,6 +408,84 @@ W17_TEXTS = (
      " rather than a silent approximation. The window is 300 seconds for each guest, and no setting changes it. The "
      "classes are:\n"),
 )
+# Phase 2 pre-main repairs (PO-14): the sentences of WI-9 to WI-12, and the ones they replace.
+PMR_TEXTS = (
+    ("page", "PMR-S3-R1, what a candidate apply waits for",
+     "\n## Candidate apply on `sonic-vm` nodes\n\nA candidate apply (`cassian test --candidate-config`) attempts every planned "
+     "node, and one failed apply fails the run: it is not atomic. Where BGP is declared on the node, in the topology, in the "
+     "`config_db.json` it was given or in the candidate, the apply also waits until `bgpd` answers, for at most 30 seconds, "
+     "and fails by name if it does not.\n\n"),
+    ("cli", "D-9, --all-scenarios",
+     "\n* `--all-scenarios`  \n  Run all scenarios in place of the declared tests.\n  No scenario may come after one that injects "
+     "a fault, whether the fault is undone or not. Such a run is refused with exit code `2` before any lab is deployed, and "
+     "the message names both scenarios and the fault. Run those scenarios one by one, each with `--scenario <id>`. The last "
+     "scenario may inject a fault. Every fault counts except `link_up` and `interface_up`, which only bring something back "
+     "up.\n  The rule is the same for `cassian run`, for a two-run and for `cassian replay --gate`.\n"),
+    ("cli", "D-9, a two-run's scenarios",
+     "\n\nIn both modes, a topology file with a scenario that is wrong, or that `--all-scenarios` would run after a fault, is "
+     "refused with exit code `2` before any lab is deployed.\n\n"),
+    ("cheat", "PMR-S8-R2, what a replay runs",
+     "\n- the replay runs what the original run had selected: all scenarios, the one that `--scenario` named, or the declared "
+     "tests\n- a run of all scenarios in which one comes after a fault is refused with exit code `2`; run its scenarios one by "
+     "one from the topology file\n"),
+    ("cheat", "D-9, --all-scenarios",
+     "\n\nA topology in which a scenario comes after one that injects a fault is refused here. Run its scenarios one by one, "
+     "each with `--scenario <scenario-id>`.\n"),
+    ("cli", "D-14, a kept lab after a fault, and its mark",
+     "\n  A kept lab gives no further verdict once a scenario has injected a fault, whether the fault is undone or "
+     "not. Every later `cassian test <lab>` is refused with exit code `2`, and so is `cassian run <topology.yaml> "
+     "--keep` on a lab that is up, until you rebuild the lab with `cassian up <topology.yaml> --reconfigure`.  \n  The "
+     "file `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. `cassian up` "
+     "writes it after a deploy. A lab where it is missing, cannot be read or belongs to another deployment is refused "
+     "in the same way; a lab that an older version brought up has none. Do not edit it. If it cannot be written, "
+     "`cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole "
+     "reason is in `results.json`; the terminal may cut it, or name only the step.\n"),
+    ("cheat", "D-14, after a fault",
+     "\n## After a fault\n\nA verdict may not rest on what an earlier scenario left in the lab, whether the fault is "
+     "undone or not. Every fault counts except `link_up` and `interface_up`, which only bring something back up.\n\n- "
+     "with `--all-scenarios`, no scenario may come after one that injects a fault: the run is refused with exit code "
+     "`2` before any lab is deployed. Run the scenarios one by one, each with `--scenario <id>`\n- on a kept lab, "
+     "every later `cassian test <lab>` is refused with exit code `2` once a scenario has injected a fault, and so is "
+     "`cassian run <topology.yaml> --keep` on a lab that is up. Rebuild the lab with `cassian up <topology.yaml> "
+     "--reconfigure`\n- `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. "
+     "A lab where it is missing, cannot be read or belongs to another deployment is refused until it is rebuilt. A lab "
+     "that an older version brought up has none\n- if that file cannot be written, `cassian up` fails with exit code "
+     "`1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the "
+     "terminal may cut it, or name only the step\n"),
+    ("schema1", "D-14, what undoing a fault does not do",
+     "\n* restoration should be explicit\n* undoing a fault does not make the lab safe for what comes after it: with "
+     "`--all-scenarios`, a scenario after one that injects a fault is refused with exit code `2`, and a kept lab gives "
+     "no further verdict until you rebuild it with `cassian up <topology.yaml> --reconfigure`. `link_up` and "
+     "`interface_up` inject no fault\n"),
+    ("cli", "D-10, the redirect", "`, which\nis NOS-agnostic. On a vm-runtime node it does not offer\n"),
+    ("cheat", "D-10, the redirect", "\nOn a container node it redirects you to `cassian exec` (NOS-agnostic).\n"),
+    ("cheat", "D-15, the record of a failed send",
+     "\n- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record. When the file could not be sent to the node, "
+     "its `stderr` names the node, the destination and the check that failed, as the terminal does.\n"),
+    ("cheat", "D-11, where a capture is taken",
+     "\n- a capture is taken on a `host` node, given by `node` and `iface`. On a node of any other type, and by link (`a` and "
+     "`b`), it is rejected at validation time with exit code `2`. A `pcap_stop` that names a target follows the same rule\n"),
+    ("cheat", "D-11, whatever image the node uses",
+     "\n- this holds whatever image the node uses: your own FRR or firewall image that has `tcpdump` is refused as well\n"),
+    ("cheat", "D-11, one capture at a time",
+     "\n- a scenario runs one capture at a time: a second `pcap_start` before a `pcap_stop` is rejected at validation time with "
+     "exit code `2`. Two captures one after the other are valid\n"),
+    ("cheat", "D-11, where a capture is filed",
+     "\n- each capture is filed under its own scenario: `labs/clab-<lab>/artifacts/pcap/<scenario "
+     "id>/<step>_<label>_<node>_<iface>.pcap`, with a `.meta.json` beside it that says how it was closed. In an id, "
+     "every character but a letter, a digit, `.`, `_` and `-` becomes `_` (in an id of dots alone, the dots do), and "
+     "`-2`, `-3` and so on follow where another scenario of the file already has that folder; `scenario_id` in the "
+     "`.meta.json` is the id as you wrote it\n"),
+    ("cheat", "D-11, a capture is closed when its scenario ends",
+     "\n- a capture that is still running when its scenario ends is closed then, as `pcap_stop` would close it: after "
+     "the last step, after a step that fails, and after a step that stops the run. Its `step_seq_stop` is `null`. A "
+     "`cassian` process that is killed from outside closes nothing\n"),
+    ("cheat", "D-11, a capture moves no verdict",
+     "\n- a capture never changes a verdict or an exit code. One that could not be started or closed says so in "
+     "`results.json`, under `authority.supporting_evidence`, and the run goes on. When a step stops the run, the "
+     "capture's file and its `.meta.json` are what remains: `results.json` does not list them\n"),
+)
+PMR_GONE = (("cli", "after steady-state tests"), ("cli", "allow-listed"), ("cheat", "allow-listed"))
 SKIP_LINE = ("NOTE: --capture-config captured nothing from node '%s' (type '%s'): the command reads only frr, nft-fw and host "
              "nodes.")
 
@@ -341,7 +501,8 @@ CHECKLIST = (  # v8's five headings, in its order, and what "supported" requires
     ("Lifecycle", "the topology schema recognizes the node type; the lab deploys, is destroyed, and starts clean; "
      "provisioning applies interfaces, addresses and routing configuration; Cassian Gate generates the configuration in the "
      "NOS's own format, or the documented preconfigured mode takes yours; and a readiness check waits for routing before the "
-     "tests run."),
+     "tests run. On a `sonic-vm` node with BGP declared, `cassian up` also waits until `bgpd` answers, for at most 30 "  # D-16
+     "seconds, and fails by name if it does not."),
     ("Validation", "`ping` and `tcp` tests work from and through the node; invariant types read the NOS's own state; a failed "
      "invariant shows the state that was observed; scenarios work, with faults, waits and grey failures; and your own `exec` "
      "checks run on the node."),
@@ -778,6 +939,10 @@ def w17_problems(docs):
     return text_problems(docs, W17_TEXTS)
 
 
+def pmr_problems(docs):
+    return text_problems(docs, PMR_TEXTS) + ["%s still says %r" % (d, t) for d, t in PMR_GONE if t in docs[d]]
+
+
 STAND_INS = {  # another version, 201911, is listed first and sits behind the tag
     "docker": 'echo "docker $*" >> "$P17_LOG"\ncase "$1" in\n  images) echo vrnetlab/sonic_sonic-vs:201911; '
               'echo vrnetlab/sonic_sonic-vs:202405;;\n  image) echo \'[{"Config": {"Labels": {"version": "201911"}}}]\';;\nesac',
@@ -887,7 +1052,7 @@ def preconfigured_absent(prefixes):
 BAD_IDS = ("not-an-address", "300.1.1.1", "192.0.2.1/32", 17)
 
 
-def unchecked_ids():
+def malformed_ids():
     """P17-CHECK: per malformed router_id, whether validate admits it on (a sonic-vm node outside a fabric, an SONiC leaf)."""
     leaf, out = dict(load(LEAF_FX), tests=[]), {}
     leaf.pop("scenarios", None)
@@ -899,7 +1064,7 @@ def unchecked_ids():
 
 
 def maskless(cat, prefix="192.0.2.0"):
-    """P17-CHECK: (checks that take a prefix, those on which validate admits one without a mask)."""
+    """P17-CHECK: (checks that take a prefix, those on which validate admits `prefix`, by default one without a mask)."""
     takes = [c for c in cat["checks"] if (c["status"].get(NTYPE) or {}).get("state") == "implemented"
              and any(p["name"] == "prefix" for p in c["parameters"]["params"])]
     return ({c["id"] for c in takes},
@@ -1188,7 +1353,8 @@ def main():
     check("P8-S13 the configuration generated with it equals the one without it", with_own == without,
           "with %s / without %s" % (json.dumps(with_own, sort_keys=True)[:160],
                                     json.dumps(without, sort_keys=True)[:160]))
-    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme, "schema": SCHEMA.read_text(encoding="utf-8")}
+    docs = {"page": page, "cli": cli, "cheat": cheat, "readme": readme, "schema": SCHEMA.read_text(encoding="utf-8"),
+            "schema1": (REPO / "docs" / "topology-schema-v1.md").read_text(encoding="utf-8")}
     bad = text_problems(docs)
     check("P8-W14 the page, the CLI reference and the cheatsheet state the ratified texts, each once (REQ-45G-55)",
           not bad, "; ".join(bad))
@@ -1204,6 +1370,9 @@ def main():
     bad = w17_problems(docs)
     check("P8-W17 the page, the topology schema and the cheatsheet state amendment 04's texts, each once (REQ-45G-63)",
           not bad, "; ".join(bad))
+    bad = pmr_problems(docs)
+    check("PMR-TEXT the page, the CLI reference, the cheatsheet and the topology schema state the sentences of the pre-main "
+          "repairs, each once, and the ones they replace are gone (REQ-PMR-9, -16 to -18)", not bad, "; ".join(bad))
     present = "\u2714 sonic-vm image present (%s)" % S.SONIC_DEFAULT_IMAGE
     want = (0, [present], ["docker image inspect " + S.SONIC_DEFAULT_IMAGE], 0,
             ["docker tag vrnetlab/sonic_sonic-vs:201911 " + S.SONIC_DEFAULT_IMAGE])
@@ -1223,12 +1392,13 @@ def main():
     left = preconfigured_absent(S.SONIC_STOCK_PREFIXES)
     check("P17-IMAGE validate refuses route_absent on each prefix of the image on a preconfigured node (%d; T-40)"
           % len(S.SONIC_STOCK_PREFIXES), set(IMAGE_PORTS) | {IMAGE_LOOPBACK} <= S.SONIC_STOCK_PREFIXES and not left, left)
-    ids = unchecked_ids()
-    check("P17-CHECK validate admits a malformed router_id on a sonic-vm node outside a fabric, and refuses it on a SONiC leaf "
-          "(%d forms; T-41)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(True, False)}, ids)
+    ids = malformed_ids()
+    check("P17-CHECK validate refuses a malformed router_id on a sonic-vm node outside a fabric, as on a SONiC leaf "
+          "(%d forms; REQ-PMR-6)" % len(BAD_IDS), len(ids) == len(BAD_IDS) and set(ids.values()) == {(False, False)}, ids)
     takes, admitted_bare = maskless(cat)
-    check("P17-CHECK validate admits a prefix without a mask in every check that takes one (%d; T-41; row BL-P2-4.5c-249)"
-          % len(takes), len(takes) == 9 and admitted_bare == takes, sorted(takes - admitted_bare))
+    masked = maskless(cat, "192.0.2.0/24")[1]
+    check("P17-CHECK validate refuses a prefix without a mask in every check that takes one, and admits it with its mask (%d; "
+          "REQ-PMR-1)" % len(takes), len(takes) == 9 and not admitted_bare and masked == takes, (sorted(admitted_bare), sorted(takes - masked)))
     bad = ["the %s does not state %r once" % (d, t) for d, t in POINTS if docs[d].count(t) != 1]
     check("P17-POINT the CLI reference and the cheatsheet state what the page points to (T-42)", not bad, "; ".join(bad))
     sources = {p.name: p.read_text(encoding="utf-8") for p in sorted(SRC.glob("*.py"))}
@@ -1318,6 +1488,11 @@ def main():
     for doc, what, text in W17_TEXTS:
         check("N P8-W17 the %s without %s is reported" % (doc, what),
               bool(w17_problems(dict(docs, **{doc: docs[doc].replace(text, "", 1)}))))
+    for doc, what, text in PMR_TEXTS:
+        check("N PMR-TEXT the %s without %s is reported" % (doc, what),
+              bool(pmr_problems(dict(docs, **{doc: docs[doc].replace(text, "\n", 1)}))))
+    for doc, text in PMR_GONE:
+        check("N PMR-TEXT the %s with %r back is reported" % (doc, text), bool(pmr_problems(dict(docs, **{doc: docs[doc] + text}))))
     check("N P17-IMAGE a capture without a neighbour of the image's, or on another port, is reported",
           bool(captured_problems(rib, cfg.replace(" neighbor 10.0.0.1 remote-as 65200\n", "", 1)))
           and bool(captured_problems(dict(rib, **{"10.0.0.0/31": rib["10.0.0.2/31"]}), cfg)))

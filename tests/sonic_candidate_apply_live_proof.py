@@ -51,6 +51,15 @@ from the FRR and nft-fw branches, are the shipped ones in every field but time);
 (c): with two planned nodes and the first refused, the second has its record and applies; and its
 precondition).
 
+Phase 2 pre-main repairs, WI-5 (REQ-PMR-9; B09, B10; PO-5; row BL-P2-4.5c-320), rows PMR: after the
+reload the apply also waits until `bgpd` answers, before the read-back and so before any test, where the
+topology, the `config_db.json` `up` was given or the candidate declares BGP. `bgpd` late: waited for.
+Never: a failed apply with U-7's text, readiness `bound`, the unit's result read, B12 where its start was
+refused. Not declared: no read of `bgpd` before the session step (the leg 25 no-peers-no-wait reads none
+at all). Limit: the stand-in guest answers by a script; the lab saw one apply, on a preconfigured node
+whose candidate had no neighbour, in which `bgpd` answered 0.3 s after the record (lab probe record 01
+§4.3).
+
 Coverage limit (REQ-45G-21; PBE-P2-8 as PBE-P2-14 reads it). The lab-free legs run the shipped
 compose, send, apply and gate code against a scripted guest and a virtual clock. They show what that
 code does with the answers the script gives; they do not show what a SONiC guest answers, how long
@@ -676,6 +685,75 @@ _ard = [c for c in ast.walk(_prov) if isinstance(c, ast.Call) and getattr(c.func
 check("22 keyword-default: provision's call is unchanged (expected only, no texts)",
       len(_ard) == 1 and [k.arg for k in _ard[0].keywords] == ["expected"])
 
+# ================================================================ PMR: `bgpd` answers after an apply (REQ-PMR-9; B09, B10; PO-5)
+CAND_NONE = {k: v for k, v in CAND_GEN.items() if k != "BGP_NEIGHBOR"}
+CAND_PRE_NONE = {k: v for k, v in CAND_PRE.items() if k != "BGP_NEIGHBOR"}
+OVERLAY_NONE = {"DEVICE_METADATA": OVERLAY["DEVICE_METADATA"]}
+U7_APPLY = ("ERROR: SONiC BGP daemon did not answer after the candidate apply\nnode: s1\n"
+            "reason: `vtysh -c 'show bgp summary json'` gave no answer from bgpd within 30s; last result: BGP summary read "
+            "failed (rc 1)\n"
+            "detail: BGP is declared on this node, and bgpd did not answer, so a BGP or route test on it would read a daemon "
+            "that is not answering\n"
+            "required: report this with the guest's `systemctl status bgp` and `docker ps -a` output, then run `cassian up "
+            "<topology.yaml> --reconfigure` again\n")
+
+
+def bgpd_run(cand, nd, silent, unit=None):
+    """One apply on a guest whose `bgpd` gives no answer to its first `silent` reads (None: to any):
+    (record, stderr, the reads made after the reload in order, the seconds the apply waited)."""
+    g, left = Guest(nd["sonic_mode"]), [10 ** 6 if silent is None else silent]
+
+    def summary(gg):
+        left[0] -= 1
+        return cp(1, "", "bgpd is not running") if left[0] >= 0 else gg.default(S._BGP_SUMMARY_ARGV)
+
+    g.overrides[S._BGP_SUMMARY_ARGV] = summary
+    if unit:
+        g.overrides[S._BGP_UNIT_RESULT_ARGV] = cp(0, unit)
+    clock = Clock()
+    with patched(S, "_verify_preconfigured_applied", lambda *a: g.calls.append(("exec", ("read-back",)))):
+        rec, _code, err, _order = run_apply(g, cand_file(cand), nd, clock=clock, overlay=OVERLAY if cand is CAND_GEN else OVERLAY_NONE)
+    seq = g.argvs()[g.argvs().index(S._CANDIDATE_RELOAD_ARGV) + 1:]
+    back = [i for i, a in enumerate(seq) if a in (S._SENT_CANDIDATE_ARGV, ("read-back",))]
+    return rec, err, seq, clock.t - 1_000_000.0, seq[:back[0]].count(S._BGP_SUMMARY_ARGV) if back else seq.count(S._BGP_SUMMARY_ARGV)
+
+
+def given(doc):
+    return dict(node_d("preconfigured"), sonic_config_db=str(cand_file(doc)))
+
+
+DECLARED = {  # each way of LD-M to declare BGP, alone
+    "the candidate, generated": (CAND_GEN, node_d()),
+    "the candidate, preconfigured": (CAND_PRE, given(CAND_PRE_NONE)),
+    "the file `up` was given": (CAND_PRE_NONE, given(CAND_PRE)),
+    "a bgp mapping": (CAND_NONE, dict(node_d(), bgp={"neighbors": []})),
+}
+UNDECLARED = {
+    "generated": (CAND_NONE, node_d()),
+    "preconfigured": (CAND_PRE_NONE, given(CAND_PRE_NONE)),
+    "preconfigured, its file gone": (CAND_PRE_NONE, dict(node_d("preconfigured"), sonic_config_db=str(TMP / "gone.json"))),
+}
+_late = {k: bgpd_run(c, nd, 2) for k, (c, nd) in DECLARED.items()}
+check("PMR REQ-PMR-9 late: bgpd is read until it answers, after the routing table and before the read-back, whichever way "
+      "BGP is declared; the apply passes",
+      all(r[0]["result"]["applied_ok"] is True and r[4] == 3 and r[3] >= 2 and post(r[0], "readiness")["vtysh"] == "ok"
+          and r[2].index(S._RIB_ARGV) < r[2].index(S._BGP_SUMMARY_ARGV) for r in _late.values()),
+      {k: (r[0]["result"], r[4], r[3], r[1][:200]) for k, r in _late.items()})
+_never = {k: bgpd_run(c, nd, None) for k, (c, nd) in DECLARED.items()}
+check("PMR REQ-PMR-9 (B10, U-7) never: a failed apply at the 30 s bound with U-7's five lines, in the record as on the "
+      "terminal; readiness `bound`; the unit's result read; no read-back",
+      all(r[0]["result"] == {"applied_ok": False, "exit_code": 2} and r[1] == U7_APPLY and r[0]["stderr"].endswith(U7_APPLY)
+          and r[4] == 31 and r[3] == 30 and post(r[0], "readiness")["vtysh"] == "bound"
+          and post(r[0], "readiness")["unit_result"] == "success" and post(r[0], "read_back") is None
+          for r in _never.values()), {k: (r[0]["result"], r[4], r[3], r[1][:400]) for k, r in _never.items()})
+_refused = bgpd_run(CAND_GEN, node_d(), None, unit="start-limit-hit\n")
+check("PMR a silent bgpd whose unit was refused a start is reported as B12, as a silent routing table is",
+      "SONiC routing daemon was refused a start by its start limit" in _refused[1] and "did not answer" not in _refused[1], _refused[1])
+_none = {k: bgpd_run(c, nd, None) for k, (c, nd) in UNDECLARED.items()}
+check("PMR PB-4: where neither the topology, the file `up` was given nor the candidate declares BGP, a silent bgpd is not read",
+      all(r[0]["result"]["applied_ok"] is True and S._BGP_SUMMARY_ARGV not in r[2] for r in _none.values()),
+      {k: (r[0]["result"], r[1][:200]) for k, r in _none.items()})
+
 # ================================================================ 23: read-back
 _lh = dict(BASE["DEVICE_METADATA"]["localhost"], **CAND_GEN["DEVICE_METADATA"]["localhost"])
 g = Guest(running_extra={"DEVICE_METADATA": {"localhost": dict(_lh, bgp_asn=65072)}})
@@ -872,6 +950,15 @@ class EntryGuest(Guest):
     def is_running(self, lab, node):
         return True
 
+    def node_id(self, lab, node):
+        return "clab-%s-%s" % (lab, node)
+
+    def exists_id(self, node_id):
+        return True
+
+    def container_id(self, lab, node):
+        return "id-" + node
+
     def write_bytes_to_node(self, lab, node, data, dst):
         self.events.append(("write", dst))
         return super().write_bytes_to_node(lab, node, data, dst)
@@ -914,6 +1001,9 @@ def entry_run(cand_doc, overrides=None, topo=None, real_gen=False, patches=(), n
         (cand_dir / _rel).parent.mkdir(parents=True, exist_ok=True)
         (cand_dir / _rel).write_text(_txt, encoding="utf-8")
     ENTRY_WORK.append(work)
+    (work / "labs").mkdir()
+    (work / "labs" / "p3-entry.lab-mark.json").write_text(json.dumps(  # the lab's mark, as `up` leaves it
+        {"schema": 1, "deployment": {n["name"]: "id-" + n["name"] for n in resolved["nodes"]}, "fault": None}), encoding="utf-8")
     guest = EntryGuest(events, fail_base=fail_base)
     guest.overrides.update(overrides or {})
     spec = S.SONIC_PROVIDER.candidate

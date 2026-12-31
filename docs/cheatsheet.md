@@ -97,7 +97,7 @@ cassian collect <lab>
 ```
 
 `cassian vty` is FRR-only. On a non-FRR node it exits `2` before running anything.
-On a container node it redirects you to `cassian exec` (NOS-agnostic, allow-listed).
+On a container node it redirects you to `cassian exec` (NOS-agnostic).
 On a vm-runtime node it does not offer `cassian exec`, which reaches the node's
 launcher container, not the NOS; its `Next:` lines read:
 
@@ -254,6 +254,8 @@ Meaning:
 - authoritative validation path
 - clean-state lifecycle context is preserved from the source gate run
 - CI-safe verdict semantics remain tied to the original authoritative context
+- the replay runs what the original run had selected: all scenarios, the one that `--scenario` named, or the declared tests
+- a run of all scenarios in which one comes after a fault is refused with exit code `2`; run its scenarios one by one from the topology file
 
 You can also verify deterministic result equivalence:
 
@@ -1470,8 +1472,8 @@ tests:
 Behavior:
 
 - The invariant inspects supported structured advertisement evidence on the specified node.
-- It passes when the specified prefix is not observed as advertised to the named peer.
-- It fails when the prefix is observed as advertised to that peer.
+- It passes when the specified prefix is not observed as advertised to the named peer, nor at an address that the topology gives no node.
+- It fails when the prefix is observed as advertised to that peer, or at such an address, which the record then names.
 - If the invariant definition itself is invalid, the run fails with misuse exit code `2`.
 
 Typical exit semantics follow the standard Cassian Gate model:
@@ -2276,7 +2278,7 @@ Required fields:
 - `node`
 - `peer`
 
-`evpn_bgp_session_up` looks for the session only at the peer's IPv4 address on a link between the two nodes. If the session runs between other addresses, such as loopbacks, a test or a `wait_for` with `expect: fail` can pass while the session is up.
+`evpn_bgp_session_up` looks for the session at every address that the topology gives the peer and that a session with the node can use: its IPv4 address on each link between the two nodes, and its `router_id`. With `expect: fail` this check is a must-not: it passes only if every EVPN session that is up on the node is with another node of the topology. A must-not also reads a session at any other address that the topology gives the peer. If none of these is up, it reads each session at an address that the topology gives no node, or under an interface name; if one is up, the check fails and the record names the address. If one of these reads gives no answer, and none of them finds a session that is up, the check has no answer and fails. An address that only a `config_db.json` names counts as an address that the topology gives no node. A must-not that is right can fail because of it; one that is wrong never passes because of it. The way out is to give the node its `router_id` in the topology.
 
 ### Expected outcomes
 
@@ -2444,6 +2446,17 @@ scenarios:
 
 ---
 
+## After a fault
+
+A verdict may not rest on what an earlier scenario left in the lab, whether the fault is undone or not. Every fault counts except `link_up` and `interface_up`, which only bring something back up.
+
+- with `--all-scenarios`, no scenario may come after one that injects a fault: the run is refused with exit code `2` before any lab is deployed. Run the scenarios one by one, each with `--scenario <id>`
+- on a kept lab, every later `cassian test <lab>` is refused with exit code `2` once a scenario has injected a fault, and so is `cassian run <topology.yaml> --keep` on a lab that is up. Rebuild the lab with `cassian up <topology.yaml> --reconfigure`
+- `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. A lab where it is missing, cannot be read or belongs to another deployment is refused until it is rebuilt. A lab that an older version brought up has none
+- if that file cannot be written, `cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the terminal may cut it, or name only the step
+
+---
+
 ## Step Types
 
 Currently implemented scenario step types:
@@ -2523,6 +2536,30 @@ Notes:
 - `wait_for: bgp_session_up` is a single-neighbor check (explicit `dst`); `wait_for_bgp` is a coarse all-neighbors-of-one-node readiness check. Both remain available.
 
 Prefer `wait_for` with an invariant condition over fixed `wait: { seconds: N }` for convergence purposes.
+
+---
+
+### `pcap_start` and `pcap_stop` (packet capture)
+
+Start and stop a packet capture. A capture is supporting evidence.
+
+```yaml
+- pcap_start:
+    target:
+      node: h1
+      iface: eth1
+- run: h1_to_h2
+- pcap_stop: {}
+```
+
+Rules:
+
+- a capture is taken on a `host` node, given by `node` and `iface`. On a node of any other type, and by link (`a` and `b`), it is rejected at validation time with exit code `2`. A `pcap_stop` that names a target follows the same rule
+- this holds whatever image the node uses: your own FRR or firewall image that has `tcpdump` is refused as well
+- a scenario runs one capture at a time: a second `pcap_start` before a `pcap_stop` is rejected at validation time with exit code `2`. Two captures one after the other are valid
+- each capture is filed under its own scenario: `labs/clab-<lab>/artifacts/pcap/<scenario id>/<step>_<label>_<node>_<iface>.pcap`, with a `.meta.json` beside it that says how it was closed. In an id, every character but a letter, a digit, `.`, `_` and `-` becomes `_` (in an id of dots alone, the dots do), and `-2`, `-3` and so on follow where another scenario of the file already has that folder; `scenario_id` in the `.meta.json` is the id as you wrote it
+- a capture that is still running when its scenario ends is closed then, as `pcap_stop` would close it: after the last step, after a step that fails, and after a step that stops the run. Its `step_seq_stop` is `null`. A `cassian` process that is killed from outside closes nothing
+- a capture never changes a verdict or an exit code. One that could not be started or closed says so in `results.json`, under `authority.supporting_evidence`, and the run goes on. When a step stops the run, the capture's file and its `.meta.json` are what remains: `results.json` does not list them
 
 ---
 
@@ -2771,7 +2808,7 @@ On a `sonic-vm` EVPN leaf, a generated candidate keeps every EVPN session peer t
 
 Records, all evidence:
 
-- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record.
+- `labs/clab-<lab>/artifacts/apply/<node>.apply.json` is the apply record. When the file could not be sent to the node, its `stderr` names the node, the destination and the check that failed, as the terminal does.
 - `config_db.json` in a node's configuration directory, `labs/clab-<lab>/nodes/<node>/`, is a generated output: nothing in the product reads it, and an operator does not author it.
 - `frr_evpn_fragment.json` in a node's configuration directory (on an EVPN leaf) is a generated output: nothing in the product reads it, and an operator does not author it.
 - `<node>.composed.json` in the apply directory, `labs/clab-<lab>/artifacts/apply/`, is a generated output: nothing in the product reads it, and an operator does not author it.
@@ -3545,6 +3582,8 @@ Run scenario testing:
 ```bash
 cassian test topology.yaml --all-scenarios
 ```
+
+A topology in which a scenario comes after one that injects a fault is refused here. Run its scenarios one by one, each with `--scenario <scenario-id>`.
 
 Run a specific scenario in exploration mode:
 

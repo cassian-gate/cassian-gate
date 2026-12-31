@@ -1124,6 +1124,88 @@ def _validate_fabric_evpn_presence_only(topo: dict) -> dict[str, Any] | None:
         "host_attachments": host_attachments,
     }
 
+# The invariant types that take a `prefix`. With the test kind `route_prefix` they are the nine checks of REQ-PMR-1.
+# tests/prefix_canonical_rejection_proof.py holds this set equal to the catalogue's `cidr` parameters.
+_PREFIX_INVARIANT_TYPES = frozenset({
+    "bgp_as_path", "bgp_community", "bgp_localpref_equals", "bgp_med_equals",
+    "route_absent", "route_advertised_to", "route_not_advertised_to", "route_present",
+})
+
+
+def _prefix_check_type(test: dict) -> "str | None":
+    """The check's name if `test` is one of the nine that take a `prefix`, else None. Read as resolve_topology reads it."""
+    kind = str(test.get("kind") or "").strip().lower()
+    typ = str(test.get("type") or "").strip().lower()
+    if kind == "invariant":
+        return typ if typ in _PREFIX_INVARIANT_TYPES else None
+    return "route_prefix" if (kind or typ) == "route_prefix" else None
+
+
+def refuse_noncanonical_prefix(value: Any, place: str, ipv4_only: "str | None" = None) -> None:
+    """Refuse, exit 2, a prefix whose text is not the canonical form of its network (REQ-PMR-1 to -5; B01 to B04).
+
+    The one definition of the rule (PBE-1b-9): `T` is canonical when it equals the text `ip_network(T)` prints, mask
+    written. Strict parsing alone is not the rule: it takes an address without a mask for a /32.
+
+    `place` is the key path, as the operator finds it in the file. `ipv4_only` is the reason a place takes IPv4 only:
+    an IPv6 value is then refused with it, or left to the caller's own text where the reason is empty. A value that is
+    no prefix at all is left to the caller's own text too (U-4, U-19).
+    """
+    if not isinstance(value, str):
+        return
+    text = value.strip()
+    try:
+        net = ipaddress.ip_network(text, strict=False)
+    except ValueError:
+        return
+    if net.version == 6 and ipv4_only is not None:
+        if ipv4_only:
+            die(
+                f"{place}: '{value}' is an IPv6 prefix. Why: {ipv4_only}. "
+                "Valid: an IPv4 prefix with its mask, for example '192.0.2.0/24'.",
+                code=2,
+            )
+        return
+    if value == str(net):
+        return
+    addr = ipaddress.ip_address(text.split("/", 1)[0])
+    one = f"{addr}/{net.max_prefixlen}"
+    if "/" not in text:
+        wider = ipaddress.ip_network((addr, 24 if net.version == 4 else 64), strict=False)
+        die(
+            f"{place}: '{value}' has no mask. Why: without a mask it would be read as one address, not as a network. "
+            f"Valid: '{one}' for that one address, or the network with its mask, for example '{wider}'.",
+            code=2,
+        )
+    if addr != net.network_address:
+        die(
+            f"{place}: '{value}' has host bits set. Why: it names an address inside a network, so either could be "
+            f"meant. Valid: '{net}' for the network, or '{one}' for that one address.",
+            code=2,
+        )
+    die(
+        f"{place}: '{value}' is not in canonical form. Why: a prefix has one valid spelling, so that what the file "
+        f"says is what is checked. Valid: '{net}'.",
+        code=2,
+    )
+
+
+def _refuse_non_ipv4_router_id(node: dict, i: int, name: str) -> None:
+    """`router_id` is optional metadata; if present, it must be an IPv4 literal. One text for `frr` and `sonic-vm` nodes."""
+    if node.get("router_id") is None:
+        return
+    rid = str(node.get("router_id") or "").strip()
+    try:
+        ip = ipaddress.ip_address(rid)
+        if ip.version != 4:
+            raise ValueError("router_id must be IPv4")
+    except Exception:
+        die(
+            f"Topology invalid: nodes[{i}] '{name}': field 'router_id' must be an IPv4 literal if provided "
+            f"(e.g. 1.1.1.1)."
+        )
+
+
 def ensure_valid_topology(topo: dict) -> None:
     if not isinstance(topo, dict):
         die("Topology YAML must be a mapping.", code=2)
@@ -1317,10 +1399,12 @@ def ensure_valid_topology(topo: dict) -> None:
     for i, n in enumerate(topo["nodes"], start=1):
         if not isinstance(n, dict):
             continue
+        name = n.get("name") or f"nodes[{i}]"
+        if n.get("type") == "sonic-vm":
+            # REQ-PMR-6 (row BL-P2-4.5c-348): in a fabric and outside one, in both sonic_modes, as on an frr node.
+            _refuse_non_ipv4_router_id(n, i, name)
         if n.get("type") != "frr":
             continue
-
-        name = n.get("name") or f"nodes[{i}]"
 
         # Reject topology-encoded routing mechanics (locked boundary)
         if "static_routes" in n and n.get("static_routes") not in (None, [], {}):
@@ -1340,18 +1424,7 @@ def ensure_valid_topology(topo: dict) -> None:
                     f"(e.g. 65001)."
                 )
 
-        # router_id is optional metadata; if present, must be IPv4 literal
-        if "router_id" in n and n.get("router_id") is not None:
-            rid = str(n.get("router_id") or "").strip()
-            try:
-                ip = ipaddress.ip_address(rid)
-                if ip.version != 4:
-                    raise ValueError("router_id must be IPv4")
-            except Exception:
-                die(
-                    f"Topology invalid: nodes[{i}] '{name}': field 'router_id' must be an IPv4 literal if provided "
-                    f"(e.g. 1.1.1.1)."
-                )
+        _refuse_non_ipv4_router_id(n, i, name)
 
         # H4: node-level 'ospf:' schema validation (FRR-only by virtue of the
         # enclosing 'if n.get("type") != "frr": continue' guard at the start of
@@ -1422,6 +1495,10 @@ def ensure_valid_topology(topo: dict) -> None:
                         f"Topology invalid: nodes[{i}] '{name}': has invalid CIDR {cidr_raw!r} in "
                         f"'ospf.networks' (expected: canonical IPv4 CIDR, e.g. '10.0.0.0/24')"
                     )
+                # REQ-PMR-4 (B03): the one prefix rule. IPv6, and text that is no prefix, keep the refusal below.
+                refuse_noncanonical_prefix(
+                    cidr_raw, f"Topology invalid: nodes[{i}] '{name}': 'ospf.networks'", ipv4_only=""
+                )
                 cidr_s = cidr_raw.strip()
                 try:
                     _net = ipaddress.IPv4Network(cidr_s, strict=True)
@@ -1524,6 +1601,14 @@ def ensure_valid_topology(topo: dict) -> None:
             kind = (t.get("kind") or t.get("type") or "").strip().lower()
             nm = t.get("name")
             label = nm.strip() if isinstance(nm, str) and nm.strip() else f"tests[{idx}]"
+
+            # REQ-PMR-1 (B01; ruling 30): the prefix of the nine checks, judged here once, for `validate` and for every
+            # command that runs a topology, a topology.resolved.yaml too.
+            _ptype = _prefix_check_type(t)
+            if _ptype is not None:
+                refuse_noncanonical_prefix(
+                    t.get("prefix"), f"tests[{idx}] ({t.get('name', '<unnamed>')}): {_ptype}.prefix"
+                )
 
             # §4.8 WI-1: optional declarative 'tags' (kind-agnostic; REQ-TAG-SCHEMA-1/2,
             # REQ-TAG-VALIDATE-1). Declarative metadata only; never an authority axis

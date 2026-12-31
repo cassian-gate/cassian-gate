@@ -716,7 +716,8 @@ try:
               capability_for(S.SONIC_PROVIDER, k).state == CAP_IMPL)
 
     def adv_ok(o):
-        return o.evidence.get("probe_ok") is True and o.evidence.get("parse_error") == ""
+        return (o.evidence.get("probe_ok") is True and o.evidence.get("parse_error") == ""
+                and o.evidence.get("list_state") == "list")
 
     def advertised_configured(o):
         d = o.data
@@ -733,8 +734,10 @@ try:
                 and CONFIGURED_ADV["prefix"] not in d.get("advertised_prefixes", [])
                 and len(d.get("advertised_prefixes", [])) > 0)
 
-    def adv_failed(o, stdout, params):
-        return (failed_collection(o, o.kind, stdout, params)
+    def adv_failed(o, stdout, params, state):
+        """`state`: the read's list_state, "no-list" or "failed" (Phase 2 pre-main repairs, REQ-PMR-10, -12)."""
+        return (failed_collection(o, o.kind, stdout, params) and o.evidence.get("list_state") == state
+                and o.evidence.get("probe_ok") is False
                 and o.data.get("advertised_prefixes") == [] and o.data.get("present") is False)
 
     # K-<kind>: parse on captured output. Values cite procedure rev 2 §1; the
@@ -752,13 +755,14 @@ try:
         o, _rt = run(k, ADV_NONEIGHBOR, params=_absent)
         check(f"K-{k} absent neighbour {CONFIGURED_ADV['absent_peer']}: collection failure, "
               "never an empty advertised set",
-              adv_failed(o, ADV_NONEIGHBOR, _absent)
+              adv_failed(o, ADV_NONEIGHBOR, _absent, "no-list")
               and o.evidence["parse_error"].startswith("advertisedRoutes not present in advertised-routes json"))
         check(f"K-DISPATCH {k}: the requested neighbour {CONFIGURED_ADV['absent_peer']} is the one read",
               _rt.argvs == [["vtysh", "-c",
                              f"show ip bgp neighbor {CONFIGURED_ADV['absent_peer']} advertised-routes json"]])
         o, _ = run(k, ADV_AFTER, rc=1, params=adv_params())
-        check(f"K-{k} failed read (rc 1): probe_ok False", o.evidence["probe_ok"] is False)
+        check(f"K-{k} failed read (rc 1): probe_ok False, list_state failed, no prefix taken from its output",
+              o.evidence["probe_ok"] is False and o.evidence.get("list_state") == "failed" and o.data["advertised_prefixes"] == [])
         o, _ = run(k, ADV_AFTER, params=adv_params())
         check(f"K-KEYS {k}: data and evidence keys equal FRR's (derived at run time)",
               full_keys(o, k, ADV_AFTER, adv_params()))
@@ -778,19 +782,20 @@ try:
     check("K-NV advertised: an empty advertised set fails the non-empty before fact", not not_yet_advertised(o))
     # Direction 2: a key-drop or malformed capture is a collection failure.
     _bad = (
-        ("advertisedRoutes removed", mutate_json(ADV_AFTER, lambda d: d.pop("advertisedRoutes"))),
-        ("a key that is not a prefix", mutate_json(ADV_AFTER, lambda d: d["advertisedRoutes"].__setitem__("not-a-prefix", {}))),
-        ("advertisedRoutes not a mapping", mutate_json(ADV_AFTER, lambda d: d.__setitem__("advertisedRoutes", [CONFIGURED_ADV["prefix"]]))),
-        ("malformed output", "{ not json"),
+        ("advertisedRoutes removed", mutate_json(ADV_AFTER, lambda d: d.pop("advertisedRoutes")), "no-list"),
+        ("a key that is not a prefix", mutate_json(ADV_AFTER, lambda d: d["advertisedRoutes"].__setitem__("not-a-prefix", {})), "failed"),
+        ("advertisedRoutes not a mapping", mutate_json(ADV_AFTER, lambda d: d.__setitem__("advertisedRoutes", [CONFIGURED_ADV["prefix"]])), "no-list"),
+        ("malformed output", "{ not json", "failed"),
     )
-    for name, bad in _bad:
+    for name, bad, state in _bad:
         for k in ADV_KINDS:
             o, _ = run(k, bad, params=adv_params())
             check(f"K-NV {k}: {name} is a collection failure, never a partial set",
-                  adv_failed(o, bad, adv_params()) and not advertised_configured(o))
+                  adv_failed(o, bad, adv_params(), state) and not advertised_configured(o))
     # The absent-neighbour predicate itself can fail: a good read is not a failure.
     o, _ = run("route_not_advertised_to", ADV_AFTER, params=adv_params())
-    check("K-NV the collection-failure predicate fails on a good read", not adv_failed(o, ADV_AFTER, adv_params()))
+    check("K-NV the collection-failure predicate fails on a good read",
+          not any(adv_failed(o, ADV_AFTER, adv_params(), state) for state in ("list", "no-list", "failed")))
 
     # ======================================================= H1-b3 script 1a
     def rib_params(prefix):

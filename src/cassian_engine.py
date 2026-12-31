@@ -108,6 +108,8 @@ from cassian_tests import (
     wait_for_bgp,
     write_test_summary_artifact,
 )
+import contextlib
+import io
 
 _CONTAINERLAB_BANNER_SUBSTRINGS: tuple[str, ...] = (
     "a new version of containerlab is available",
@@ -367,7 +369,12 @@ def _candidate_apply_via_provider(rt, lab: str, topo: dict, node: str, src: Path
             composed_path = str(out)
         else:
             data = src.read_bytes()
-        digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
+        try:
+            digest = rt.write_bytes_to_node(lab, node, data, spec.guest_path)
+        except SystemExit as e:
+            # REQ-PMR-16: die() showed the operator why the send failed, and its exception holds the exit code alone.
+            e.cassian_send_failed = cassian_common.LAST_ERROR_MSG
+            raise
         sent = [{"name": "guest_path", "value": spec.guest_path}, {"name": "sent_sha256", "value": digest},
                 {"name": "sent_bytes", "value": len(data)}]
         if composed_path is not None:
@@ -571,6 +578,26 @@ def _shell_quote(x: Any) -> str:
     Used only for tcpdump invocation string assembly.
     """
     return shlex.quote(str(x))
+
+def _capture_folders(ids: list[str]) -> dict[str, str]:
+    """The capture folder of each scenario of a file, by its id: no two share one (REQ-PMR-20; B38; PMR-S7-R2). An id that is a
+    plain name keeps it. Another takes its spelling as a file name, with -2, -3 and so on where a scenario has that folder."""
+    from cassian_artifacts import _sanitize_token
+    out = {i: i for i in ids if _sanitize_token(i) == i and i.strip(".")}
+    for i in ids:
+        if i not in out:
+            name = base = _sanitize_token(i) if i.strip(".") else "_" * len(i)
+            n = 1
+            while name in out.values():
+                n += 1
+                name = f"{base}-{n}"
+            out[i] = name
+    return out
+
+def _capture_error(e: BaseException, lab: str) -> str:
+    """Why a capture could not be started or closed: the words of a refusal or of the command, without this machine's path (DS-7)."""
+    said = cassian_common.LAST_ERROR_MSG if isinstance(e, SystemExit) else getattr(e, "stderr", None)
+    return _safe_stdio(str(said or e).strip().replace(str(lab_dir(lab)), "<lab>")) or type(e).__name__
 
 def _sanitize_text(s: str) -> str:
     """
@@ -1419,6 +1446,189 @@ def _finalize_results_schema(
     results.setdefault("tamper_check", _audit_compute_tamper_check(results))
 
 
+# Phase 2 pre-main repairs WI-11 (REQ-PMR-23, -25, -26; B28, B29; row BL-P2-4.5c-335): a verdict may not rest on what an
+# earlier scenario left in the lab, restored or not (Doctrine §1.9, §2.11).
+
+# The faults that only bring something back up. Every other one counts as injected, one that is added later included.
+_FAULTS_THAT_RESTORE = ("link_up", "interface_up")
+
+# What to do instead, in the words of the command in use.
+_ONE_BY_ONE = {
+    "fresh lab": "run them one by one, each with --scenario <id> in place of --all-scenarios.",
+    "kept lab": (
+        "run them one by one, each with --scenario <id>, and rebuild the lab with "
+        "`cassian up <topology.yaml> --reconfigure` after each one that injects a fault."
+    ),
+    "replay": (
+        "a replay cannot select one scenario. Run them one by one from the topology file: "
+        "cassian test <topology.yaml> --scenario <id>."
+    ),
+}
+
+
+def _selected_scenarios(topo: dict, *, scenario_id: str | None, all_scenarios: bool) -> list[dict]:
+    """The scenarios a run executes, in the order in which it executes them."""
+    scenarios = [s for s in (topo.get("scenarios") or []) if isinstance(s, dict)]
+    return scenarios if all_scenarios else [s for s in scenarios if s.get("id") == scenario_id]
+
+
+def _injected_fault(step: object) -> str:
+    """The name of the fault that a scenario step injects; "" for a step that injects none."""
+    fault = step.get("fault") if isinstance(step, dict) else None
+    return next((str(k) for k in fault if k not in _FAULTS_THAT_RESTORE), "") if isinstance(fault, dict) else ""
+
+
+def _refuse_scenario_after_fault(topo: dict, *, scenario_id: str | None, all_scenarios: bool, way_out: str) -> None:
+    """Refuse the whole run, exit 2, when a selected scenario comes after one that injects a fault. Decided from the resolved
+    topology and the selection alone. `way_out`: a key of _ONE_BY_ONE. This is the rule's one home: every command calls it."""
+    earlier = ""
+    for s in _selected_scenarios(topo, scenario_id=scenario_id, all_scenarios=all_scenarios):
+        if earlier:
+            die(
+                f"scenario '{s.get('id')}' comes after {earlier}. Why: a verdict may not rest on what an earlier scenario "
+                f"left in the lab, restored or not. Valid: {_ONE_BY_ONE[way_out]}",
+                code=2,
+            )
+        fault = next(filter(None, map(_injected_fault, s.get("steps") or [])), "")
+        if fault:
+            earlier = f"scenario '{s.get('id')}', which injects a fault ({fault})"
+
+
+def _refuse_two_run_scenarios(args: argparse.Namespace, topology: str, baseline: str | None) -> None:
+    """Judge the scenarios of both halves of a two-run before the hand-over, so that the operator reads one reason, at exit 2,
+    and nothing is deployed (B29; rulings 29, 35 and 37; PMR-S8-R3). A half that cannot be read, validated or resolved is left
+    to the two-run's own pre-flight and its own lines."""
+    from cassian_two_run import _two_run_load_yaml_path
+
+    halves = [("change", "--two-run-topology", topology)]
+    if baseline is not None:
+        if getattr(args, "lab", None) is not None:
+            return  # the pre-flight refuses the positional before it reads a file
+        halves.insert(0, ("baseline", "--two-run-baseline-topology", baseline))
+    resolved: list[dict] = []
+    last_error = cassian_common.LAST_ERROR_MSG
+    try:
+        with contextlib.redirect_stdout(io.StringIO()), contextlib.redirect_stderr(io.StringIO()):
+            for _half, _flag, given in halves:
+                path = _two_run_load_yaml_path(given)
+                topo = load_yaml(path)
+                ensure_valid_topology(topo)
+                resolved.append(resolve_topology(topo, topo_path=path))
+    except (SystemExit, Exception):
+        cassian_common.LAST_ERROR_MSG = last_error
+        return
+    for (half, flag, given), topo in zip(halves, resolved):
+        try:
+            validate_scenarios(topo)
+            _refuse_scenario_after_fault(
+                topo,
+                scenario_id=getattr(args, "scenario", None),
+                all_scenarios=bool(getattr(args, "all_scenarios", False)),
+                way_out="fresh lab",
+            )
+        except SystemExit:
+            if baseline is None:
+                raise SystemExit(2) from None
+            die(
+                f"two-run: the refusal above concerns the {half} topology given with {flag}: {given}. "
+                "Nothing was deployed.",
+                code=2,
+            )
+
+
+# The lab's mark (WI-11; REQ-PMR-24, -34a to -34c, -42; B30, B31, B33, B34): which deployment a lab is, and the first fault that
+# a scenario injected into it. A generated file that can only withhold a verdict; it is in no result and in no bundle.
+_REBUILD_THE_LAB = "rebuild the lab with `cassian up <topology.yaml> --reconfigure`, then run again."
+
+
+def _lab_mark_path(lab: str) -> Path:
+    # Beside the lab's folder, not in it: a two-run copies that folder into its bundle.
+    return LABS_DIR / f"{lab}.lab-mark.json"
+
+
+def _lab_deployment(rt, lab: str, topo: dict) -> dict[str, str]:
+    """The identity that the runtime gives now to each node's container; "" for a node that has none."""
+    names = [str(n.get("name")) for n in (topo.get("nodes") or []) if isinstance(n, dict)]
+    return {n: rt.container_id(lab, n) if rt.exists_id(rt.node_id(lab, n)) else "" for n in names}
+
+
+def _write_lab_mark(lab: str, deployment: dict[str, str], fault: dict[str, str] | None) -> str:
+    """Write the lab's mark whole. Returns "", or why it could not be written: what was there before is then still there."""
+    path = _lab_mark_path(lab)
+    new = path.with_name(path.name + ".new")
+    try:
+        write_json_canonical(new, {"schema": 1, "deployment": deployment, "fault": fault})
+        new.replace(path)
+    except OSError as e:
+        return f"labs/{path.name}: {e.strerror or type(e).__name__}"
+    return ""
+
+
+def _read_lab_mark_or_die(rt, lab: str, topo: dict) -> dict:
+    """The mark of a lab whose nodes run. Refuses the run, exit 2, when there is none, when it cannot be read, when it is
+    another deployment's, and when it names a fault."""
+    path = _lab_mark_path(lab)
+    where = f"labs/{path.name}"
+    if not path.exists():
+        die(
+            f"lab '{lab}': the lab's mark is missing ({where}). Why: the lab was brought up by an older version, or the "
+            f"file was removed, so it is not known whether a fault was injected. Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+
+    def named(value: object) -> bool:
+        return isinstance(value, dict) and bool(value) and all(isinstance(v, str) and v for v in value.values())
+
+    try:
+        mark = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        mark = None
+    if not (
+        isinstance(mark, dict)
+        and set(mark) == {"schema", "deployment", "fault"}
+        and type(mark["schema"]) is int
+        and mark["schema"] == 1
+        and named(mark["deployment"])
+        and (mark["fault"] is None or (named(mark["fault"]) and set(mark["fault"]) == {"scenario", "action"}))
+    ):
+        die(
+            f"lab '{lab}': the lab's mark cannot be read ({where}). Why: it is not known whether a fault was injected. "
+            f"Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+    now = _lab_deployment(rt, lab, topo)
+    for node in sorted(set(now) | set(mark["deployment"])):
+        if now.get(node) != mark["deployment"].get(node):
+            die(
+                f"lab '{lab}': the lab's mark belongs to another deployment ({where}; node '{node}' is not the one it "
+                f"names). Why: it is not known whether a fault was injected into this one. Valid: {_REBUILD_THE_LAB}",
+                code=2,
+            )
+    if mark["fault"]:
+        die(
+            f"lab '{lab}': scenario '{mark['fault']['scenario']}' injected a fault ({mark['fault']['action']}) on this "
+            "deployment. Why: a verdict may not rest on a lab that a fault has touched, restored or not. "
+            f"Valid: {_REBUILD_THE_LAB}",
+            code=2,
+        )
+    return mark
+
+
+def _mark_fault_or_raise(lab: str, mark: dict, scenario: str, action: str) -> None:
+    """Name the first fault in the lab's mark, before it is applied. Raises, so that the step fails with this reason, when that
+    cannot be written: the fault is then not applied."""
+    if mark["fault"]:
+        return
+    fault = {"scenario": scenario, "action": action}
+    failed = _write_lab_mark(lab, mark["deployment"], fault)
+    if failed:
+        raise RuntimeError(
+            f"fault {action} not applied: the lab's mark could not be written ({failed}). Why: a later run could not know "
+            "that this lab was touched. Valid: make labs/ writable, rebuild the lab, then run again."
+        )
+    mark["fault"] = fault
+
+
 def cmd_up(args: argparse.Namespace) -> None:
     topo_path = (TOPO_DIR / args.topology) if not Path(args.topology).is_file() else Path(args.topology)
 
@@ -1480,11 +1690,15 @@ def cmd_up(args: argparse.Namespace) -> None:
         first_name = str(first_vm.get("name") or "<unnamed>").strip()
         assert_vm_runtime_supported(first_name)
         _assert_vm_images_present(vm_nodes)
-    _maybe_print_privilege_notice("A")
-    _run_containerlab(["sudo", "containerlab", "deploy", "-t", str(out)], check=True)
-
     # Derive lab name deterministically from generated file
     lab_name = out.name.replace(".clab.yaml", "")
+
+    try:
+        before = _lab_deployment(get_runtime(resolved_preview), lab_name, resolved_preview)
+    except OSError:
+        before = {}  # no container runtime here: the deploy below says so
+    _maybe_print_privilege_notice("A")
+    _run_containerlab(["sudo", "containerlab", "deploy", "-t", str(out)], check=True)
 
     # Load resolved topology (authoritative for provisioning)
     resolved_path = lab_dir(lab_name) / "topology.resolved.yaml"
@@ -1495,6 +1709,18 @@ def cmd_up(args: argparse.Namespace) -> None:
 
     # Runtime is created AFTER topology is known (future-proof for vm/container selection)
     rt = get_runtime(topo)
+
+    # B33: a new deployment gets its mark before provisioning, so that a lab whose `up` fails later can still be tested. An `up`
+    # that deployed nothing writes none: a fault may have touched that lab.
+    deployment = _lab_deployment(rt, lab_name, topo)
+    if all(now and now != before.get(node) for node, now in deployment.items()):
+        failed = _write_lab_mark(lab_name, deployment, None)
+        if failed:
+            die(
+                f"lab '{lab_name}': the lab's mark could not be written ({failed}). Why: a later run could not know whether "
+                f"a fault was injected. Valid: make labs/ writable, {_REBUILD_THE_LAB}",
+                code=1,
+            )
 
     # ---------------------------------------------------------------------
     # Provisioning (runtime-driven)
@@ -1734,6 +1960,15 @@ def cmd_replay(args: argparse.Namespace) -> None:
         if isinstance(raw_all, bool):
             replay_all_scenarios = raw_all
 
+    # PMR-S8-R2: the record of a run keeps what was selected in its `summary`.
+    src_summary = src_results.get("summary")
+    if isinstance(src_summary, dict):
+        if src_summary.get("all_scenarios") is True:
+            replay_all_scenarios = True
+        raw = src_summary.get("scenario")
+        if replay_scenario is None and isinstance(raw, str) and raw.strip():
+            replay_scenario = raw
+
     if replay_scenario is None and not replay_all_scenarios:
         src_scenarios = src_results.get("scenarios")
         if isinstance(src_scenarios, list):
@@ -1804,6 +2039,7 @@ def cmd_replay(args: argparse.Namespace) -> None:
                 list_scenarios=False,
                 precheck_controlplane=False,
                 _report_authority="gate",
+                _one_by_one="replay",
             )
         )
 
@@ -2441,7 +2677,7 @@ def cmd_vty(args: argparse.Namespace) -> None:
             else:
                 _vty_next = (
                     f'  Run: cassian exec {lab} {node} "{command}"   '
-                    "(NOS-agnostic, allow-listed)"
+                    "(NOS-agnostic)"
                 )
             die(
                 f"ERROR: 'cassian vty' is an FRR vtysh shortcut; node '{node}' "
@@ -3192,6 +3428,19 @@ def cmd_collect(args: argparse.Namespace) -> None:
 
     print(f"✅ COLLECT PASS: wrote artifacts to {outdir}")
 
+def _judge_run_input(topo_path: Path) -> dict:
+    """Judge a topology file as `up` judges it, and touch nothing: load, validate, resolve, validate the scenarios.
+
+    Returns the resolved topology, or refuses with the texts and exit codes `up` has (it runs the same functions).
+    A `topology.resolved.yaml` is not resolved again, as in cmd_up.
+    """
+    topo = load_yaml(topo_path)
+    ensure_valid_topology(topo)
+    resolved = topo if topo_path.name == "topology.resolved.yaml" else resolve_topology(topo, topo_path=topo_path)
+    validate_scenarios(resolved)
+    return resolved
+
+
 def cmd_run(args: argparse.Namespace) -> None:
     from cassian import cmd_test
     """
@@ -3202,6 +3451,7 @@ def cmd_run(args: argparse.Namespace) -> None:
       - Default: destroy ONLY on full success (so failures keep the lab for debugging)
       - --destroy-always: attempt destroy even if something fails
       - --keep: never destroy (overrides --destroy-always)
+      - A run whose input is refused leaves a lab of the same name as it was, whatever the flags (REQ-PMR-27)
 
     Other:
       - collect runs best-effort even if test fails (unless --no-collect)
@@ -3236,6 +3486,7 @@ def cmd_run(args: argparse.Namespace) -> None:
 
     exit_code: int | None = None   # None means "no failure captured"
     up_ok = False
+    input_judged = False   # until the input is judged valid, nothing below may touch a lab (REQ-PMR-27)
 
     def _as_exit_code(code: object) -> int:
         # SystemExit.code can be None, int, str, etc.
@@ -3323,6 +3574,14 @@ def cmd_run(args: argparse.Namespace) -> None:
         #     * If containers exist but the lab is not fully up, fail-fast with a clear message.
         # - Otherwise: behave as before (call cmd_up).
         try:
+            # REQ-PMR-27 (row BL-P2-4.5c-339): the refusal comes before any code that deploys or removes a lab.
+            judged = _judge_run_input(topo_path)
+            if do_test:
+                _refuse_scenario_after_fault(
+                    judged, scenario_id=scenario, all_scenarios=all_scenarios, way_out="fresh lab"
+                )
+            input_judged = True
+
             node_names = _expected_node_names_from_topology(topo_path)
 
             if keep and (not do_reconfigure):
@@ -3344,11 +3603,10 @@ def cmd_run(args: argparse.Namespace) -> None:
 
         except SystemExit as e:
             code = getattr(e, "code", 1)
-            if isinstance(code, str):
+            # A 2 is a failure like any other: recorded, so that the teardown below does not take it for a success.
+            record_failure(2 if isinstance(code, str) else code)
+            if exit_code == 2 and not input_judged:
                 raise SystemExit(2)
-            if code == 2:
-                raise SystemExit(2)
-            record_failure(code)
         except Exception:
             record_failure(1)
 
@@ -3377,11 +3635,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                         )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
@@ -3406,11 +3660,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                     )
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
@@ -3420,21 +3670,17 @@ def cmd_run(args: argparse.Namespace) -> None:
                     cmd_collect(argparse.Namespace(lab=lab_name))
                 except SystemExit as e:
                     code = getattr(e, "code", 1)
-                    if isinstance(code, str):
-                        raise SystemExit(2)
-                    if code == 2:
-                        raise SystemExit(2)
-                    record_failure(code)
+                    record_failure(2 if isinstance(code, str) else code)
                 except Exception:
                     record_failure(1)
 
     finally:
         # 4) down decision
-        # keep wins (never destroy)
+        # a refused input wins, then keep (never destroy)
         # otherwise:
         #   - destroy_always => always attempt down
         #   - default => only down on full success (exit_code is None)
-        if keep:
+        if keep or not input_judged:
             should_destroy = False
         elif destroy_always:
             should_destroy = True
@@ -3453,7 +3699,7 @@ def cmd_run(args: argparse.Namespace) -> None:
                     record_failure(1)
 
     # Phase 1 (R2/R5): explicit lifecycle disclosure (deterministic; no runtime inspection)
-    if keep:
+    if keep or not input_judged:
         lifecycle = "RETAINED"
     elif destroy_always:
         lifecycle = "DESTROYED"
@@ -3474,7 +3720,10 @@ def cmd_run(args: argparse.Namespace) -> None:
                 or last_msg.startswith("invalid yaml:")
                 or last_msg.startswith("coverage:")
                 or last_msg.startswith("schema:")
-                or last_msg.startswith("scenario ")
+                # A scenario that failed is a failed run, 1, as the record says (REQ-PMR-43). A scenario that is wrong in the
+                # file is an input error, 2, as at the gate, whichever of these words its refusal begins with (PMR-S6-R2).
+                or (last_msg.startswith(("scenario ", "scenarios:", "scenarios[", "error: scenario '"))
+                    and not last_msg.startswith("scenario fail:"))
             ):
                 code = 2
         raise SystemExit(code)
@@ -3568,6 +3817,11 @@ def _summarize_test_counts(tests):
             "skipped": skipped, "not_executed": not_executed}
 
 
+def _declared_expect(t) -> str:
+    """REQ-PMR-28: what the topology expects of a test the run did not reach; `pass` where it declares nothing."""
+    return str((t.get("expect") if isinstance(t, dict) else None) or "pass")
+
+
 def _fail_fast_drops(declared_tests, from_idx):
     """§4.8 WI-3 (REQ-TAG-NONEXEC-3/B08): not_executed records for tests dropped by fail-fast."""
     out = []
@@ -3577,7 +3831,7 @@ def _fail_fast_drops(declared_tests, from_idx):
         dk = (dt.get("kind") or dt.get("type") or "unknown") if isinstance(dt, dict) else "unknown"
         out.append({
             "name": nm, "kind": str(dk), "from": "", "to": "",
-            "expected": "pass", "observed": "not_executed", "verdict": "not_executed",
+            "expected": _declared_expect(dt), "observed": "not_executed", "verdict": "not_executed",
             "duration_ms": 0, "error": "", "evidence": None,
             "meta": {"not_executed_reason": "fail_fast"},
         })
@@ -3988,6 +4242,65 @@ def _probe_declared_addrs(topo, node: str) -> set:
     return out
 
 
+def _peer_declared_ips(topo, node: str, peer: str) -> list:
+    """Phase 2 pre-main repairs WI-6 (REQ-PMR-35; B17, B22; DS-1; rulings 10, 18, 19): the addresses the topology gives
+    `peer` that a BGP session with `node` can use: its address on each link between the two, and its `router_id`. Each once,
+    in the order of their text."""
+    given = []
+    for link in (topo or {}).get("links") or []:
+        ends = [str(e).split(":", 1)[0] for e in link.get("endpoints") or []]
+        ips = list(link.get("ipv4") or [])
+        if len(ips) == 2 and sorted(ends) == sorted([node, peer]):
+            given.append(ips[1 - ends.index(node)])
+    for n in (topo or {}).get("nodes") or []:
+        if isinstance(n, dict) and n.get("name") == peer:
+            given.append(n.get("router_id"))
+    out = set()
+    for value in given:
+        try:
+            out.add(str(ipaddress.ip_interface(str(value or "").strip()).ip))
+        except ValueError:
+            pass
+    return sorted(out)
+
+
+def _sessions_beyond(topo, node: str, peer: str, keys) -> tuple:
+    """Phase 2 pre-main repairs WI-7 (REQ-PMR-38; B23; DS-8; change 5, ruling 33; PMR-S4-R2): of the keys of `node`'s Established
+    sessions, the two lists that a must-not about `peer` looks at beside the peer's declared addresses: the sessions at any
+    other address that the topology gives the peer and no other node, and those at an address that it gives no node. Each in
+    the order of its text. A key that is no address, an interface name, is at no node's address. A session with another node
+    is in neither list, and an address that the topology gives to that node and to the peer counts as that node's."""
+    held = {str(n.get("name") or ""): _probe_declared_addrs(topo, str(n.get("name") or ""))
+            for n in (topo or {}).get("nodes") or [] if isinstance(n, dict)}
+    others = set().union(*(addrs for name, addrs in held.items() if name != peer))
+    declared, peers, nobodys = _peer_declared_ips(topo, node, peer), [], []
+    for key in sorted({str(k) for k in keys}):
+        try:
+            addr = ipaddress.ip_address(key)
+        except ValueError:
+            nobodys.append(key)
+            continue
+        if str(addr) in declared or addr in others:
+            continue
+        (peers if addr in held.get(peer, ()) else nobodys).append(key)
+    return peers, nobodys
+
+
+def _undeclared_said(inv_type: str, address) -> str:
+    """The end of a mismatch's error where an address that the topology gives no node decided it (U-15); else nothing."""
+    if not address:
+        return ""
+    found = "session up at" if inv_type == "evpn_bgp_session_up" else "advertised to"
+    return f": {found} {address}, which the topology gives no node"
+
+
+def _evpn_session_declared(topo, node: str, peer: str) -> bool:
+    """PMR-S5-R1 (Phase 2 pre-main repairs WI-8): does the topology declare an EVPN session between `node` and `peer`? It
+    does where `fabric_evpn_session_set`, the one derivation, lists the peer for the node. An evpn_bgp_session_up request
+    carries the fact, and SONiC's read-back asks for the peer's own `activate` line only where it is true."""
+    return any(name == peer for name, _ip, _client in (fabric_evpn_session_set(topo) or {}).get(node) or [])
+
+
 def _probe_egress_unusable(rt, lab: str, node: str, dst_ip, topo, *, src_if=None, src_ip=None):
     """S1D2-S25-R1 to -R3 and -R8 (WI-16, F-S1D2-C3-8): after an answered expect: pass probe, why the
     answer did not come through the lab, or None when it did.
@@ -4094,6 +4407,7 @@ def cmd_test(args: argparse.Namespace) -> None:
         if base_arg is None and not cand_arg:
             die("--two-run requires --candidate-config <dir> (used for the change run)")
 
+        _refuse_two_run_scenarios(args, topo_arg, base_arg)
         _cmd_test_two_run(args)
         return
     
@@ -4223,6 +4537,13 @@ def cmd_test(args: argparse.Namespace) -> None:
                 else:
                     print(f"- {sid}: (steps: {steps_n})")
             return
+
+        _refuse_scenario_after_fault(
+            resolved_preview,
+            scenario_id=getattr(args, "scenario", None),
+            all_scenarios=bool(getattr(args, "all_scenarios", False)),
+            way_out=getattr(args, "_one_by_one", "fresh lab"),
+        )
 
         # Phase 3 guardrail (P3-D):
         # Candidate-config misuse must fail fast (exit 2) BEFORE any runtime actions / lab artifacts.
@@ -4464,12 +4785,15 @@ def cmd_test(args: argparse.Namespace) -> None:
 
             err_msg_l = err_msg.lower()
 
+            # A scenario that failed ("Scenario FAIL: <id>") is a failed run, 1, not an input error (REQ-PMR-43).
+            is_scenario_input = err_msg_l.startswith("scenario ") and not err_msg_l.startswith("scenario fail:")
+
             if exit_code == 1 and (
                 err_msg_l.startswith("topology invalid:")
                 or err_msg_l.startswith("invalid yaml:")
                 or err_msg_l.startswith("coverage:")
                 or err_msg_l.startswith("schema:")
-                or err_msg_l.startswith("scenario ")
+                or is_scenario_input
             ):
                 exit_code = 2
 
@@ -4486,7 +4810,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 or err_msg_l.startswith("topology invalid:")
                 or err_msg_l.startswith("coverage:")
                 or err_msg_l.startswith("schema:")
-                or err_msg_l.startswith("scenario ")
+                or is_scenario_input
             )
 
             should_emit_hard_failure = (
@@ -4663,6 +4987,8 @@ def cmd_test(args: argparse.Namespace) -> None:
 
     topo = load_yaml(tpath)
     ensure_valid_topology(topo)
+    # PMR-S1-R1: the scenarios too, as `up` judges them, so that a kept lab is refused by the same texts.
+    validate_scenarios(topo)
 
     # Candidate config fail-fast validation (no runtime actions required)
     # Normalize to absolute + resolved (same semantics as two-run)
@@ -4695,6 +5021,8 @@ def cmd_test(args: argparse.Namespace) -> None:
             "(would skip scenario run steps).",
             code=2,
         )
+
+    _refuse_scenario_after_fault(topo, scenario_id=scenario_id, all_scenarios=all_scenarios, way_out="kept lab")
 
     # Phase-1 runtime abstraction (container today, VM later)
     rt = get_runtime(topo)
@@ -6122,34 +6450,11 @@ def cmd_test(args: argparse.Namespace) -> None:
     def _evpn_session_peer_ips(src: str, peer: str) -> set:
         # §4.5-e addendum 01, rule B27 (REQ-45E-85; ruling 45E-S23-R2): the request's peer_ips for an
         # evpn_bgp_session_up check, derived once. _evaluate_invariant_attempt passes them in the request,
-        # and run_invariant_test's failed-check payload reads them for its second match arm. `ipv4` follows
-        # `endpoints` (cassian_model.build_node_links), so the peer's address is the one at the peer's own
-        # position, whichever endpoint the link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38).
-            peer_ips: set = set()
-            for link in (topo.get("links") or []):
-                endpoints = list(link.get("endpoints") or [])
-                if len(endpoints) != 2:
-                    continue
-                try:
-                    a_node, _a_if = str(endpoints[0]).split(":", 1)
-                    b_node, _b_if = str(endpoints[1]).split(":", 1)
-                except Exception:
-                    continue
-                if a_node == src and b_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[1]).ip))
-                        except Exception:
-                            pass
-                elif b_node == src and a_node == peer:
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) >= 2:
-                        try:
-                            peer_ips.add(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            pass
-            return peer_ips
+        # and run_invariant_test's failed-check payload reads them for its second match arm. Phase 2 pre-main
+        # repairs WI-8 (REQ-PMR-13; B25): they are the peer's declared addresses, as the advertised-routes checks
+        # read them: its address on each link with the node, at the peer's own position whichever endpoint the
+        # link lists first (§4.5-g WI-16; REQ-45G-60; row BL-P2-S1D2-38), and its router_id.
+        return set(_peer_declared_ips(topo, src, peer))
 
     def _evaluate_invariant_attempt(
         *,
@@ -6238,16 +6543,17 @@ def cmd_test(args: argparse.Namespace) -> None:
             # Expectation derivation from topology fields stays CORE (design §5,
             # the invariant side of the split); only NOS-output parsing moves.
             peer_ips = _evpn_session_peer_ips(src, peer)
-            # Provider seam (REQ-45b-4).
-            try:
-                _obs = _nos_collect(
+
+            def _ask(**params):
+                # Provider seam (REQ-45b-4).
+                return _nos_collect(
                     rt, lab, src, _nos_ntype(topo, src),
-                    ObservationRequest(
-                        kind="evpn_bgp_session_up",
-                        params={"peer": peer, "peer_ips": sorted(peer_ips)},
-                    ),
+                    ObservationRequest(kind="evpn_bgp_session_up", params=dict({"peer": peer}, **params)),
                     "cmd_test invariant collection",
                 )
+
+            try:
+                _obs = _ask(peer_ips=sorted(peer_ips), session_declared=_evpn_session_declared(topo, src, peer))
             except NosCapabilityUnsupported as _unsup:
                 # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
                 return (
@@ -6265,6 +6571,32 @@ def cmd_test(args: argparse.Namespace) -> None:
             vtysh_ok = bool(_obs.evidence.get("probe_ok"))
             observed_state = dict(_obs.data)
             evidence = {k: v for k, v in _obs.evidence.items() if k != "probe_ok"}
+
+            # Phase 2 pre-main repairs WI-8 (REQ-PMR-14; B26, B27; LD-K; PMR-S4-R2): a must-not whose peer has no session up
+            # at a declared address passes only if every session that is up belongs to another declared node. So the reader
+            # makes the neighbour read, the one it makes for the matched peer, for each Established session at another
+            # address of the peer, then for each at an address the topology gives no node or under an interface name, until
+            # one shows the family negotiated. A read with no answer, and no session found: the check has no answer. A
+            # must-pass makes none of these reads.
+            if t.get("_must_not") and vtysh_ok and not observed_state.get("present"):
+                _entries = [dict(_e) for _e in evidence.get("neighbors") or []]
+                observed_state["neighbors"] = evidence["neighbors"] = _entries
+                _sessions = {str(_e.get("neighbor") or ""): _e for _e in _entries
+                             if str(_e.get("state") or "").strip().lower() == "established"}
+                _peers, _nobodys = _sessions_beyond(topo, src, peer, _sessions)
+                _silent = ""
+                for _addr in _peers + _nobodys:
+                    _o = _ask(neighbor=_addr)
+                    _sessions[_addr]["l2VpnEvpn"] = str(_o.data.get("l2VpnEvpn") or "no-answer")
+                    if _o.data.get("present"):
+                        observed_state["present"] = True
+                        if _addr in _nobodys:
+                            observed_state["undeclared_address"] = _addr
+                        break
+                    if not _o.evidence.get("probe_ok"):
+                        _silent = _silent or str(_o.evidence.get("parse_error") or "probe not ok")
+                if _silent and not observed_state.get("present"):
+                    vtysh_ok, evidence["parse_error"] = False, _silent
 
             predicate_ok = bool(observed_state.get("present"))
 
@@ -6380,16 +6712,41 @@ def cmd_test(args: argparse.Namespace) -> None:
         if inv_type in ("route_advertised_to", "route_not_advertised_to"):
             node = str(t.get("node") or "")
             _prefix = str(t.get("_norm_prefix") or "").strip()
-            _params = {"prefix": _prefix, "peer_ip": str(t.get("_peer_ip") or "").strip()}
-            _target = node
-            # Provider seam (REQ-45b-4): one observation serves both members of
-            # the pair; the present/absent flip stays a core predicate decision.
-            try:
-                _obs = _nos_collect(
-                    rt, lab, _target, _nos_ntype(topo, _target),
-                    ObservationRequest(kind=inv_type, params=_params),
+            # Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37; B17 to B20): one read toward each address in `_peer_ips`, the
+            # peer's declared addresses, in their order. The first that answers does not end the reading: a session can be at
+            # any of them. WI-7 (REQ-PMR-38; B23, B24; LD-H, LD-I; PMR-S4-R2): if none of them lists the prefix, a must-not then
+            # asks for the node's Established sessions, and reads toward each that is at another address of the peer; if none
+            # of those lists it either, toward each that is at an address the topology gives no node.
+            _reads: list = []
+            _sessions = None
+
+            def _ask(**params):
+                # Provider seam (REQ-45b-4): one observation serves both members of
+                # the pair; the present/absent flip stays a core predicate decision.
+                return _nos_collect(
+                    rt, lab, node, _nos_ntype(topo, node),
+                    ObservationRequest(kind=inv_type, params=dict({"prefix": _prefix}, **params)),
                     "cmd_test invariant collection",
                 )
+
+            def _read(_addr, _declared, _session):
+                _o = _ask(peer_ip=_addr)
+                # The reader's own word (REQ-PMR-12, ruling 26): `list`, `no-list` or `failed`. A read without one is `failed`.
+                _reads.append((_addr, str(_o.evidence.get("list_state") or "failed"), _o, _declared, _session))
+
+            def _found():
+                return [r for r in _reads if r[1] == "list" and r[2].data.get("present")]
+
+            try:
+                for _addr in list(t.get("_peer_ips") or []):
+                    _read(_addr, True, False)
+                if t.get("_must_not") and not _found():
+                    _sessions = _ask(sessions=True)
+                    _peers, _nobodys = _sessions_beyond(topo, node, str(t.get("peer") or "").strip(), _sessions.data.get("established") or [])
+                    for _addr in _peers:
+                        _read(_addr, True, True)
+                    for _addr in [] if _found() else _nobodys:
+                        _read(_addr, False, True)
             except NosCapabilityUnsupported as _unsup:
                 # Deny-by-default (B02 / founder ruling A on F-45b-C3-1).
                 return (
@@ -6404,9 +6761,53 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "node_type": _unsup.ntype,
                     },
                 )
-            vtysh_ok = bool(_obs.evidence.get("probe_ok"))
-            observed_state = dict(_obs.data)
-            evidence = {k: v for k, v in _obs.evidence.items() if k != "probe_ok"}
+            _with = _found()
+            # The peer's own lists. The list of a session at an address that no node holds says nothing about the peer: it can
+            # fail a must-not, and it is never what gives a check its answer (PMR-S1-R3).
+            _lists = [r for r in _reads if r[1] == "list" and r[3]]
+            # What leaves a check without an answer, in the order of §7.1 (B19, B24): a failed read, at any address; a reply
+            # without a list where the session list has a session; the session list itself. A reply without a list at one of the
+            # peer's declared addresses, beside a list, is an address with no session: no fault of the read.
+            _silent = [r for r in _reads if r[1] not in ("list", "no-list")] or [r for r in _reads if r[1] == "no-list" and r[4]]
+            if not _silent and _sessions is not None and not _sessions.evidence.get("probe_ok"):
+                _silent = [("", "", _sessions, False, False)]
+            # B18: one list with the prefix, and the route is advertised, whatever the other reads did (LD-J). B19: else the
+            # check has an answer only if no read left it without one and an address of the peer gave a list.
+            vtysh_ok = bool(_with) or (bool(_lists) and not _silent)
+            # §7.1, ruling 27: the read that decided; `cmd`, `rc`, `parse_error` and `prefixes` are its own.
+            _at, _, _obs, _declared, _ = (_with or _silent or _lists or _reads)[0]
+            t["_decided_by"] = f"neighbor {_at}" if _at else "session list"
+            # `probe_ok` speaks of a read, not of the network, and is not recorded; `list_state` stands in the read's entry.
+            evidence = {k: v for k, v in _obs.evidence.items() if k not in ("probe_ok", "list_state")}
+            evidence["prefixes"] = list(_obs.data.get("advertised_prefixes") or [])
+            evidence["reads"] = [
+                {
+                    "address": _a,
+                    "cmd": _o.evidence.get("cmd"),
+                    "declared": _d,
+                    "list_state": _s,
+                    "parse_error": str(_o.evidence.get("parse_error") or ""),
+                    "prefixes": list(_o.data.get("advertised_prefixes") or []),
+                    "rc": _o.evidence.get("rc"),
+                }
+                for _a, _s, _o, _d, _ in _reads
+            ]
+            if _sessions is not None:
+                evidence["sessions"] = {
+                    "cmd": _sessions.evidence.get("cmd"),
+                    # null, not an empty list, where the read gave no answer: "none" would be a finding
+                    "established": list(_sessions.data.get("established") or []) if _sessions.evidence.get("probe_ok") else None,
+                    "rc": _sessions.evidence.get("rc"),
+                }
+            # What the node advertises to the peer: the lists of all its addresses together (D-17). `present` is the finding,
+            # and `undeclared_address` names the address where only a session that the topology does not have carries the route.
+            observed_state = dict(
+                _obs.data,
+                present=bool(_with),
+                advertised_prefixes=sorted({_p for _r in _lists for _p in (_r[2].data.get("advertised_prefixes") or [])}),
+            )
+            if _with and not _declared:
+                observed_state["undeclared_address"] = _at
 
             _present = bool(observed_state.get("present"))
             if inv_type == "route_advertised_to":
@@ -6841,6 +7242,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 return "fail"
 
+            t["_must_not"] = expected == "fail"  # only a must-not reads the node's other sessions (B27; LD-K)
             _vtysh_ok, predicate_ok, last_state, last_evidence = (
                 _evaluate_invariant_attempt(inv_type="evpn_bgp_session_up", t=t, src=src)
             )
@@ -6849,6 +7251,7 @@ def cmd_test(args: argparse.Namespace) -> None:
             parse_error = str(last_evidence.get("parse_error") or "")
             evidence_entries = list(last_evidence.get("neighbors") or [])
             present = bool(last_state.get("present"))
+            undeclared = str(last_state.get("undeclared_address") or "")
 
             if rc not in (0, None):
                 record_fn(
@@ -6935,8 +7338,14 @@ def cmd_test(args: argparse.Namespace) -> None:
                 # FSM state; a peer neither arm finds renders Unknown. A declared DC v2.1 §14 item 8 delta.
                 # Ruling 45E-S23-R4: the second arm derives peer_ips only when an entry carries a neighbor, the
                 # only entries it can find; otherwise nothing is derived and it finds nothing.
+                # WI-8 (PMR-S4-R2): where a session with the peer is up, the entry is that session's own, at whichever
+                # address of the peer it is. Only a session with the peer, or one at an address of no node, is read as
+                # negotiated.
                 _matched = None
-                for _e in evidence_entries:
+                if present and not undeclared:
+                    _matched = next((_e for _e in evidence_entries if isinstance(_e, dict)
+                                     and str(_e.get("l2VpnEvpn") or "") == "advertisedAndReceived"), None)
+                for _e in evidence_entries if _matched is None else []:
                     if isinstance(_e, dict) and str(_e.get("peerName") or "") == peer:
                         _matched = _e
                         break
@@ -6961,6 +7370,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                     "last_reset_reason": last_reset_reason_value,
                     "source_node": src,
                 }
+                if undeclared:
+                    observed_state_payload["undeclared_address"] = undeclared
                 if parse_error:
                     observed_state_payload["parse_error"] = str(parse_error)
 
@@ -6973,7 +7384,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 observed=observed,
                 verdict=verdict,
                 duration_ms=int((time.time() - start) * 1000),
-                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed})",
+                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(inv_type, undeclared)}",
                 evidence={
                     "cmd": last_evidence.get("cmd") or "vtysh -c 'show bgp l2vpn evpn summary json'",
                     "rc": rc,
@@ -7628,31 +8039,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 return "fail"
 
-            peer_ips = []
-            for link in (topo.get("links") or []):
-                endpoints = list(link.get("endpoints") or [])
-                if len(endpoints) != 2:
-                    continue
-                try:
-                    a_node, _ = str(endpoints[0]).split(":", 1)
-                    b_node, _ = str(endpoints[1]).split(":", 1)
-                except Exception:
-                    continue
-                ips = list(link.get("ipv4") or [])
-                if len(ips) != 2:
-                    continue
-                if a_node == node and b_node == peer:
-                    try:
-                        peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
-                    except Exception:
-                        continue
-                elif b_node == node and a_node == peer:
-                    try:
-                        peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
-                    except Exception:
-                        continue
-
-            peer_ips = sorted(set(peer_ips))
+            peer_ips = _peer_declared_ips(topo, node, peer)
             if not peer_ips:
                 record_fn(
                     name=test_name,
@@ -7669,8 +8056,11 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 raise SystemExit(2)
 
-            t["_peer_ip"] = peer_ips[0]
+            t["_peer_ips"] = peer_ips
+            t["_decided_by"] = f"neighbor {peer_ips[0]}"  # the evaluator puts the read that decides in its place
             t["_norm_prefix"] = prefix
+            # A must-not (LD-H): the check whose pass says that the route is not advertised. Only it reads the node's sessions.
+            t["_must_not"] = expected == ("pass" if inv_type == "route_not_advertised_to" else "fail")
             _vtysh_ok, _pred_ok, last_state, last_evidence = (
                 _evaluate_invariant_attempt(inv_type=inv_type, t=t, src=node)
             )
@@ -7678,66 +8068,24 @@ def cmd_test(args: argparse.Namespace) -> None:
             parse_error = str(last_evidence.get("parse_error") or "")
             advertised_prefixes = list(last_state.get("advertised_prefixes") or [])
             present = bool(last_state.get("present"))
+            undeclared = str(last_state.get("undeclared_address") or "")
+            _extra = {"sessions": last_evidence["sessions"]} if "sessions" in last_evidence else {}
 
-            if rc != 0:
-                record_fn(
-                    name=test_name,
-                    kind="invariant",
-                    src=node,
-                    dst="",
-                    expected=expected,
-                    observed="fail",
-                    verdict="fail",
-                    duration_ms=0,
-                    error="unsupported route advertisement evidence provider capability",
-                    evidence={
-                        "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
-                        "rc": rc,
-                    },
-                    meta={
-                        "type": inv_type,
-                        "prefix": prefix,
-                        "peer": peer,
-                        "misuse": True,
-                    },
-                )
-                raise SystemExit(2)
-
-            if parse_error and not advertised_prefixes:
-                record_fn(
-                    name=test_name,
-                    kind="invariant",
-                    src=node,
-                    dst="",
-                    expected=expected,
-                    observed="fail",
-                    verdict="fail",
-                    duration_ms=0,
-                    error="unsupported route advertisement evidence normalization",
-                    evidence={
-                        "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
-                        "rc": rc,
-                        "parse_error": parse_error,
-                    },
-                    meta={
-                        "type": inv_type,
-                        "prefix": prefix,
-                        "peer": peer,
-                        "misuse": True,
-                    },
-                )
-                raise SystemExit(2)
-
-            # S1D2-S9-R1 to -R3, S1D2-S13-R1, -R2, S1D2-S17-R1 (WI-15 script 1b-ii): a read that produced no answer (the read
-            # raised, exited outside its answer codes, or its output is not in the reader's format, empty output
-            # included for a JSON reader) fails whatever expect says, where the site has not already stopped on it
-            # above: no observed_state, so the summary renders the absence block. An answer is judged below as before.
+            # S1D2-S9-R1 to -R3, S1D2-S17-R1; REQ-PMR-11 (B12, B13): a read that produced no answer, by the reader's own
+            # word, is a failed record whatever expect says, and the run goes on. No observed_state, so the summary renders
+            # the absence block. The reason begins with the read that left the check without an answer (B19, B24). An
+            # answer is judged below as before.
+            # A kind that the node's provider does not declare is no read: it keeps exit 2 (BL-P2-4.5c-44; PB-10).
             _unusable = _read_unusable(_vtysh_ok, last_evidence)
             if _unusable is not None:
-                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'", "rc": rc}
+                _undeclared = bool(last_state.get("unsupported"))
+                _unusable = f"{t['_decided_by']}: {_unusable}"
+                _cf_evidence = {"cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp {t['_decided_by']} advertised-routes json'", "rc": rc}
                 if str(last_evidence.get("parse_error") or ""):
                     _cf_evidence["parse_error"] = str(last_evidence.get("parse_error") or "")
                 _cf_evidence["read_unusable"] = _unusable
+                _cf_evidence["reads"] = list(last_evidence.get("reads") or [])
+                _cf_evidence.update(_extra)
                 record_fn(
                     name=test_name,
                     kind="invariant",
@@ -7749,8 +8097,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                     error=f"{inv_type} collection failed on '{node}': {_unusable}",
                     duration_ms=int((time.time() - start) * 1000),
                     evidence=_cf_evidence,
-                    meta={"type": inv_type, "prefix": prefix, "peer": peer},
+                    meta={"type": inv_type, "prefix": prefix, "peer": peer, **({"misuse": True} if _undeclared else {})},
                 )
+                if _undeclared:
+                    raise SystemExit(2)
                 return "fail"
 
             observed = "pass" if present else "fail"
@@ -7788,7 +8138,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                             "metric": None,
                             "as_path": "",
                         }
-                    ] if present else []
+                    ] if present and not undeclared else []
                     observed_state_payload = {
                         "type": "route_not_advertised_to",
                         "prefix": prefix,
@@ -7796,6 +8146,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "advertised_routes": advertised_routes_value,
                         "source_node": node,
                     }
+                if undeclared:
+                    observed_state_payload["undeclared_address"] = undeclared
                 if parse_error:
                     observed_state_payload["parse_error"] = str(parse_error)
 
@@ -7808,11 +8160,13 @@ def cmd_test(args: argparse.Namespace) -> None:
                 observed=observed,
                 verdict=verdict,
                 duration_ms=int((time.time() - start) * 1000),
-                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed})",
+                error="" if verdict == "pass" else f"{inv_type} mismatch (expected {expected}, observed {observed}){_undeclared_said(inv_type, undeclared)}",
                 evidence={
-                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp neighbor {peer_ips[0]} advertised-routes json'",
+                    "cmd": last_evidence.get("cmd") or f"vtysh -c 'show ip bgp {t['_decided_by']} advertised-routes json'",
                     "rc": rc,
-                    "prefixes": advertised_prefixes,
+                    "prefixes": list(last_evidence.get("prefixes") or []),
+                    "reads": list(last_evidence.get("reads") or []),
+                    **_extra,
                 },
                 meta={
                     "type": inv_type,
@@ -9726,6 +10080,9 @@ def cmd_test(args: argparse.Namespace) -> None:
         # S1D2-S25-R1/-R2 (WI-16, F-S1D2-C3-8): ping and tcp under expect: pass keep the last answered
         # attempt's reason when its answer did not come through the lab.
         _wf_egress = [None]
+        # Phase 2 pre-main repairs WI-4 (REQ-PMR-33, B14, B15): route_advertised_to keeps the reason why its last read
+        # gave no answer, for the end of the window.
+        _wf_no_answer = [None]
 
         start = time.time()
 
@@ -9988,33 +10345,10 @@ def cmd_test(args: argparse.Namespace) -> None:
                     raise ValueError("wait_for route_advertised_to: requires prefix as CIDR")
                 norm_prefix = _normalize_prefix(pfx.strip()) or pfx.strip()
 
-                # Resolve peer-IP from topology links (TEST-path-equivalent policy).
+                # The peer's declared addresses, as in the test form (REQ-PMR-35; B20).
                 node_s = str(src).strip()
                 peer_s = peer.strip()
-                peer_ips: list = []
-                for link in (topo.get("links") or []):
-                    endpoints = list(link.get("endpoints") or [])
-                    if len(endpoints) != 2:
-                        continue
-                    try:
-                        a_node, _ = str(endpoints[0]).split(":", 1)
-                        b_node, _ = str(endpoints[1]).split(":", 1)
-                    except Exception:
-                        continue
-                    ips = list(link.get("ipv4") or [])
-                    if len(ips) != 2:
-                        continue
-                    if a_node == node_s and b_node == peer_s:
-                        try:
-                            peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
-                        except Exception:
-                            continue
-                    elif b_node == node_s and a_node == peer_s:
-                        try:
-                            peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
-                        except Exception:
-                            continue
-                peer_ips = sorted(set(peer_ips))
+                peer_ips = _peer_declared_ips(topo, node_s, peer_s)
                 if not peer_ips:
                     raise ValueError(
                         f"wait_for route_advertised_to: unsupported peer mapping for "
@@ -10023,8 +10357,11 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 t_for_helper = {
                     "node": node_s,
-                    "_peer_ip": peer_ips[0],
+                    "peer": peer_s,
+                    "_peer_ips": peer_ips,
+                    "_decided_by": f"neighbor {peer_ips[0]}",
                     "_norm_prefix": norm_prefix,
+                    "_must_not": expected == "fail",  # LD-H, as in the test form
                 }
                 vtysh_ok, predicate_ok, observed_state, evidence = (
                     _evaluate_invariant_attempt(
@@ -10033,13 +10370,14 @@ def cmd_test(args: argparse.Namespace) -> None:
                         src=node_s,
                     )
                 )
-                # S1D2-S9-R1 to -R3 (WI-15, F-S1D2-C3-12; rulings note 4 ruling 3): a read that produced no
-                # answer fails the step whatever expect says, as route_present's does.
-                _unusable = _read_unusable(vtysh_ok, evidence)
-                if _unusable is not None:
-                    raise RuntimeError(f"wait_for route_advertised_to: collection failed on '{node_s}': {_unusable}")
+                # S1D2-S9-R1 to -R3 (WI-15): a read that produced no answer is no verdict on the network. REQ-PMR-33
+                # (B14): for this type it is "not yet", so the wait polls on; if the last read gave none, the step
+                # fails at the end of the window, whatever expect says. The reason begins with the read that left the step
+                # without an answer, as in the test form.
+                _why = _read_unusable(vtysh_ok, evidence)
+                _wf_no_answer[0] = None if _why is None else f"{t_for_helper['_decided_by']}: {_why}"
                 last_cp = None
-                last_obs = "pass" if predicate_ok else "fail"
+                last_obs = "pass" if predicate_ok and _wf_no_answer[0] is None else "fail"
                 last_evidence = dict(evidence or {})
                 last_evidence["observed_state"] = dict(observed_state or {})
                 attempt_success = (last_obs == "pass")
@@ -10052,7 +10390,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 peer = wait_for.get("peer")
                 if not isinstance(peer, str) or not peer.strip():
                     raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
-                t_for_helper = {"peer": peer.strip()}
+                t_for_helper = {"peer": peer.strip(), "_must_not": expected == "fail"}  # B27, as in the test form
                 vtysh_ok, predicate_ok, observed_state, evidence = (
                     _evaluate_invariant_attempt(
                         inv_type="evpn_bgp_session_up",
@@ -10135,6 +10473,8 @@ def cmd_test(args: argparse.Namespace) -> None:
         last_cp, last_obs = last_val  # type: ignore[misc]
         if not ok and _wf_egress[0] is not None:
             raise ValueError(f"wait_for {wtype}: probe unusable: {_wf_egress[0]}")
+        if not ok and _wf_no_answer[0] is not None:
+            raise RuntimeError(f"wait_for {wtype}: collection failed on '{str(src).strip()}': {_wf_no_answer[0]}")
 
         # First success timing (for bounds)
         if ok:
@@ -10204,6 +10544,127 @@ def cmd_test(args: argparse.Namespace) -> None:
         meta["evidence"] = dict(last_evidence)
 
         return wtype, expected, observed, int(dur_ms), meta, verdict
+
+    # REQ-PMR-20, -21 (B38, B39): the capture that each scenario has running, by the scenario's id as written.
+    capture_state: dict[str, dict] = {}
+
+    def close_capture(sid: str, stop_step: int | None) -> None:
+        """Close the capture that scenario `sid` has running, if it has one: stop tcpdump, copy the file out, write its .meta.json and
+        its evidence entry. `stop_step` is the `pcap_stop` that closes it, or None at the scenario's end. Evidence only: whatever
+        fails here is written down, and moves no verdict, no exit code and no error message of the run (PB-11)."""
+        cur = capture_state.pop(sid, None)
+        if cur is None:
+            return
+        node = str(cur["node"])
+        pcap_path = Path(cur["pcap_path"])
+        stopped_at = time.time()
+        tool_status, err, chosen_tmp, bytes_written = "ok", "", "", 0
+        said, cassian_common.LAST_ERROR_MSG = cassian_common.LAST_ERROR_MSG, None
+
+        def failed(why: str) -> None:
+            nonlocal tool_status, err
+            tool_status, err = "failed", err or why
+
+        try:
+            # Deterministically probe candidate tmp filenames (rotated tcpdump may emit prefix or prefix0)
+            try:
+                for cand in cur["tmp_candidates"]:
+                    cp_exists = rt.substrate_exec(
+                        lab,
+                        node,
+                        ["sh", "-lc", f"test -f {cand} && echo OK || true"],
+                        check=False,
+                        capture_output=True,
+                    )
+                    out = cp_exists.stdout or ""
+                    if "OK" in (out.decode("utf-8", errors="replace") if isinstance(out, (bytes, bytearray)) else str(out)):
+                        chosen_tmp = cand
+                        break
+            except (Exception, SystemExit) as e:
+                failed(_capture_error(e, lab))
+
+            try:
+                if cur["pid"]:
+                    rt.substrate_exec(
+                        lab,
+                        node,
+                        ["sh", "-lc", f"kill {cur['pid']} >/dev/null 2>&1 || true"],
+                        check=False,
+                        capture_output=True,
+                    )
+                else:
+                    # Best effort: kill by filename pattern (still scoped to step id)
+                    rt.substrate_exec(
+                        lab,
+                        node,
+                        ["sh", "-lc", f"pkill -f 'tcpdump.*netsim_pcap_{cur['step']:03d}' >/dev/null 2>&1 || true"],
+                        check=False,
+                        capture_output=True,
+                    )
+            except (Exception, SystemExit) as e:
+                failed(_capture_error(e, lab))
+
+            # Copy out if a tmp file was found
+            if not chosen_tmp:
+                failed("pcap tmp file not found in node")
+            else:
+                try:
+                    rt.substrate_copy_from(lab, node, chosen_tmp, str(pcap_path))
+                    bytes_written = int(pcap_path.stat().st_size)
+                except (Exception, SystemExit) as e:
+                    failed(_capture_error(e, lab))
+
+            # attempt to remove tmp pcaps (never fail)
+            try:
+                for cand in cur["tmp_candidates"]:
+                    rt.substrate_exec(lab, node, ["sh", "-lc", f"rm -f {cand} 2>/dev/null || true"], check=False, capture_output=False)
+            except (Exception, SystemExit):
+                pass
+
+            # Write meta json (host side)
+            meta = {
+                "authority": "supporting_evidence",
+                "scenario_id": sid,
+                "step_seq_start": cur["step"],
+                "step_seq_stop": stop_step,
+                "target": {"node": node, "iface": str(cur["iface"])},
+                "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(cur["started_at"])),
+                "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stopped_at)),
+                "duration_s": float(stopped_at - cur["started_at"]),
+                "tool": "tcpdump",
+                "tool_status": tool_status,
+                "bytes_written": bytes_written,
+                "pcap_file": str(pcap_path.relative_to(lab_dir(str(lab)))),
+            }
+            for k in ("snaplen", "max_seconds", "max_kb"):
+                if cur[k] is not None:
+                    meta[k] = cur[k]
+            if err:
+                meta["error"] = err
+            try:
+                write_file(Path(cur["meta_path"]), json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
+            except (Exception, SystemExit) as e:
+                failed(_capture_error(e, lab))
+
+            # Top-level evidence index entry (supporting evidence only; non-gating)
+            try:
+                results.setdefault("authority", {}).setdefault("supporting_evidence", []).append(
+                    {
+                        "type": "pcap",
+                        "authority": "supporting_evidence",
+                        "scenario_id": sid,
+                        "step": stop_step,
+                        "step_seq_start": cur["step"],
+                        "step_seq_stop": stop_step,
+                        "tool_status": tool_status,
+                        "error": err,
+                        "pcap_file": meta["pcap_file"],
+                    }
+                )
+            except Exception:
+                pass
+        finally:
+            cassian_common.LAST_ERROR_MSG = said
 
     def run_scenario(s: dict) -> str:
         sid = s.get("id") or ""
@@ -10347,6 +10808,9 @@ def cmd_test(args: argparse.Namespace) -> None:
                 try:
                     _sv(f"[scenario {sid}] {step_idx:02d}. fault apply")
 
+                    injected = _injected_fault(step)
+                    if injected:
+                        _mark_fault_or_raise(lab, lab_mark, sid, injected)
                     action, target, meta = apply_fault(
                         fault,
                         fault_state_routes_v4=fault_state_routes_v4,
@@ -10518,6 +10982,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                 try:
                     _sv(f"[scenario {sid}] {step_idx:02d}. wait_for")
                     wtype, expected, observed, dur_ms, meta, verdict = wait_for_predicate(wf)
+                    # U-15 (REQ-PMR-38; B24): a wait that an address the topology gives no node failed names it in its error.
+                    _undeclared = (((meta or {}).get("evidence") or {}).get("observed_state") or {}).get("undeclared_address")
 
                     scen_step({
                         "type": "wait_for",
@@ -10534,6 +11000,8 @@ def cmd_test(args: argparse.Namespace) -> None:
                         "time_to_success_ms": (meta or {}).get("time_to_success_ms"),
                         "time_to_first_success_ms": (meta or {}).get("time_to_first_success_ms"),
                         "meta": meta,
+                        "error": (f"{wtype} mismatch (expected {expected}, observed {observed}){_undeclared_said(wtype, _undeclared)}"
+                                  if verdict != "pass" and _undeclared else None),
                         "step": step_idx,
                     })
 
@@ -10653,7 +11121,7 @@ def cmd_test(args: argparse.Namespace) -> None:
             if "pcap_start" in step or "pcap_stop" in step:
                 # NOTE: cmd_test already imports json/time; do not re-import here because it shadows
                 # the outer 'time' and breaks earlier time.time() usage (UnboundLocalError).
-                from cassian_artifacts import pcap_session_paths, write_file
+                from cassian_artifacts import pcap_session_paths
 
                 # Non-gating invariant: any runtime/pcap failure becomes evidence only.
                 # Scenario must continue.
@@ -10663,13 +11131,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                     # Never allow evidence indexing to break execution
                     pass
 
-                # One active capture per scenario (v1.5 rule)
-                if not hasattr(run_scenario, "_pcap_state"):
-                    run_scenario._pcap_state = {}  # type: ignore[attr-defined]
-
-                st = run_scenario._pcap_state  # type: ignore[attr-defined]
-                key = str(scenario_id)
-
+                # One active capture per scenario (v1.5 rule): `capture_state` holds it by the scenario's own id
                 if "pcap_start" in step:
                     cfg = step.get("pcap_start") or {}
                     target = cfg.get("target") or {}
@@ -10685,13 +11147,13 @@ def cmd_test(args: argparse.Namespace) -> None:
                     filt = cfg.get("filter")
 
                     # If already active: evidence-only failure, do not start a second
-                    if st.get(key, {}).get("active"):
+                    if sid in capture_state:
                         try:
                             results.setdefault("authority", {}).setdefault("supporting_evidence", []).append(
                                 {
                                     "type": "pcap",
                                     "authority": "supporting_evidence",
-                                    "scenario_id": str(scenario_id),
+                                    "scenario_id": sid,
                                     "step": int(step_index),
                                     "tool_status": "failed",
                                     "error": "pcap_start while capture active (one per scenario allowed)",
@@ -10704,16 +11166,16 @@ def cmd_test(args: argparse.Namespace) -> None:
                     # Determine deterministic artifact paths (host side)
                     pcap_path, meta_path = pcap_session_paths(
                         lab_name=str(lab),
-                        scenario_id=str(scenario_id),
+                        scenario_id=_capture_folders([str(x.get("id")) for x in scenarios if isinstance(x, dict)])[sid],
                         step_seq=int(step_idx),
                         label=str(label) if label is not None else None,
                         node=node,
                         iface=iface,
                     )
-                    pcap_path.parent.mkdir(parents=True, exist_ok=True)
 
                     # Container temp path (deterministic per step)
                     tmp_pcap = f"/tmp/netsim_pcap_{int(step_idx):03d}.pcap"
+                    tmp_candidates = [tmp_pcap]
 
                     # Build tcpdump command (no stdout packet printing)
                     # NOTE: do not store filter text in filenames/meta by default.
@@ -10726,14 +11188,14 @@ def cmd_test(args: argparse.Namespace) -> None:
                     # Size cap: use -C (MB) + single file (-W 1) with stable prefix;
                     # tcpdump appends '0' when -C/-W used.
                     # We keep it simple here: if max_kb set, convert to MB floor(>=1).
-                    rotated = False
                     if max_kb is not None:
                         try:
                             mb = max(1, int(int(max_kb) / 1024))
                             # use prefix without extension; tcpdump will create <prefix>0
                             tmp_prefix = f"/tmp/netsim_pcap_{int(step_idx):03d}"
                             td = ["tcpdump", "-i", iface, "-U", "-C", str(mb), "-W", "1", "-w", tmp_prefix]
-                            rotated = True
+                            # Different tcpdump builds may emit either <prefix>0 or <prefix>; we probe deterministically at stop.
+                            tmp_candidates = [f"{tmp_prefix}0", tmp_prefix]
                         except Exception:
                             pass
 
@@ -10745,45 +11207,35 @@ def cmd_test(args: argparse.Namespace) -> None:
                     if max_seconds is not None:
                         td = ["timeout", str(int(max_seconds))] + td
 
-                    # Background + pid capture
-                    sh = " ".join([_shell_quote(x) for x in td]) + " >/dev/null 2>&1 & echo $!"
-                    cp = rt.substrate_exec(lab, node, cmd + [sh], check=False, capture_output=True)
+                    # Background + pid capture. A file that an earlier run left at this path is removed first: the closing would take
+                    # it for this capture's.
+                    sh = f"rm -f {' '.join(tmp_candidates)}; " + " ".join([_shell_quote(x) for x in td]) + " >/dev/null 2>&1 & echo $!"
+                    pid, start_error = "", "tcpdump start failed"
+                    said, cassian_common.LAST_ERROR_MSG = cassian_common.LAST_ERROR_MSG, None
+                    try:
+                        pcap_path.parent.mkdir(parents=True, exist_ok=True)
+                        cp = rt.substrate_exec(lab, node, cmd + [sh], check=False, capture_output=True)
+                        out = cp.stdout or ""
+                        out = out.decode("utf-8", errors="replace") if isinstance(out, (bytes, bytearray)) else str(out)
+                        pid = (out.split() or [""])[-1]
+                        if cp.returncode == 0:
+                            start_error = ""
+                    except (Exception, SystemExit) as e:
+                        start_error = _capture_error(e, lab)
+                    finally:
+                        cassian_common.LAST_ERROR_MSG = said
 
-                    pid = ""
-                    if cp.stdout:
-                        out = cp.stdout.decode("utf-8", errors="replace") if isinstance(cp.stdout, (bytes, bytearray)) else str(cp.stdout)
-                        pid = (out or "").strip().splitlines()[-1].strip()
-
-                    started_at = time.time()
-
-                    # Record state (evidence-only)
-                    # NOTE: when rotated (-C/-W) is used, tcpdump writes using the prefix passed to -w.
-                    # Different tcpdump builds may emit either <prefix>0 or <prefix>; we probe deterministically at stop.
-                    tmp_candidates: list[str] = []
-                    if rotated:
-                        try:
-                            tmp_candidates = [f"{tmp_prefix}0", str(tmp_prefix)]
-                        except Exception:
-                            tmp_candidates = []
-                    else:
-                        tmp_candidates = [str(tmp_pcap)]
-
+                    # Record state (evidence-only). It is kept after a start that failed too: the closing then says what is there.
                     start_step_seq = int(step_idx)
-                    st[key] = {
-                        "active": True,
+                    capture_state[sid] = {
                         "node": node,
                         "iface": iface,
                         "pid": pid,
-                        "started_at": started_at,
-                        "tmp_pcap": str(tmp_pcap),
-                        "tmp_prefix": str(tmp_prefix) if rotated else "",
-                        "rotated": bool(rotated),
+                        "started_at": time.time(),
                         "tmp_candidates": tmp_candidates,
                         "pcap_path": str(pcap_path),
                         "meta_path": str(meta_path),
-                        "step": int(step_idx),
-                        "step_seq_start": start_step_seq,
-                        "step_seq_stop": None,
+                        "step": start_step_seq,
                         "max_seconds": int(max_seconds) if max_seconds is not None else None,
                         "max_kb": int(max_kb) if max_kb is not None else None,
                         "snaplen": int(snaplen) if snaplen is not None else None,
@@ -10795,12 +11247,12 @@ def cmd_test(args: argparse.Namespace) -> None:
                             {
                                 "type": "pcap",
                                 "authority": "supporting_evidence",
-                                "scenario_id": str(scenario_id),
+                                "scenario_id": sid,
                                 "step": start_step_seq,
                                 "step_seq_start": start_step_seq,
                                 "step_seq_stop": None,
-                                "tool_status": "ok" if cp.returncode == 0 else "failed",
-                                "error": "" if cp.returncode == 0 else "tcpdump start failed",
+                                "tool_status": "failed" if start_error else "ok",
+                                "error": start_error,
                             }
                         )
                     except Exception:
@@ -10810,149 +11262,8 @@ def cmd_test(args: argparse.Namespace) -> None:
 
                 # pcap_stop
                 if "pcap_stop" in step:
-                    cur = st.get(key) or {}
-                    if not cur.get("active"):
-                        # Stop-without-start: evidence-only, ignore
-                        continue
-
-                    node = str(cur.get("node") or "")
-                    pid = str(cur.get("pid") or "").strip()
-
-                    tmp_pcap = str(cur.get("tmp_pcap") or "")
-                    pcap_path = Path(str(cur.get("pcap_path") or ""))
-                    meta_path = Path(str(cur.get("meta_path") or ""))
-
-                    stopped_at = time.time()
-
-                    tool_status = "ok"
-                    err = ""
-
-                    # Deterministically probe candidate tmp filenames (rotated tcpdump may emit prefix or prefix0)
-                    candidates = cur.get("tmp_candidates")
-                    if not isinstance(candidates, list) or not candidates:
-                        candidates = [tmp_pcap]
-                    candidates = [str(x) for x in candidates if isinstance(x, str) and x.strip()]
-
-                    chosen_tmp = ""
-                    try:
-                        for cand in candidates:
-                            cp_exists = rt.substrate_exec(
-                                lab,
-                                node,
-                                ["sh", "-lc", f"test -f {cand} && echo OK || true"],
-                                check=False,
-                                capture_output=True,
-                            )
-                            out = ""
-                            if cp_exists.stdout:
-                                out = (
-                                    cp_exists.stdout.decode("utf-8", errors="replace")
-                                    if isinstance(cp_exists.stdout, (bytes, bytearray))
-                                    else str(cp_exists.stdout)
-                                )
-                            if "OK" in (out or ""):
-                                chosen_tmp = cand
-                                break
-                    except Exception as e:
-                        tool_status = "failed"
-                        err = _safe_stdio(str(e))
-
-                    try:
-                        if pid:
-                            rt.substrate_exec(
-                                lab,
-                                node,
-                                ["sh", "-lc", f"kill {pid} >/dev/null 2>&1 || true"],
-                                check=False,
-                                capture_output=True,
-                            )
-                        else:
-                            # Best effort: kill by filename pattern (still scoped to step id)
-                            rt.substrate_exec(
-                                lab,
-                                node,
-                                ["sh", "-lc", f"pkill -f 'tcpdump.*netsim_pcap_{int(cur.get('step_seq_start')):03d}' >/dev/null 2>&1 || true"],
-                                check=False,
-                                capture_output=True,
-                            )
-                    except Exception as e:
-                        tool_status = "failed"
-                        if not err:
-                            err = _safe_stdio(str(e))
-
-                    # Copy out if a tmp file was found (evidence-only, non-gating)
-                    bytes_written = 0
-                    try:
-                        if not chosen_tmp:
-                            tool_status = "failed" if tool_status == "ok" else tool_status
-                            if not err:
-                                err = "pcap tmp file not found in node"
-                        else:
-                            rt.substrate_copy_from(lab, node, chosen_tmp, str(pcap_path))
-                            try:
-                                bytes_written = int(pcap_path.stat().st_size)
-                            except Exception:
-                                bytes_written = 0
-                    except Exception as e:
-                        tool_status = "failed" if tool_status == "ok" else tool_status
-                        if not err:
-                            err = _safe_stdio(str(e))
-
-                    # attempt to remove tmp pcaps (never fail)
-                    try:
-                        for cand in candidates:
-                            rt.substrate_exec(lab, node, ["sh", "-lc", f"rm -f {cand} 2>/dev/null || true"], check=False, capture_output=False)
-                    except Exception:
-                        pass
-
-                    # Write meta json (host side)
-                    stop_step_seq = int(cur.get("step_seq_stop") or step_idx)
-                    meta = {
-                        "authority": "supporting_evidence",
-                        "scenario_id": str(scenario_id),
-                        "step_seq_start": int(cur.get("step_seq_start") or 0),
-                        "step_seq_stop": stop_step_seq,
-                        "target": {"node": str(cur.get("node") or ""), "iface": str(cur.get("iface") or "")},
-                        "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(float(cur.get("started_at") or stopped_at))),
-                        "stopped_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(stopped_at)),
-                        "duration_s": float(stopped_at - float(cur.get("started_at") or stopped_at)),
-                        "tool": "tcpdump",
-                        "tool_status": tool_status,
-                        "bytes_written": int(bytes_written),
-                        "pcap_file": str(pcap_path.relative_to(lab_dir(str(lab)))),
-                    }
-                    if cur.get("snaplen") is not None:
-                        meta["snaplen"] = int(cur["snaplen"])
-                    if cur.get("max_seconds") is not None:
-                        meta["max_seconds"] = int(cur["max_seconds"])
-                    if cur.get("max_kb") is not None:
-                        meta["max_kb"] = int(cur["max_kb"])
-                    if err:
-                        meta["error"] = str(err)
-
-                    write_file(meta_path, json.dumps(meta, indent=2, sort_keys=True, ensure_ascii=False) + "\n")
-
-                    # Top-level evidence index entry (supporting evidence only; non-gating)
-                    try:
-                        results.setdefault("authority", {}).setdefault("supporting_evidence", []).append(
-                            {
-                                "type": "pcap",
-                                "authority": "supporting_evidence",
-                                "scenario_id": str(scenario_id),
-                                "step": stop_step_seq,
-                                "step_seq_start": int(cur.get("step_seq_start") or 0),
-                                "step_seq_stop": stop_step_seq,
-                                "tool_status": str(tool_status),
-                                "error": str(err or ""),
-                                "pcap_file": str(pcap_path.relative_to(lab_dir(str(lab)))),
-                            }
-                        )
-                    except Exception:
-                        pass
-
-                    # Clear active capture
-                    st[key] = {"active": False}
-
+                    # Stop-without-start: evidence-only, ignored
+                    close_capture(sid, int(step_idx))
                     continue
 
             # -------------------------
@@ -11012,6 +11323,9 @@ def cmd_test(args: argparse.Namespace) -> None:
                 "  cassian cleanup --all --yes",
             ]
             die(f"{name} is not running\n\n" + "\n".join(hint_lines))
+
+    # Read here, once every node runs and before a candidate is applied (B30, B31).
+    lab_mark = _read_lab_mark_or_die(rt, lab, topo)
 
     # =============================================================================
     # 1.5) State capture plan (supporting evidence only) - fail-fast config validation
@@ -11173,8 +11487,9 @@ def cmd_test(args: argparse.Namespace) -> None:
             except SystemExit as e:
                 # REQ-45G-23 (T-8; G-LD-7 (a)): a provider that refuses before its reload carries on the
                 # exception the five lines it wrote, its exit code and its candidate leg's own method; core
-                # records them, and the run's reason is their summary line. Any other SystemExit (the FRR
-                # and nft-fw branches, core's own send) keeps the shipped record.
+                # records them, and the run's reason is their summary line. Where core's own send failed, the
+                # shipped record says what the operator was shown, not the exit code (REQ-PMR-16). Any other
+                # SystemExit (the FRR and nft-fw branches) keeps the shipped record.
                 _refusal = getattr(e, "cassian_refusal", None)
                 if isinstance(_refusal, dict) and isinstance(_refusal.get("text"), str) and _refusal.get("method"):
                     _refusal_reason = (_refusal["text"].splitlines() or [""])[0]
@@ -11210,7 +11525,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                         },
                         "result": {"applied_ok": False, "exit_code": 1},
                         "stdout": "",
-                        "stderr": _safe_stdio(str(e)),
+                        "stderr": _safe_stdio(str(getattr(e, "cassian_send_failed", None) or e)),
                         "post_checks": [],
                     }
 
@@ -11798,10 +12113,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 )
                 fail_or_continue("No scenarios defined in topology")
             else:
-                if all_scenarios:
-                    selected = [s for s in scenarios if isinstance(s, dict)]
-                else:
-                    selected = [s for s in scenarios if isinstance(s, dict) and s.get("id") == scenario_id]
+                selected = _selected_scenarios(topo, scenario_id=scenario_id, all_scenarios=all_scenarios)
 
                 if not selected:
                     record_test(
@@ -11819,7 +12131,12 @@ def cmd_test(args: argparse.Namespace) -> None:
                 else:
                     for s in selected:
                         sid = s.get("id") or "<unknown>"
-                        verdict = run_scenario(s)
+                        try:
+                            verdict = run_scenario(s)
+                        finally:
+                            # However the scenario ended, a capture it has running is closed, before anything is written or stops
+                            # the run (REQ-PMR-21; B39).
+                            close_capture(sid, None)
                         if verdict != "pass":
                             fail_or_continue(f"Scenario FAIL: {sid}")
 
@@ -11856,7 +12173,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                     record_test(
                         name=test_name,
                         kind=str((t.get("kind") or t.get("type") or "unknown") if isinstance(t, dict) else "unknown"),
-                        src="", dst="", expected="pass", observed="not_executed",
+                        src="", dst="", expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_name"},
                     )
@@ -11951,7 +12268,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 if not _tag_selected(t, filter_tags):
                     record_test(
                         name=test_name, kind=str(kind), src="", dst="",
-                        expected="pass", observed="not_executed",
+                        expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_tag"},
                     )
@@ -11960,7 +12277,7 @@ def cmd_test(args: argparse.Namespace) -> None:
                 if filter_kind and kind != filter_kind:
                     record_test(
                         name=test_name, kind=str(kind), src="", dst="",
-                        expected="pass", observed="not_executed",
+                        expected=_declared_expect(t), observed="not_executed",
                         verdict="not_executed", duration_ms=0,
                         meta={"not_executed_reason": "filtered_by_kind"},
                     )

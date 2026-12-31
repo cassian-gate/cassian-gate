@@ -81,7 +81,11 @@ Additional obligations:
            exits 2 and is T-15's, T-16's or T-17's text whole, with the ratified
            reason, pinned here as a literal; the same input on a container
            node is admitted; a token planted as implemented admits its forms,
-           and one taken away still refuses them. Admitted: the own loopback
+           and one taken away still refuses them. A packet capture is the
+           exception since Phase 2 pre-main repairs WI-10 (REQ-PMR-19; B36):
+           it is admitted on a host by `node` and `iface` only, so that is
+           its control, and the planted token changes its reason and not the
+           refusal. Admitted: the own loopback
            in three spellings, empty keys, a preconfigured node with every
            key, a pcap_stop with no target. Three forms also run through
            `cassian validate`. Coverage limits (PBE-P2-8): the forms are the
@@ -103,6 +107,21 @@ Additional obligations:
            is refused. Two forms also run through `cassian validate`. Coverage
            limits (PBE-P2-8): the four messages were found by reading the
            source for the mode's name; one added later is not found here.
+  PO-3     Phase 2 pre-main repairs WI-2 (REQ-PMR-6, -7; B06, B07; row
+           BL-P2-4.5c-348): a router_id that is not an IPv4 literal is
+           refused on a sonic-vm node with the text and the exit code an frr
+           node gets in the same place. Seven forms: the six the scope names
+           (IPv6, a /32, 300.1.1.1, abc, an empty text, a number) and a blank
+           text. The places: a node outside a fabric, a leaf of
+           `fabric.evpn`, and a node beside the fabric, the first and the
+           last in both sonic_modes; a preconfigured leaf is refused for its
+           mode. The texts are pinned as literals, frr's too (PB-3). One form
+           runs through every command that reads a topology, on both types,
+           at the exits handover §6.2 gives for frr. A router_id that is
+           admitted has its own loopback, `<router_id>/32`, admitted in
+           `networks`; an absent or null one stays admitted outside a fabric.
+           Coverage limits (PBE-P2-8): the forms and the commands are lists
+           by hand, and `replay` is not among the commands run.
 
 Exit 0 on all-pass; exit 1 on any failed assertion.
 """
@@ -238,7 +257,8 @@ def _w14(td, topo_path=None):
 
 
 def _w14_scenario_cases():
-    """(label, step on the sonic-vm node, the same step between container nodes, token, the message whole)."""
+    """(label, step on the sonic-vm node, the step that is admitted, token, the message whole). The admitted step is the same
+    one between container nodes; for a capture it is the one on a host, by `node` and `iface` (REQ-PMR-19)."""
     def t15(ref):
         return ("ERROR: scenario 'w14' step[1].fault.prefix_blackhole: '%s' names a node of type 'sonic-vm', where this "
                 "fault is refused. Why: %s. Valid: give 'node' a node whose resolved runtime is 'container'.\n"
@@ -252,12 +272,22 @@ def _w14_scenario_cases():
     yield ("fault prefix_blackhole", hole("s1"), hole("r1"), "prefix_blackhole", t15("node: s1"))
     for act in ("pcap_start", "pcap_stop"):
         cap = lambda _act=act, **target: {_act: {"target": target}}
-        yield (act + " by node", cap(node="s1", iface="eth1"), cap(node="h1", iface="eth1"), "packet_capture",
+        host = cap(node="h1", iface="eth1")
+        yield (act + " by node", cap(node="s1", iface="eth1"), host, "packet_capture",
                t16(act, "node: s1"))
-        yield (act + " by link, end a", cap(a="s1", b="r1"), cap(a="r1", b="h1"), "packet_capture", t16(act, "a: s1"))
-        yield (act + " by link, end b", cap(a="r1", b="s1"), cap(a="h1", b="r1"), "packet_capture", t16(act, "b: s1"))
-        yield (act + " by link with interfaces", cap(a="r1", b="s1", a_if="eth1", b_if="eth1"),
-               cap(a="r1", b="h1", a_if="eth2", b_if="eth1"), "packet_capture", t16(act, "b: s1"))
+        yield (act + " by link, end a", cap(a="s1", b="r1"), host, "packet_capture", t16(act, "a: s1"))
+        yield (act + " by link, end b", cap(a="r1", b="s1"), host, "packet_capture", t16(act, "b: s1"))
+        yield (act + " by link with interfaces", cap(a="r1", b="s1", a_if="eth1", b_if="eth1"), host, "packet_capture",
+               t16(act, "b: s1"))
+
+
+# U-8 (Phase 2 pre-main repairs WI-10; REQ-PMR-19): the reasons that are not a provider's own. tests/scenario_isolation_proof.py
+# reads them here.
+PMR_CAPTURE_VALID = "Valid: capture on a 'host' node, by 'node' and 'iface'."
+PMR_CAPTURE_NODE = ("'node: %s' names a node of type '%s', where packet capture is refused. Why: a capture needs tcpdump on the "
+                    "node, and Cassian Gate counts on it on 'host' nodes only, whatever image the node uses. " + PMR_CAPTURE_VALID)
+PMR_CAPTURE_LINK = ("'a: %s, b: %s' names a link, where packet capture is refused. Why: a capture runs on one node's interface, "
+                    "and a link names two. " + PMR_CAPTURE_VALID)
 
 
 def _w14_key_cases():
@@ -296,7 +326,8 @@ def po21():
     for label, vm, container, tok, want in cases:
         got = _w14(vm)
         check("PO-21 %s on the sonic-vm node: refused, exit 2, the ratified text whole" % label, got == (2, want))
-        check("PO-21 %s between container nodes: admitted (the controlled difference)" % label,
+        check("PO-21 %s %s: admitted (the controlled difference)"
+              % (label, "moved to a host, by node and iface" if tok == "packet_capture" else "between container nodes"),
               _w14(container) == (None, ""))
         try:
             sp.capabilities[tok] = _impl_tok()
@@ -306,7 +337,14 @@ def po21():
         finally:
             sp.capabilities.clear()
             sp.capabilities.update(saved)
-        check("PO-21 %s: admitted once the provider declares %s implemented" % (label, tok), planted == (None, ""))
+        if tok == "packet_capture":  # B36: the type of the node decides, and not what its provider declares
+            (act, spec), = vm["scenarios"][0]["steps"][0].items()
+            t = spec["target"]
+            text = PMR_CAPTURE_NODE % ("s1", "sonic-vm") if "node" in t else PMR_CAPTURE_LINK % (t["a"], t["b"])
+            check("PO-21 %s: still refused once the provider declares %s implemented, by the node's type or the link form" % (label, tok),
+                  planted == (2, "ERROR: scenario 'w14' step[1].%s.target: %s\n" % (act, text)))
+        else:
+            check("PO-21 %s: admitted once the provider declares %s implemented" % (label, tok), planted == (None, ""))
         check("PO-21 %s: still refused, exit 2, when the provider does not declare %s (deny-by-default)" % (label, tok),
               undeclared[0] == 2 and "capability '%s' is not declared by NOS provider 'sonic-vm'" % tok in undeclared[1])
     check("PO-21 provider capabilities restored", dict(sp.capabilities) == saved)
@@ -508,6 +546,105 @@ def po23():
             check("PO-23 `cassian validate`, %s: exit 2, the same text, the same bytes twice" % label,
                   r1.returncode == 2 and r1.stderr == want
                   and (r1.returncode, r1.stdout, r1.stderr) == (r2.returncode, r2.stdout, r2.stderr))
+
+
+# ---------------------------------------------------------------- PO-3 (Phase 2 pre-main repairs WI-2)
+PMR_BAD_IDS = ("2001:db8::1", "192.0.2.1/32", "300.1.1.1", "abc", "", 7, " ")
+_PMR_NODE = "ERROR: Topology invalid: nodes[%d] '%s': field 'router_id' must be an IPv4 literal if provided (e.g. 1.1.1.1).\n"
+_PMR_LEAF = "ERROR: Topology invalid: node '%s': router_id must be a valid IP literal\n"
+_PMR_NONE = "ERROR: Topology invalid: node '%s': router_id is required for EVPN participants\n"
+
+
+# What an frr node's wrong router_id ends each command at (handover §6.2, measured at ed80003), and so a sonic-vm node's.
+PMR_FRR_EXITS = {"validate": 2, "test <topology>": 2, "run": 2, "test --two-run, two topologies": 2, "up": 1,
+                 "up <topology.resolved.yaml>": 1, "gen": 1, "preflight": 1, "test <lab>": 1, "collect": 1,
+                 "test --two-run, one topology": 1}
+
+
+def pmr_commands(bad, good, only=None):
+    """Every command that reads a topology, or those named in `only`, on `bad`, through the CLI: {command: (exit, what it
+    printed, what it touched)}. `good` is the baseline of the two-run with two topologies. No lab can start: `sudo`,
+    `containerlab` and `docker` are stand-ins that write their call down and fail, so a command that is not refused ends
+    there. What it touched: those calls, and the files that changed."""
+    import yaml as _yaml
+    out = {}
+    with tempfile.TemporaryDirectory(prefix="pmr-") as tmp:
+        lab = os.path.join(tmp, "labs", "clab-" + bad["name"])
+        for d in (lab, os.path.join(tmp, "kept"), os.path.join(tmp, "candidate", "frr")):
+            os.makedirs(d)
+        f, g, kept = (os.path.join(tmp, n) for n in ("bad.yaml", "good.yaml", os.path.join("kept", "topology.resolved.yaml")))
+        for path, td in ((f, bad), (g, good), (kept, bad), (os.path.join(lab, "topology.resolved.yaml"), bad)):
+            with open(path, "w", encoding="utf-8") as fh:
+                _yaml.safe_dump(td, fh, sort_keys=False)
+        with open(os.path.join(tmp, "candidate", "frr", "r1.conf"), "w", encoding="utf-8") as fh:
+            fh.write("hostname r1\n")
+        os.makedirs(os.path.join(tmp, "bin"))
+        for tool in ("sudo", "containerlab", "docker"):
+            with open(os.path.join(tmp, "bin", tool), "w", encoding="utf-8") as fh:
+                fh.write('#!/bin/sh\necho "%s $*" >> "$PMR_CALLED"\nexit 97\n' % tool)
+            os.chmod(os.path.join(tmp, "bin", tool), 0o755)
+        called = os.path.join(tmp, "called")
+        env = dict(os.environ, PMR_CALLED=called, PATH=os.path.join(tmp, "bin") + os.pathsep + os.environ.get("PATH", ""))
+        two = ["test", "--two-run", "--two-run-topology", f]
+        files = lambda: {os.path.join(d, n): os.path.getmtime(os.path.join(d, n)) for d, _s, ns in os.walk(tmp) for n in ns}
+        for cmd, argv in (("validate", ["validate", f]), ("test <topology>", ["test", f]), ("run", ["run", f]),
+                          ("test --two-run, two topologies", two + ["--two-run-baseline-topology", g]), ("up", ["up", f]),
+                          ("up <topology.resolved.yaml>", ["up", kept]), ("gen", ["gen", f]), ("preflight", ["preflight", f]),
+                          ("test <lab>", ["test", bad["name"]]), ("collect", ["collect", bad["name"]]),
+                          ("test --two-run, one topology", two + ["--candidate-config", os.path.join(tmp, "candidate")])):
+            if only and cmd not in only:
+                continue
+            before = files()
+            r = subprocess.run([sys.executable, "-B", os.path.join(_SRC, "cassian.py")] + argv, cwd=tmp, env=env,
+                               capture_output=True, text=True, timeout=120)
+            calls = open(called, encoding="utf-8").read().splitlines() if os.path.exists(called) else []
+            if calls:
+                os.remove(called)
+            after = files()
+            out[cmd] = (r.returncode, r.stdout + r.stderr,
+                        calls + sorted(os.path.relpath(n, tmp) for n in set(before) | set(after) if before.get(n) != after.get(n)))
+    return out
+
+
+def po3():
+    cfg = os.path.join(os.path.dirname(_HERE), "topologies", "sonic-preconfigured-boot-config-db.json")
+    modes = (("generated", {}), ("preconfigured", dict(sonic_mode="preconfigured", sonic_config_db=cfg)))
+    places = [("outside a fabric", _w14_topo, "r1", 1, "s1", 2), ("beside a fabric", _w15_topo, "ext1", 5, "s9", 6)]
+    for where, topo, frr, i, vm, j in places:
+        for rid in PMR_BAD_IDS:
+            check("PO-3 router_id %r on an frr node %s: frr's text, code 1 (PB-3)" % (rid, where),
+                  _w14(topo(on=frr, router_id=rid)) == (1, _PMR_NODE % (i, frr)))
+        for mode, keys in modes:
+            check("PO-3 a %s sonic-vm node %s with an IPv4 router_id is admitted (the control)" % (mode, where),
+                  _w14(topo(on=vm, **keys)) == (None, ""))
+            for rid in PMR_BAD_IDS:
+                check("PO-3 router_id %r on a %s sonic-vm node %s: frr's text, frr's code" % (rid, mode, where),
+                      _w14(topo(on=vm, router_id=rid, **keys)) == (1, _PMR_NODE % (j, vm)))
+            for rid in (None, _DROP):
+                td = topo(on=vm, **dict(keys, router_id=rid))
+                for n in td["nodes"]:
+                    if n.get("router_id") is _DROP:
+                        n.pop("router_id")
+                check("PO-3 %s router_id on a %s sonic-vm node %s is admitted: it stays optional"
+                      % ("a null" if rid is None else "no", mode, where), _w14(td) == (None, ""))
+    for rid in PMR_BAD_IDS:
+        want = _PMR_NONE if not str(rid).strip() or not isinstance(rid, str) else _PMR_LEAF
+        both = [(1, _PMR_NODE % (i, on)) if rid == "2001:db8::1" else (1, want % on) for i, on in ((3, "leaf2"), (2, "leaf1"))]
+        check("PO-3 router_id %r on the frr leaf and on the SONiC leaf: one text, one code" % (rid,),
+              [_w14(_w15_topo(on, router_id=rid)) for on in ("leaf2", "leaf1")] == both)
+        check("PO-3 router_id %r on a preconfigured SONiC leaf: refused" % (rid,),
+              _w14(_w15_topo("leaf1", router_id=rid, **modes[1][1]))[0] is not None)
+    for rid in ("192.0.2.72", " 192.0.2.72 ", "0.0.0.1", "255.255.255.255"):
+        for mode, keys in modes:
+            check("PO-3 router_id %r on a %s sonic-vm node: admitted, and its own loopback with it" % (rid, mode),
+                  _w14(_w14_topo(router_id=rid, networks=["%s/32" % rid.strip()], **keys)) == (None, ""))
+        check("PO-3 router_id %r on the SONiC leaf: admitted, and its own loopback with it" % rid,
+              _w14(_w15_topo(router_id=rid, networks=["%s/32" % rid.strip()])) == (None, ""))
+    for on, i in (("r1", 1), ("s1", 2)):
+        got = pmr_commands(_w14_topo(on=on, router_id="2001:db8::1"), _w14_topo())
+        for cmd, (code, said, touched) in got.items():
+            check("PO-3 `%s` with an IPv6 router_id on %s: exit %d, the text whole, nothing touched" % (cmd, on, PMR_FRR_EXITS[cmd]),
+                  code == PMR_FRR_EXITS[cmd] and _PMR_NODE % (i, on) in said and not touched)
 
 
 def main():
@@ -1032,12 +1169,13 @@ def main():
     _o1, _m1 = _validate(_ra("10.1.0.1/32"))
     _o2, _m2 = _validate(_ra("10.1.0.1/32"))
     check("D-2 deterministic bytes", _o1 == "die" and _m1 == _m2)
+    # Phase 2 pre-main repairs WI-1 (REQ-PMR-1): the one prefix rule refuses both before the stock check is reached.
     _oh, _mh = _validate(_ra("10.0.0.1/31"))
-    check("D-2 host bits normalise to the stock network and are rejected naming it",
-          _oh == "die" and _is_stock_reject(_mh, "10.0.0.0/31"))
+    check("D-2 host bits do not evade the check: refused by the prefix rule, naming the stock network",
+          _oh == "die" and "route_absent.prefix: '10.0.0.1/31' has host bits set." in _mh and "Valid: '10.0.0.0/31'" in _mh)
     _ow, _mw = _validate(_ra(" 10.1.0.1/32 "))
-    check("D-2 surrounding whitespace does not evade the check", _ow == "die"
-          and _is_stock_reject(_mw, "10.1.0.1/32"))
+    check("D-2 surrounding whitespace does not evade the check: refused by the prefix rule", _ow == "die"
+          and "route_absent.prefix: ' 10.1.0.1/32 ' is not in canonical form." in _mw and _mw.endswith("Valid: '10.1.0.1/32'."))
     for _lbl, _t in (("non-stock absent control 198.18.1.0/24 (capture §1)", _ra("198.18.1.0/24")),
                      ("route_present on a stock prefix", _ra("10.1.0.1/32", ty="route_present")),
                      ("route_absent on an frr src, stock-shaped prefix (no FRR delta)",
@@ -1107,6 +1245,7 @@ def main():
 
     po21()
     po23()
+    po3()
 
     failed = [n for n, ok in checks if not ok]
     for n, ok in checks:

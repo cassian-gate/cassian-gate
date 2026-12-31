@@ -988,21 +988,23 @@ for _n in ("frr", "sonic-vm"):
               "expects" % (_n, _st), all(order_wait_cell(_n, _st, _e) for _e in ("pass", "fail")))
 
 # R-NV for R-ROUTE and R-ORDER: the shipped engine source with each repair undone, its cmd_test children rebuilt.
-_i = _ENG_SRC_R.find("def _evpn_session_peer_ips")
-_j = _ENG_SRC_R.find("return peer_ips", _i)
-_peer_seg = _ENG_SRC_R[_i:_j]
-_undo_order = (_ENG_SRC_R[:_i] + _peer_seg.replace("ip_interface(ips[1])", "ip_interface(ips[0])") + _ENG_SRC_R[_j:]
-               if _peer_seg.count("ip_interface(ips[1])") == 1 else None)
+# R-ORDER's place is the shared lookup of a peer's addresses (Phase 2 pre-main repairs WI-8; B25), a function of the module,
+# so the undone one is defined in front of the child that calls it.
+_LOOKUP, _AT = "_peer_declared_ips", "given.append(ips[1 - ends.index(node)])"
+_look_src = "".join(ast.get_source_segment(_ENG_SRC_R, n) or "" for n in ast.parse(_ENG_SRC_R).body
+                    if isinstance(n, ast.FunctionDef) and n.name == _LOOKUP)
+_child = _CT_CHILDREN.get("_evpn_session_peer_ips", "")
+_oc = (dict(_CT_CHILDREN, _evpn_session_peer_ips=_look_src.replace(_AT, "given.append(ips[0])") + "\n\n" + _child)
+       if _look_src.count(_AT) == 1 and _child.count(_LOOKUP + "(") == 1 else None)
 _ROUTES_LINE = "                routes_value: list = [\n"
 _undo_route = (_ENG_SRC_R.replace(_ROUTES_LINE, '                routes_value: list = [] if inv_type == "route_present" '
                                   "else [\n") if _ENG_SRC_R.count(_ROUTES_LINE) == 1 else None)
 _det_r = _undo_route is not None and not route_ok("route_present", RIB_STATIC, "fail", engine_route(
     "route_present", "sonic-vm", RIB_STATIC, "fail", _ct_children(_undo_route)))
-_oc = _ct_children(_undo_order) if _undo_order else None
 _det_o = (_oc is not None and not order_cell("frr", "up", "fail", _oc)
           and not order_wait_cell("sonic-vm", "up", "pass", _oc))
 for _lbl, _d in (("R-ROUTE route_present's routes empty in every failure", _det_r),
-                 ("R-ORDER the first branch reading the link's first address", _det_o)):
+                 ("R-ORDER the lookup reading the link's first address", _det_o)):
     if _d:
         print("MUTATION-FAIL: %s" % _lbl)
 check("R-NV R-ROUTE, R-ORDER: each repair undone in the engine's source is detected", _det_r and _det_o)

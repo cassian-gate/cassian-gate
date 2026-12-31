@@ -67,6 +67,20 @@ legs are re-aimed to the added read: the order (12 calls), its non-vacuity,
 and the second `provision`. COVERAGE LIMIT (PBE-P2-8): the stop state is the
 one the session-24 lab trials read (a `router bgp` block with no neighbour);
 the guest's own timing is the LIVE proof's.
+
+Phase 2 pre-main repairs, WI-5 (REQ-PMR-8; B08, B10; PO-5; row BL-P2-4.5c-320): the
+PMR legs at the end drive the wait for `bgpd` through `provision`, on the fake clock:
+on a generated node, on an EVPN participant, and on a preconfigured node whose topology
+has no `bgp` mapping and whose `config_db.json` has a `BGP_NEIGHBOR` entry. A `bgpd`
+that answers late is waited for; one that never answers fails, exit 2, with U-7's text
+whole, and the engine's dispatch then writes nothing for the node; a node on which no
+BGP is declared gets no read, by call count (PB-4). Red without the wait, with a wait
+that looks at the topology alone, and with one that takes any exit-0 reply. Two B21 legs
+are re-aimed to the added read (12 calls to 13). COVERAGE LIMIT (PBE-P2-8): the
+stand-in's `{}`, and its exit 1 with nothing printed, are replies the lab measured (lab
+probe record 01, §4); its replies at exit 0 that are no answer (nothing, text that is no
+JSON, `[]`, `null`) are constructed. How long a guest takes is the guest leg's, req9 of
+tests/sonic_precheck_proof.py.
 """
 import contextlib
 import inspect
@@ -101,16 +115,19 @@ _RIB_TABLE = io.open(os.path.join(os.path.dirname(os.path.abspath(__file__)), "f
                                   "sonic-4_5d-h1b3", "h1b3_rib_table_after.out"),
                      encoding="utf-8").read()
 _RIB_JOINED = " ".join(S._RIB_ARGV)
+_BGP_JOINED = " ".join(S._BGP_SUMMARY_ARGV)
 
 
 class FakeRuntime:
-    def __init__(self, hwsku="Force10-S6000", fail_on=None, rib_script=None):
+    def __init__(self, hwsku="Force10-S6000", fail_on=None, rib_script=None, bgp_script=None):
         self.calls = []
         self.writes = []  # §4.5-f WI-1: (dst, bytes) of each write_bytes_to_node call, in order
         self._hwsku = hwsku
         self._fail_on = fail_on
         # (rc, stdout) answers to the RIB read, in order; the last repeats.
         self._rib = list(rib_script) if rib_script else [(0, _RIB_TABLE)]
+        # the same for the BGP summary read; `{}` is `bgpd`'s usual first answer (lab probe record 01 §4.2).
+        self._bgp = list(bgp_script) if bgp_script else [(0, "{}")]
 
     def exec(self, lab, node, argv, check=False, capture_output=True,
              interactive=False, timeout_s=None):
@@ -124,6 +141,9 @@ class FakeRuntime:
             return _CP(out=json.dumps(_PORT_TABLE))
         if joined == _RIB_JOINED:
             rc, out = self._rib.pop(0) if len(self._rib) > 1 else self._rib[0]
+            return _CP(rc=rc, out=out)
+        if joined == _BGP_JOINED:
+            rc, out = self._bgp.pop(0) if len(self._bgp) > 1 else self._bgp[0]
             return _CP(rc=rc, out=out)
         return _CP(out="")
 
@@ -171,6 +191,10 @@ def _on_fake_clock(fn):
 
 def _rib_reads(rt):
     return [c for c in rt.calls if " ".join(c) == _RIB_JOINED]
+
+
+def _bgp_reads(rt):
+    return [c for c in rt.calls if " ".join(c) == _BGP_JOINED]
 
 
 TOPO = {
@@ -902,10 +926,11 @@ def _b21_order():
     g = _EvpnGuest(_leaf_rib())
     code, err, _clk = _b21_run(g)
     c, j = g.calls, _joined(g)
-    ok = (code is None and len(c) == 12 and c[3] == ["write_bytes_to_node", S._OVERLAY_GUEST_PATH]
+    ok = (code is None and len(c) == 13 and c[3] == ["write_bytes_to_node", S._OVERLAY_GUEST_PATH]
           and c[4][:3] == ["sudo", "config", "load"]
-          and tuple(c[5]) == S._BGP_RECONCILE_ARGV and j[6] == _RIB_JOINED and c[7] == _READBACK_ARGV
-          and c[8] == _PUSH_MEASURED and c[9] == _READBACK_ARGV and j[10] == _SUMMARY_JOINED and j[11] == _NBR_JOINED
+          and tuple(c[5]) == S._BGP_RECONCILE_ARGV and j[6] == _RIB_JOINED and j[7] == _BGP_JOINED
+          and c[8] == _READBACK_ARGV
+          and c[9] == _PUSH_MEASURED and c[10] == _READBACK_ARGV and j[11] == _SUMMARY_JOINED and j[12] == _NBR_JOINED
           and tuple(_READBACK_ARGV) == getattr(S, "_EVPN_RUNNING_CONFIG_ARGV", None))
     return ok, "exit %r; calls %d; heads %s; stderr %r" % (code, len(c), [x[:3] for x in c], err[-200:])
 
@@ -914,10 +939,10 @@ def _b21_order_nv():
     g = _EvpnGuest(_leaf_rib())
     _b21_run(g)
     c = list(g.calls)
-    if len(c) != 12:
+    if len(c) != 13:
         return False, "calls %d" % len(c)
-    swapped = c[:5] + [c[8], c[6], c[7], c[5]] + c[9:]
-    red = not (tuple(swapped[5]) == S._BGP_RECONCILE_ARGV and swapped[8] == _PUSH_MEASURED)
+    swapped = c[:5] + [c[9], c[6], c[7], c[8], c[5]] + c[10:]
+    red = not (tuple(swapped[5]) == S._BGP_RECONCILE_ARGV and swapped[9] == _PUSH_MEASURED)
     return red, "the order check reads the push before the restart as wrong: %s" % red
 
 
@@ -1371,7 +1396,8 @@ def _b21_rc_blind_nv():
 
 
 _eleg("B21 REQ-45E-65 provision on leaf1: the mode assertion's reads, the staging write, config load, one reconcile "
-      "restart, the routing-daemon wait, the pre-push read of the running configuration (45E-S24-R1; re-aimed from "
+      "restart, the routing-daemon wait, the read of bgpd (REQ-PMR-8; re-aimed from 12 calls to 13), the pre-push read "
+      "of the running configuration (45E-S24-R1; re-aimed from "
       "11 calls to 12), then the push, the read-back, the summary and the neighbour read, in that order; the push's "
       "argv is the measured form; the read-back's argv, which the pre-push wait shares, is row 67's, held once in "
       "the provider", _b21_order)
@@ -1443,6 +1469,181 @@ _eleg("S24 NON-VACUITY: provision without the pre-push wait fails the bound leg"
 _eleg("S24 NON-VACUITY: R2's text at every bound (45E-S24-R4's option b) fails the no-answer leg", _s24_r2_only_nv)
 _eleg("S24 NON-VACUITY: a whole-file match, and a match on any `neighbor <ip>` line, each fail the outside-the-block "
       "leg", _s24_match_nv)
+
+# --- Phase 2 pre-main repairs, WI-5: `up` waits until `bgpd` answers (REQ-PMR-8; B08, B10; PO-5) ---------------
+_BTOPO = {
+    "name": "pmr-bgpd",
+    "nodes": [{"name": "s1", "type": "sonic-vm", "router_id": "192.0.2.11", "asn": 65011,
+               "bgp": {"neighbors": [{"peer": "r1", "remote_as": 65012}]}},
+              {"name": "r1", "type": "frr", "router_id": "192.0.2.12", "asn": 65012}],
+    "links": TOPO["links"],
+}
+_NBR = {"198.51.100.1": {"asn": "65012", "local_addr": "198.51.100.0", "name": "r1"}}
+_NOT_RUNNING = (1, "")  # what the lab's late boots read: exit 1, nothing on stdout (lab probe record 01 §4.1)
+_PMR_U7 = _NL.join([
+    "ERROR: SONiC BGP daemon did not answer after `up`", "node: s1",
+    "reason: `vtysh -c 'show bgp summary json'` gave no answer from bgpd within 30s; last result: %s",
+    "detail: BGP is declared on this node, and bgpd did not answer, so a BGP or route test on it would read a daemon "
+    "that is not answering",
+    "required: report this with the guest's `systemctl status bgp` and `docker ps -a` output, then run `cassian up "
+    "<topology.yaml> --reconfigure` again"]) + _NL
+
+
+def _pmr_up(script, node=None, topo=_BTOPO):
+    """`provision` on a guest whose `bgpd` answers by `script`: (exit or None, stderr, clock, guest, mapping)."""
+    g, box = FakeRuntime(bgp_script=script), {}
+    code, err, clk = _on_fake_clock(
+        lambda: box.setdefault("a", S.provision(g, "lab", "s1", node or topo["nodes"][0], topo)))
+    return code, err, clk, g, box.get("a")
+
+
+def _pmr_preconfigured(script, neighbours, **node):
+    """The same on a preconfigured node whose file has `neighbours` as its BGP_NEIGHBOR table (None: no table)."""
+    doc = {"PORT": _PORT_TABLE, "DEVICE_METADATA": {"localhost": {"hostname": "s1"}}}
+    if neighbours is not None:
+        doc["BGP_NEIGHBOR"] = neighbours
+    with tempfile.TemporaryDirectory() as tmp:
+        f = _Path(tmp) / "s1.json"
+        f.write_text(json.dumps(doc), encoding="utf-8")
+        nd = dict({"name": "s1", "type": "sonic-vm", "sonic_mode": "preconfigured", "sonic_config_db": str(f)}, **node)
+        return _pmr_up(script, node=nd, topo={"name": "pre", "nodes": [nd], "links": []})
+
+
+def _pmr_order():
+    code, err, clk, g, out = _pmr_up([(0, "{}")])
+    j = _joined(g)
+    return (code is None and list(out) == ["config_db.json"] and out["config_db.json"]["BGP_NEIGHBOR"] == _NBR
+            and j[-2:] == [_RIB_JOINED, _BGP_JOINED] and len(_bgp_reads(g)) == 1 and clk.sleeps == []), \
+        "exit %r; last calls %r; %s" % (code, j[-2:], err[-200:])
+
+
+def _pmr_late():
+    seen = []
+    for run in (_pmr_up, lambda s: _pmr_preconfigured(s, _NBR)):
+        code, _err, clk, g, out = run([_NOT_RUNNING, (0, ""), (0, "{}")])
+        seen.append((code, isinstance(out, dict), len(_bgp_reads(g)), clk.sleeps))
+    return seen == [(None, True, 3, [1, 1])] * 2, "generated, preconfigured: %r" % (seen,)
+
+
+def _pmr_never():
+    seen = []
+    for run in (_pmr_up, lambda s: _pmr_preconfigured(s, _NBR)):
+        code, err, clk, g, out = run([_NOT_RUNNING])
+        seen.append((code, err == _PMR_U7 % "BGP summary read failed (rc 1)", out, len(_bgp_reads(g)), clk.now))
+    return seen == [(2, True, None, 31, 30)] * 2, "generated, preconfigured: %r; %r" % (seen, err)
+
+
+def _pmr_answers():
+    full = json.dumps({"ipv4Unicast": {"peers": {"198.51.100.1": {"state": "Active"}}}})
+    yes = [(_pmr_up([(0, a)])[0], a[:12]) for a in ("{}", "{ }" + _NL, full)]
+    no = []
+    for reply, last in (((1, "{}"), "BGP summary read failed (rc 1)"), ((0, " " + _NL), "empty BGP summary read"),
+                        ((0, "% BGP" + _NL), "BGP summary read is not JSON"),
+                        ((0, "[]"), "BGP summary read is no JSON object"),
+                        ((0, "null"), "BGP summary read is no JSON object")):
+        code, err, _clk, _g, _out = _pmr_up([reply])
+        no.append(code == 2 and err == _PMR_U7 % last)
+    return all(c is None for c, _a in yes) and no == [True] * 5, "answers %r; no answers named %r" % (yes, no)
+
+
+def _pmr_undeclared():
+    """No BGP declared: a generated node, one with an `asn` and no `bgp` mapping, and a preconfigured node whose file
+    has no BGP_NEIGHBOR table, or an empty one. A silent `bgpd` is not even read."""
+    bare = {"name": "s1", "type": "sonic-vm", "router_id": "192.0.2.11"}
+    runs = [_pmr_up([_NOT_RUNNING], node=n, topo=dict(TOPO, nodes=[n])) for n in (bare, dict(bare, asn=65011))]
+    runs += [_pmr_preconfigured([_NOT_RUNNING], t) for t in (None, {})]
+    seen = [(r[0], len(_bgp_reads(r[3]))) for r in runs]
+    return seen == [(None, 0)] * 4, "exit, reads of bgpd: %r" % (seen,)
+
+
+def _pmr_declared():
+    """Each way of LD-M to declare BGP, alone: one read on each."""
+    mapping = _pmr_preconfigured([(0, "{}")], None, bgp={"neighbors": []})
+    given = _pmr_preconfigured([(0, "{}")], _NBR)
+    leaf = _EvpnGuest(_leaf_rib())
+    code, _err, _clk = _b21_run(leaf)
+    seen = [(mapping[0], len(_bgp_reads(mapping[3]))), (given[0], len(_bgp_reads(given[3]))), (code, len(_bgp_reads(leaf)))]
+    nodes = [n for n in _etopo()["nodes"] if n.get("name") == "leaf1"]
+    return seen == [(None, 1)] * 3 and "bgp" not in nodes[0], \
+        "a bgp mapping, a BGP_NEIGHBOR entry in the file, a fabric.evpn participant: %r" % (seen,)
+
+
+def _pmr_given():
+    """After the read-back: a file that was not applied is reported as before, and `bgpd` is not read."""
+    code, err, _clk, g, _out = _pmr_preconfigured([_NOT_RUNNING], _NBR)
+    j = _joined(g)
+    reload_ = [i for i, c in enumerate(j) if "config reload" in c]
+    first = j.index(_BGP_JOINED)
+    port = [i for i, c in enumerate(j) if "--var-json PORT" in c]
+    ports = dict(_PORT_TABLE)
+    ports.pop("Ethernet0")
+    real, globals()["_PORT_TABLE"] = _PORT_TABLE, ports
+    try:
+        with tempfile.TemporaryDirectory() as tmp:
+            f = _Path(tmp) / "s1.json"
+            f.write_text(json.dumps({"PORT": real, "DEVICE_METADATA": {}, "BGP_NEIGHBOR": _NBR}), encoding="utf-8")
+            nd = {"name": "s1", "type": "sonic-vm", "sonic_mode": "preconfigured", "sonic_config_db": str(f)}
+            code2, err2, _c, g2, _o = _pmr_up([_NOT_RUNNING], node=nd, topo={"name": "pre", "nodes": [nd], "links": []})
+    finally:
+        globals()["_PORT_TABLE"] = real
+    return (code == 2 and len(reload_) == 1 and reload_[0] < port[0] < first
+            and code2 == 2 and "preconfigured apply did not take effect" in err2 and not _bgp_reads(g2)), \
+        "reload %r, read-back %r, first read of bgpd %r; not applied: exit %r, reads %d" % (
+            reload_, port, first, code2, len(_bgp_reads(g2)))
+
+
+def _pmr_dispatch():
+    """The engine's own dispatch with the shipped provider on a guest whose `bgpd` is silent: exit 2, nothing written."""
+    tmp = tempfile.mkdtemp(prefix="prov-pmr-")
+    real = (E.NOS_PROVIDERS, E.verify_sonic_vm_ready, E.node_cfg_dir)
+    seen = []
+    try:
+        E.NOS_PROVIDERS = {"sonic-vm": S.SONIC_PROVIDER}
+        E.verify_sonic_vm_ready = lambda rt_, lab, node: None
+        E.node_cfg_dir = lambda lab, node: _Path(tmp) / lab / node
+        for script in ([_NOT_RUNNING], [_NOT_RUNNING, (0, "{}")]):
+            code, err, _clk = _on_fake_clock(
+                lambda: E._provision_nos_providers(FakeRuntime(bgp_script=script), "lab", _BTOPO))
+            files = sorted(f for _top, _dirs, fs in os.walk(tmp) for f in fs)
+            seen.append((code, "did not answer after `up`" in err, files))
+    finally:
+        E.NOS_PROVIDERS, E.verify_sonic_vm_ready, E.node_cfg_dir = real
+        shutil.rmtree(tmp, ignore_errors=True)
+    return seen == [(2, True, []), (None, False, ["config_db.json"])], "silent, late: %r" % (seen,)
+
+
+def _pmr_bound():
+    d = inspect.signature(S._await_bgpd).parameters["timeout"].default
+    return d == S._BGPD_WAIT_S == 30, "default %r, constant %r" % (d, S._BGPD_WAIT_S)
+
+
+def _pmr_nv():
+    seen = {"no wait": _mutant("_await_bgpd", lambda *a, **k: None, _pmr_never)[0],
+            "the topology alone": _mutant("_bgp_declared", lambda n, *docs: "bgp" in n or _KEY in n, _pmr_late)[0],
+            "every node": _mutant("_bgp_declared", lambda n, *docs: True, _pmr_undeclared)[0]}
+    return all(seen.values()), "red: %r" % (seen,)
+
+
+_eleg("PMR REQ-PMR-8 a generated node with a bgp mapping: after the routing-table read, provision reads bgpd once, as "
+      "its last guest call, and returns; `{}` is an answer", _pmr_order)
+_eleg("PMR REQ-PMR-8 a bgpd that answers late (exit 1, then nothing, then `{}`) is waited for: 3 reads, 2 sleeps, on a "
+      "generated node, and on a preconfigured node whose topology has no bgp mapping and whose config_db.json has a "
+      "BGP_NEIGHBOR entry", _pmr_late)
+_eleg("PMR REQ-PMR-8 (B10, U-7) a bgpd that never answers: exit 2 at the 30 s bound (31 reads), with U-7's five lines, "
+      "naming the node, bgpd, the bound and the last result, on both nodes", _pmr_never)
+_eleg("PMR REQ-PMR-8 (LD-O) an answer is exit 0 and a JSON object, with neighbours or without; a non-zero exit, white "
+      "space, text that is no JSON, `[]` and `null` are none, each named", _pmr_answers)
+_eleg("PMR PB-4 a node on which no BGP is declared gets no read of bgpd: generated, with an asn alone, preconfigured "
+      "without a BGP_NEIGHBOR table, and with an empty one", _pmr_undeclared)
+_eleg("PMR LD-M a bgp mapping on a preconfigured node, a BGP_NEIGHBOR entry in its file, and membership of fabric.evpn "
+      "without a bgp mapping each declare BGP: one read", _pmr_declared)
+_eleg("PMR REQ-PMR-8 on a preconfigured node bgpd is read after the reload and the read-back; a file that was not "
+      "applied is reported as before, with no read of bgpd", _pmr_given)
+_eleg("PMR REQ-PMR-8 through the engine's dispatch with the shipped provider: a silent bgpd ends `up` at exit 2 and "
+      "nothing is written for the node; a late one is waited for", _pmr_dispatch)
+_eleg("PMR LD-N the bound is _BGPD_WAIT_S, its own, and 30", _pmr_bound)
+_eleg("PMR NON-VACUITY: no wait, a wait that looks at the topology alone, and a wait on every node each turn a leg red",
+      _pmr_nv)
 
 # --- report -----------------------------------------------------------------
 _failed = [c for c in _checks if not c[1]]

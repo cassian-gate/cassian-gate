@@ -74,7 +74,8 @@ check("derivation idiom present at record sites",
       # 30 -> 31 by founder ruling Decision A of 2026-10-03 (SP #1): ruling Q20-3's collection-failure record site in run_invariant_test's route_present / route_absent consumer (H1-b3 script 2a).
       # 31 -> 36 by founder ruling S1D2-S16-R4 of 2026-11-03 (rulings note 29): the five collection-failure record sites of Stage-1 gap item (d)(2) WI-15 script 1b-i(ii), bgp_community, bgp_as_path, bgp_session_up, ospf_neighbor_up and interface_state (S1D2-S16-R1, -R3).
       # 36 -> 39 by founder ruling S1D2-S17-R2 of 2026-11-03 (rulings note 30): the three collection-failure record sites of Stage-1 gap item (d)(2) WI-15 script 1b-ii, evpn_bgp_session_up, the EVPN MAC/VNI route branch and route_advertised_to / route_not_advertised_to (S1D2-S13-R1, S1D2-S17-R1).
-      _engine_src.count('last_evidence.get("cmd") or ') == 39)
+      # 39 -> 37 by founder ruling 22 of 2026-12-27 (Phase 2 pre-main repairs, handover R.7; REQ-PMR-11, B13): the two record sites that stopped the run for route_advertised_to / route_not_advertised_to are gone; the collection-failure site that remains records their cases.
+      _engine_src.count('last_evidence.get("cmd") or ') == 37)
 
 _ns = dict(E.__dict__)
 

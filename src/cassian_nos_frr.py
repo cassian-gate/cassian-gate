@@ -974,8 +974,81 @@ def _collect_route_prefix(rt, lab, node, req: ObservationRequest) -> Observation
     )
 
 
+def _advertised_reply(rc, out) -> "tuple[str, list, str]":
+    """(list_state, sorted prefixes, parse_error) of one advertised-routes read (Phase 2 pre-main repairs WI-3; REQ-PMR-10,
+    -12; ruling 26). `list`: a JSON object under `advertisedRoutes`, an empty one included, whose every key is a prefix.
+    `no-list`: a JSON object without one, as for a neighbour the daemon cannot speak for; its `warning` goes into the
+    reason. `failed`: every other reply. Only `list` is an answer. The other provider's reader holds this same text."""
+    if rc != 0:
+        return "failed", [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return "failed", [], "vtysh printed nothing"
+    try:
+        doc = json.loads(text)
+    except Exception:
+        return "failed", [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return "failed", [], "vtysh output is not a JSON object"
+    routes = doc.get("advertisedRoutes")
+    if not isinstance(routes, dict):
+        warning = str(doc.get("warning") or "").strip()
+        return "no-list", [], ("advertisedRoutes not present in advertised-routes json"
+                               + (f" (device warning: {warning})" if warning else ""))
+    for key in sorted(routes):
+        if not _normalize_prefix(key):
+            return "failed", [], f"advertised route key is not an IPv4 prefix: {key!r}"
+    return "list", sorted({_normalize_prefix(key) for key in routes}), ""
+
+
+def _established_sessions(rc, out) -> "tuple[list, str]":
+    """(sorted keys, parse_error) of the Established sessions in one `show bgp summary json` read: those of the IPv4 unicast
+    family's own list (Phase 2 pre-main repairs WI-7; REQ-PMR-38; B23, B24; change 5, ruling 32). A key is a neighbour's
+    address, or an interface name. A JSON object without that family is an answer: no such session. With a parse_error the
+    read gave no answer. The other provider's reader holds this same text.
+
+    COVERAGE LIMIT (PBE-P2-8): the family is read under `ipv4Unicast`, where FRR 8.4, 8.5.4 (sonic-vm:202405) and 10.7.1 print
+    it. Its list must be a `peers` object whose every entry has a `state`; any other form is no answer."""
+    if rc != 0:
+        return [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return [], "vtysh printed nothing"
+    try:
+        doc = json.loads(text)
+    except Exception:
+        return [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return [], "vtysh output is not a JSON object"
+    if "ipv4Unicast" not in doc:
+        return [], ""
+    family = doc["ipv4Unicast"]
+    peers = family.get("peers") if isinstance(family, dict) else None
+    if not isinstance(peers, dict):
+        return [], "the IPv4 unicast family of the BGP summary has no list of peers"
+    for key in sorted(peers):
+        if not isinstance(peers[key], dict) or not isinstance(peers[key].get("state"), str):
+            return [], f"the BGP summary gives no state for the peer {key!r}"
+    return sorted(key for key in peers if peers[key]["state"].strip().lower() == "established"), ""
+
+
 def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observation:
-    """Probe + normalize FRR routing state for route_advertised_to, route_not_advertised_to."""
+    """Probe + normalize FRR routing state for route_advertised_to, route_not_advertised_to.
+
+    With `sessions` in the request, which core puts there for a must-not only (LD-I), the read is the node's session list
+    and not a neighbour's advertised routes."""
+    if req.params.get("sessions"):
+        cp = rt.exec(lab, node, ["vtysh", "-c", "show bgp summary json"], check=False)
+        out = cp.stdout or ""
+        if isinstance(out, (bytes, bytearray)):
+            out = out.decode("utf-8", errors="replace")
+        established, parse_error = _established_sessions(cp.returncode, out)
+        return Observation(
+            kind=req.kind,
+            data={"established": established},
+            evidence={"cmd": "vtysh -c 'show bgp summary json'", "rc": cp.returncode, "parse_error": parse_error,
+                      "probe_ok": not parse_error},
+        )
     peer_ip = str(req.params.get("peer_ip") or "").strip()
     prefix = str(req.params.get("prefix") or "").strip()
 
@@ -993,47 +1066,7 @@ def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observ
         except Exception:
             out = str(out)
 
-    probe_ok = (rc == 0)
-
-    raw = str(out or "").strip()
-    parse_error = ""
-    advertised_prefixes: list = []
-
-    def _collect_adv_prefixes(obj):
-        found = []
-        if isinstance(obj, dict):
-            for container_key in ("advertisedRoutes", "routes"):
-                container = obj.get(container_key)
-                if isinstance(container, dict):
-                    for k, v in container.items():
-                        if isinstance(v, (dict, list)):
-                            nk = _normalize_prefix(str(k)) or str(k)
-                            if nk:
-                                found.append(nk)
-            for k, v in obj.items():
-                if isinstance(v, (dict, list)):
-                    nk = _normalize_prefix(str(k)) or str(k)
-                    if nk and "/" in nk:
-                        found.append(nk)
-            for key in ("prefix", "network"):
-                val = obj.get(key)
-                nk = _normalize_prefix(str(val)) or str(val or "")
-                if nk:
-                    found.append(nk)
-            paths = obj.get("paths")
-            if isinstance(paths, list):
-                for path in paths:
-                    found.extend(_collect_adv_prefixes(path))
-        elif isinstance(obj, list):
-            for item in obj:
-                found.extend(_collect_adv_prefixes(item))
-        return found
-
-    try:
-        doc = json.loads(raw) if raw else {}
-        advertised_prefixes = sorted(set(_collect_adv_prefixes(doc)))
-    except Exception as e:
-        parse_error = str(e)
+    list_state, advertised_prefixes, parse_error = _advertised_reply(rc, out)
 
     present = prefix in advertised_prefixes
 
@@ -1049,13 +1082,10 @@ def _collect_advertised_routes(rt, lab, node, req: ObservationRequest) -> Observ
         "parse_error": parse_error,
     }
 
-    # S1D2-S9-R2: output that is not JSON is no answer (probe_ok False).
-    if _output_is_not_json(out):
-        probe_ok = False
     return Observation(
         kind=req.kind,
         data=observed_state,
-        evidence=dict(evidence, probe_ok=probe_ok),
+        evidence=dict(evidence, probe_ok=(list_state == "list"), list_state=list_state),
     )
 
 
@@ -1133,6 +1163,26 @@ def _frr_exec_output(cp: "Any") -> "tuple[Any, str]":
     return getattr(cp, "returncode", None), out
 
 
+def _frr_evpn_neighbor_read(rt, lab, node, peer_ip: str) -> "tuple[Any, str, str]":
+    """Rule B27's neighbour read (REQ-45E-82) for the address or interface name `peer_ip`, as the summary keys it: (its
+    return code, the capability value, and, where it gave no answer, a reason that names the read and the peer)."""
+    rc, out = _frr_exec_output(rt.exec(
+        lab,
+        node,
+        _frr_evpn_neighbor_argv(peer_ip),
+        check=False,
+        capture_output=True,
+    ))
+    value = _frr_evpn_capability_value(rc, out, peer_ip)
+    if value != _FRR_EVPN_NO_ANSWER:
+        return rc, value, ""
+    if rc not in (0, None):
+        return rc, value, f"`vtysh` exited {rc} reading the EVPN neighbour {peer_ip}"
+    if not str(out or "").strip():
+        return rc, value, f"the EVPN neighbour read for {peer_ip} printed nothing"
+    return rc, value, f"the EVPN neighbour read for {peer_ip} printed output that is not a JSON object"
+
+
 def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observation:
     """Probe + normalize FRR EVPN state for evpn_bgp_session_up.
 
@@ -1147,7 +1197,20 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
     NO ANSWER (row 86; 45E-S14-R2, -R3 applied to FRR's half): a neighbour read with no answer is a collection
     failure -- `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the entry's
     `l2VpnEvpn` `no-answer`, and a reason that names the read and the peer. The summary read's handling is unchanged.
+
+    ONE NEIGHBOUR (Phase 2 pre-main repairs WI-8, REQ-PMR-14; B27; LD-K). A request with `neighbor`, an address or an
+    interface name that a summary gave, makes that one neighbour read and no other: `present` where it shows the family
+    negotiated, `l2VpnEvpn` the value read. Core asks so for a must-not only, and decides for which sessions.
     """
+    _neighbor = str(req.params.get("neighbor") or "").strip()
+    if _neighbor:
+        _rc, _value, _why = _frr_evpn_neighbor_read(rt, lab, node, _neighbor)
+        return Observation(
+            kind=req.kind,
+            data={"neighbor": _neighbor, "present": _value == _FRR_EVPN_NEGOTIATED, "l2VpnEvpn": _value},
+            evidence={"cmd": f"vtysh -c 'show bgp neighbors {_neighbor} json'", "rc": _rc, "parse_error": _why,
+                      "probe_ok": not _why},
+        )
     _peer_ips = set(req.params.get("peer_ips") or [])
     # Expectation set derived CORE-side from topology fields (design §5:
     # expectation-derivation is the invariant side and stays core); the
@@ -1211,16 +1274,9 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
                 matched = False
             if matched and probe_ok:
                 # Rule B27 (REQ-45E-82): the family must be negotiated, read for the address the summary keys it by.
-                nrc, nout = _frr_exec_output(rt.exec(
-                    lab,
-                    node,
-                    _frr_evpn_neighbor_argv(rec["neighbor"]),
-                    check=False,
-                    capture_output=True,
-                ))
-                rec["l2VpnEvpn"] = _frr_evpn_capability_value(nrc, nout, rec["neighbor"])
-                if rec["l2VpnEvpn"] == _FRR_EVPN_NO_ANSWER:
-                    _no_answer[rec["neighbor"]] = (nrc, bool(str(nout or "").strip()))
+                _, rec["l2VpnEvpn"], _why = _frr_evpn_neighbor_read(rt, lab, node, rec["neighbor"])
+                if _why:
+                    _no_answer[rec["neighbor"]] = _why
                 elif rec["l2VpnEvpn"] == _FRR_EVPN_NEGOTIATED:
                     present = True
     except Exception as e:
@@ -1228,13 +1284,7 @@ def _collect_evpn_bgp_summary(rt, lab, node, req: ObservationRequest) -> Observa
 
     # Row 86 (45E-S14-R2): a neighbour read with no answer is a collection failure with its own reason.
     for _nbr in sorted(_no_answer):
-        _nrc, _printed = _no_answer[_nbr]
-        if _nrc not in (0, None):
-            parse_error = f"`vtysh` exited {_nrc} reading the EVPN neighbour {_nbr}"
-        elif not _printed:
-            parse_error = f"the EVPN neighbour read for {_nbr} printed nothing"
-        else:
-            parse_error = f"the EVPN neighbour read for {_nbr} printed output that is not a JSON object"
+        parse_error = _no_answer[_nbr]
         present = False
         probe_ok = False
         break

@@ -21,7 +21,8 @@ Legs:
                 function with exactly the WI-13 edits reversed, and the reversal reproduces the
                 cassian-gate@02669cd extraction byte for byte (sha256 pinned). The WI-13 edits
                 are therefore the only change at these sites; wait_for_predicate also carries
-                WI-15's five C3-12 collection-failure raises (S1D2-S14-R1), reversed with them.
+                WI-15's five C3-12 collection-failure raises (S1D2-S14-R1), reversed with them, and
+                Phase 2 pre-main repairs WI-4's three edits (REQ-PMR-33), reversed first.
   V  VERDICT    the live run_ping_test and run_tcp_test, executed from their source text in the
                 engine's namespace against a mock runtime, for every probe outcome x expect:
                 each verdict, error text and `read_unusable` evidence key is as ruled
@@ -38,8 +39,17 @@ Legs:
                 route_advertised_to wait from a vantage whose provider does not declare the kind
                 (nft-fw), through the live _evaluate_invariant_attempt, fails under expect: pass and
                 under expect: fail: the wait raises "collection failed", which the scenario runner
-                records as a failed step. With the read flag's decision bypassed in those two
-                branches, expect: fail passes: the rows can fail.
+                records as a failed step. bgp_session_up fails at its first read; route_advertised_to
+                polls to its timeout first (REQ-PMR-33): core cannot tell a refusal from a silent read.
+                With the read flag's decision bypassed in those two branches, expect: fail passes:
+                the rows can fail.
+                No-answer rows (Phase 2 pre-main repairs WI-4, REQ-PMR-33, PO-15): with core's read
+                scripted, a route_advertised_to wait polls through reads with no answer at the step's
+                interval, is judged from an answer, and fails under both expects when the last read gave
+                none, an earlier "not there" or a found route in a failed read's output included; the
+                reason then names the neighbour (WI-6, REQ-PMR-35). The
+                control: each of the other six read-backed types ends at its first such read. The
+                providers' own reads are in tests/unusable_read_sweep_proof.py, leg POLL.
                 V and W also check every reason text as ruled (D3 as amended by (a)): the
                 last non-empty stderr line is quoted, not the first, so a sonic-vm guest's ssh
                 transport lines (written before the command's own) are never quoted as the cause.
@@ -709,6 +719,149 @@ WI12_EDITS = {
 for _n, _p in WI12_EDITS.items():
     WI13_EDITS[_n] = _p + WI13_EDITS[_n]
 
+# Phase 2 pre-main repairs WI-4 (REQ-PMR-33, B14, B15; ruling 22): a route_advertised_to wait polls through a read with
+# no answer. As (bad7b98 text, WI-4 text) pairs at the engine's own indentation, reversed first, so OLD, PRE16 and every
+# oracle above are the forms they were before WI-4.
+PMR4_EDITS = {
+    "wait_for_predicate": [
+        (r'''        _wf_egress = [None]
+
+''',
+         r'''        _wf_egress = [None]
+        # Phase 2 pre-main repairs WI-4 (REQ-PMR-33, B14, B15): route_advertised_to keeps the reason why its last read
+        # gave no answer, for the end of the window.
+        _wf_no_answer = [None]
+
+'''),
+        (r'''                # S1D2-S9-R1 to -R3 (WI-15, F-S1D2-C3-12; rulings note 4 ruling 3): a read that produced no
+                # answer fails the step whatever expect says, as route_present's does.
+                _unusable = _read_unusable(vtysh_ok, evidence)
+                if _unusable is not None:
+                    raise RuntimeError(f"wait_for route_advertised_to: collection failed on '{node_s}': {_unusable}")
+                last_cp = None
+                last_obs = "pass" if predicate_ok else "fail"
+''',
+         r'''                # S1D2-S9-R1 to -R3 (WI-15): a read that produced no answer is no verdict on the network. REQ-PMR-33
+                # (B14): for this type it is "not yet", so the wait polls on; if the last read gave none, the step
+                # fails at the end of the window, whatever expect says.
+                _wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)
+                last_cp = None
+                last_obs = "pass" if predicate_ok and _wf_no_answer[0] is None else "fail"
+'''),
+        (r'''            raise ValueError(f"wait_for {wtype}: probe unusable: {_wf_egress[0]}")
+''',
+         r'''            raise ValueError(f"wait_for {wtype}: probe unusable: {_wf_egress[0]}")
+        if not ok and _wf_no_answer[0] is not None:
+            raise RuntimeError(f"wait_for {wtype}: collection failed on '{str(src).strip()}': {_wf_no_answer[0]}")
+'''),
+    ],
+}
+for _n, _p in PMR4_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
+# Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, U-14; ruling 22): that wait asks for every declared address of the peer, and
+# its reason names the neighbour. As (bbb0e8b text, WI-6 text) pairs, reversed next.
+PMR6_EDITS = {
+    "wait_for_predicate": [
+        (r'''                # Resolve peer-IP from topology links (TEST-path-equivalent policy).
+                node_s = str(src).strip()
+                peer_s = peer.strip()
+                peer_ips: list = []
+                for link in (topo.get("links") or []):
+                    endpoints = list(link.get("endpoints") or [])
+                    if len(endpoints) != 2:
+                        continue
+                    try:
+                        a_node, _ = str(endpoints[0]).split(":", 1)
+                        b_node, _ = str(endpoints[1]).split(":", 1)
+                    except Exception:
+                        continue
+                    ips = list(link.get("ipv4") or [])
+                    if len(ips) != 2:
+                        continue
+                    if a_node == node_s and b_node == peer_s:
+                        try:
+                            peer_ips.append(str(ipaddress.ip_interface(ips[1]).ip))
+                        except Exception:
+                            continue
+                    elif b_node == node_s and a_node == peer_s:
+                        try:
+                            peer_ips.append(str(ipaddress.ip_interface(ips[0]).ip))
+                        except Exception:
+                            continue
+                peer_ips = sorted(set(peer_ips))
+''',
+         r'''                # The peer's declared addresses, as in the test form (REQ-PMR-35; B20).
+                node_s = str(src).strip()
+                peer_s = peer.strip()
+                peer_ips = _peer_declared_ips(topo, node_s, peer_s)
+'''),
+        (r'''                    "node": node_s,
+                    "_peer_ip": peer_ips[0],
+''',
+         r'''                    "node": node_s,
+                    "_peer_ips": peer_ips,
+                    "_peer_ip": peer_ips[0],
+'''),
+        (r'''                # fails at the end of the window, whatever expect says.
+                _wf_no_answer[0] = _read_unusable(vtysh_ok, evidence)
+''',
+         r'''                # fails at the end of the window, whatever expect says. The reason begins with the neighbour whose read left
+                # the step without an answer, as in the test form.
+                _why = _read_unusable(vtysh_ok, evidence)
+                _wf_no_answer[0] = None if _why is None else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
+'''),
+    ],
+}
+for _n, _p in PMR6_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
+# Phase 2 pre-main repairs WI-7 (REQ-PMR-38, B23, B24, U-14; ruling 22; PMR-S4-R2): that wait hands over the peer and whether it is
+# a must-not, and its reason names the read that decided. As (118809f text, WI-7 text) pairs, reversed first of all.
+PMR7_EDITS = {
+    "wait_for_predicate": [
+        (r'''                    "node": node_s,
+                    "_peer_ips": peer_ips,
+                    "_peer_ip": peer_ips[0],
+                    "_norm_prefix": norm_prefix,
+''',
+         r'''                    "node": node_s,
+                    "peer": peer_s,
+                    "_peer_ips": peer_ips,
+                    "_decided_by": f"neighbor {peer_ips[0]}",
+                    "_norm_prefix": norm_prefix,
+                    "_must_not": expected == "fail",  # LD-H, as in the test form
+'''),
+        (r'''The reason begins with the neighbour whose read left
+                # the step without an answer, as in the test form.
+''',
+         r'''The reason begins with the read that left the step
+                # without an answer, as in the test form.
+'''),
+        (r''' else f"neighbor {t_for_helper['_peer_ip']}: {_why}"
+''',
+         r''' else f"{t_for_helper['_decided_by']}: {_why}"
+'''),
+    ],
+}
+for _n, _p in PMR7_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
+# Phase 2 pre-main repairs WI-8 (REQ-PMR-14, B26, B27; ruling 22): the evpn_bgp_session_up wait says whether it is a must-not.
+# As a (c85d579 text, WI-8 text) pair, reversed first of all.
+PMR8_EDITS = {
+    "wait_for_predicate": [
+        (r'''                    raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
+                t_for_helper = {"peer": peer.strip()}
+''',
+         r'''                    raise ValueError("wait_for evpn_bgp_session_up: requires peer as a node name")
+                t_for_helper = {"peer": peer.strip(), "_must_not": expected == "fail"}  # B27, as in the test form
+'''),
+    ],
+}
+for _n, _p in PMR8_EDITS.items():
+    WI13_EDITS[_n] = _p + WI13_EDITS[_n]
+
 ENG_SRC = open(os.path.join(_SRC, "cassian_engine.py"), encoding="utf-8").read()
 _LINES = ENG_SRC.splitlines(keepends=True)
 _FN = {n.name: n for n in ast.walk(ast.parse(ENG_SRC)) if isinstance(n, ast.FunctionDef)}
@@ -730,12 +883,13 @@ def _leg_o():
         for _k, (_before, _after) in enumerate(_pairs):
             _ok = _ok and _old.count(_after) == 1
             _old = _old.replace(_after, _before, 1)
-            if _k + 1 == len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
+            if _k + 1 == len(PMR8_EDITS.get(_name, ())) + len(PMR7_EDITS.get(_name, ())) + len(PMR6_EDITS.get(_name, ())) + len(PMR4_EDITS.get(_name, ())) + len(WI12_EDITS.get(_name, ())) + len(B06_EDITS.get(_name, ())) + len(WI16_EDITS.get(_name, ())):
                 PRE16[_name] = textwrap.dedent(_old)
         LIVE[_name] = textwrap.dedent(_live)
         OLD[_name] = textwrap.dedent(_old)
         check("O %s is the 02669cd extraction with exactly the WI-13 edits (and WI-15's wait_for raises, "
-              "WI-16's through-the-lab check, the 4.5-e base's B06 and §4.5-g WI-12's guest probe, PO-18 a) "
+              "WI-16's through-the-lab check, the 4.5-e base's B06, §4.5-g WI-12's guest probe, PO-18 a, and Phase 2 "
+              "pre-main repairs WI-4's, WI-6's, WI-7's and WI-8's wait) "
               "applied (sha256 pinned)" % _name,
               _ok and sha(OLD[_name]) == ORACLE_SHA256[_name], sha(OLD[_name]))
 
@@ -932,11 +1086,12 @@ TOPO_FW = {"nodes": [{"name": "fw", "type": "nft-fw"}, {"name": "r2", "type": "f
            "links": [{"endpoints": ["fw:eth1", "r2:eth1"], "ipv4": ["10.0.0.1/30", "10.0.0.2/30"]}]}
 
 
-def run_wait_undeclared(text, kind, expect):
-    """The wait through the live _evaluate_invariant_attempt and the real provider registry, from fw."""
+def run_wait_undeclared(text, kind, expect, tries=None):
+    """The wait through the live _evaluate_invariant_attempt and the real provider registry, from fw. `tries` gets one
+    entry for each attempt."""
     ns = ns_with(text, MockRT((0, "", "")), {})
     ns["topo"] = TOPO_FW
-    ns["retry_until"] = E.retry_until
+    ns["retry_until"] = lambda to, iv, fn: E.retry_until(to, iv, lambda: ((tries if tries is not None else []).append(1), fn())[1])
     exec(compile(textwrap.dedent(raw("_evaluate_invariant_attempt")), "<probe_unusable_verdict_proof:EIA>", "exec"), ns)
     wf = {"type": kind, "from": "fw", "expect": expect, "timeout": 1, "interval_s": 0.05,
           **({"dst": "10.0.0.2"} if kind == "bgp_session_up" else {"peer": "r2", "prefix": "192.0.2.0/24"})}
@@ -950,12 +1105,58 @@ def run_wait_undeclared(text, kind, expect):
 def bypass_read_flag(text, kind):
     """The live form with the read flag's decision removed in `kind`'s branch only, or None when the line is
     not found exactly once."""
+    if kind == "route_advertised_to":  # REQ-PMR-33: its raise is at the end of the window, not in the branch
+        at = "_why = _read_unusable(vtysh_ok, evidence)"
+        return text.replace(at, "_why = None") if text.count(at) == 1 else None
     lines = text.splitlines(keepends=True)
     hits = [i for i, ln in enumerate(lines) if ('raise RuntimeError(f"wait_for %s: collection failed' % kind) in ln]
     if len(hits) != 1 or "_unusable = _read_unusable(vtysh_ok, evidence)" not in lines[hits[0] - 2]:
         return None
     lines[hits[0] - 2] = lines[hits[0] - 2].replace("_read_unusable(vtysh_ok, evidence)", "None")
     return "".join(lines)
+
+
+NO, YES, NOT = (False, False), (True, True), (True, False)  # (the read answered, the route is there)
+WAIT_ARGS = {"route_prefix": {"src": "n1", "prefix": "192.0.2.0/24"}, "bgp_session_up": {"dst": "10.0.0.2"},
+             "route_present": {"prefix": "192.0.2.0/24"}, "route_advertised_to": {"peer": "n2", "prefix": "192.0.2.0/24"},
+             "evpn_bgp_session_up": {"peer": "n2"}, "evpn_vni_route_present": {"vni": 100},
+             "evpn_mac_route_present": {"mac": "00:11:22:33:44:55", "vni": 100}}
+
+
+def run_wait_scripted(kind, expect, reads, text=None):
+    """(outcome, error text, attempts, pauses) of the live wait over scripted reads, six attempts at the most, without a
+    clock. The last of `reads` repeats."""
+    ns, seen, naps = ns_with(text or LIVE["wait_for_predicate"], MockRT((0, "", "")), {}), [], []
+
+    def read():
+        seen.append(reads[min(len(seen), len(reads) - 1)])
+        return seen[-1]
+
+    def steps(_timeout, interval, fn):
+        for k in range(6):
+            if k:
+                naps.append(interval)
+            ok, val = fn()
+            if ok:
+                break
+        return ok, val, k + 1, 0
+
+    def evaluate(**_kw):
+        ok, there = read()
+        return ok, there, {}, {"cmd": "vtysh", "rc": 0 if ok else 1, "parse_error": "" if ok else "HS-7: no answer"}
+
+    def collect(*_a, **_k):
+        ok, there = read()
+        return E.Observation(kind="route_prefix", data={"routes": [1] if there else []},
+                             evidence={"cmd": "vtysh", "rc": 0, "parse_error": "" if ok else "HS-7: no answer", "probe_ok": ok})
+
+    ns.update(retry_until=steps, _evaluate_invariant_attempt=evaluate, _nos_collect=collect, _nos_ntype=lambda _t, _n: "frr")
+    try:
+        res = ns["wait_for_predicate"]({"type": kind, "from": "n1", "expect": expect, "timeout": 5, "interval_s": 0.7,
+                                        **WAIT_ARGS[kind]})
+    except Exception as exc:  # noqa: BLE001 -- the scenario runner records a raised wait as a failed step
+        return type(exc).__name__, str(exc), len(seen), naps
+    return res[5], "", len(seen), naps
 
 
 # ------------------------------------------------------------------- V: verdicts and texts
@@ -1012,12 +1213,15 @@ def _leg_w():
     _bypassed = {kind: bypass_read_flag(LIVE["wait_for_predicate"], kind) for kind in UNDECLARED_KINDS}
     for kind in UNDECLARED_KINDS:
         for expect in ("pass", "fail"):
-            got = run_wait_undeclared(LIVE["wait_for_predicate"], kind, expect)
+            tries = []
+            got = run_wait_undeclared(LIVE["wait_for_predicate"], kind, expect, tries)
             ok = (got[0] == "raise" and got[1] == "RuntimeError"
+                  and (len(tries) > 1 if kind == "route_advertised_to" else len(tries) == 1)
                   and got[2].startswith("wait_for %s: collection failed on 'fw': " % kind)
                   and "nft-fw" in got[2])
-            check("W wait_for %-20s from an nft-fw vantage (kind not declared) expect %-4s -> the step fails "
-                  "(BL-P2-4.5c-218)" % (kind, expect), ok, repr(got))
+            check("W wait_for %-20s from an nft-fw vantage (kind not declared) expect %-4s -> the step fails, %s "
+                  "(BL-P2-4.5c-218)" % (kind, expect, "at its timeout" if kind == "route_advertised_to" else "at its first read"),
+                  ok, "%r after %d" % (got, len(tries)))
         _nv = _bypassed[kind] is not None and run_wait_undeclared(_bypassed[kind], kind, "fail") == ("returned", "pass")
         if _nv:
             print("MUTATION-FAIL: wait_for %s read flag bypassed -> expect: fail passes on an undeclared kind" % kind)
@@ -1026,6 +1230,30 @@ def _leg_w():
 
 
 leg("W", _leg_w)
+
+
+def _leg_w_no_answer():
+    """PO-15 (REQ-PMR-33): (the reads, what expect: pass gives, what expect: fail gives, attempts)."""
+    text = "wait_for %s: collection failed on 'n1': HS-7: no answer"
+    raised = ("RuntimeError", (text % "route_advertised_to").replace("HS-7", "neighbor 10.0.0.2: HS-7"))  # WI-6, U-14
+    for label, reads, on_pass, on_fail, tries in (
+            ("no answer, then the route is there", [NO, NO, YES], ("pass", ""), ("fail", ""), 3),
+            ("no answer, then the route is not there", [NO, NO, NOT], ("fail", ""), ("pass", ""), 6),
+            ("no answer to the end", [NO], raised, raised, 6),
+            ("the route is not there, then no answer to the end", [NOT, NOT, NO], raised, raised, 6),
+            ("the route is not there, no answer, not there", [NOT, NO, NOT], ("fail", ""), ("pass", ""), 6),
+            ("a failed read whose output holds the route, to the end", [(False, True)], raised, raised, 6)):
+        for expect, want in (("pass", on_pass), ("fail", on_fail)):
+            got = run_wait_scripted("route_advertised_to", expect, reads)
+            check("W wait_for route_advertised_to expect %-4s, %s -> %s after %d reads (REQ-PMR-33, PO-15)"
+                  % (expect, label, want[0], tries), got == want + (tries, [0.7] * (tries - 1)), repr(got))
+    for kind in sorted(set(WAIT_ARGS) - {"route_advertised_to"}):
+        got = [run_wait_scripted(kind, expect, [NO, NO, YES]) for expect in ("pass", "fail")]
+        check("W control: wait_for %s ends at its first read with no answer, under both expects (PB-7)" % kind,
+              got == [("RuntimeError", text % kind, 1, [])] * 2, repr(got))
+
+
+leg("W no answer", _leg_w_no_answer)
 
 
 # ------------------------------------------------------------------- D: detection

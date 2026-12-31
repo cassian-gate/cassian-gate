@@ -639,7 +639,22 @@ try:
     # Re-baselined by §4.5-g WI-16 (amendment 03; REQ-45G-40, -59 and -61; PBE-1b-10, 2026-12-24): the oracle now also
     # carries the refusal of an IPv6 prefix on the six IPv4 BGP read types, before any read, and the failed route
     # check's `routes`, which hold the prefix exactly when it was found; nothing else in the function changed.
-    RIT_ORACLE_SHA256 = "d406c1e1fa2017b3f9b8efb700622f4608e23e3c64af6837503aa2d94f4ee1a7"
+    # Re-baselined by Phase 2 pre-main repairs WI-3 (REQ-PMR-11, PBE-1b-10, ruling 22, 2026-12-28): the oracle no longer carries
+    # the two blocks that stopped the run for route_advertised_to / route_not_advertised_to; the collection-failure
+    # record after them takes their cases, names the neighbour, and keeps exit 2 for a kind the node's provider does
+    # not declare. Nothing else in the function changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35 to -37, PBE-1b-10, ruling 22, 2026-12-28): the peer's addresses
+    # come from _peer_declared_ips, in place of this function's own walk over the links; the reason names the neighbour
+    # whose read decided; and the evidence holds `reads`, with `prefixes` of the read that decided. Nothing else changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-7 (REQ-PMR-38, PBE-1b-10, ruling 22, PMR-S4-R1, -R2, 2026-12-29): the evaluator
+    # is told whether the check is a must-not; the reason names the read that decided, the session list too; the evidence
+    # holds `sessions` where that list was read; and an address of no node that failed a must-not is in the error and in
+    # the payload, whose advertised_routes then leaves the route out. Nothing else in the function changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-8 (REQ-PMR-13, -14, PBE-1b-10, ruling 22, PMR-S4-R1, -R2, 2026-12-29): in the EVPN
+    # session branch the evaluator is told whether the check is a must-not, a failed must-not's payload shows the session
+    # that is up, and an address of no node is in the error and the payload; the advertised-routes branch hands its type to
+    # the shared text. Nothing else in the function changed.
+    RIT_ORACLE_SHA256 = "2332c194092704c53c80fa480bf63a2e17142397229cdd680a96328206e3bef0"
     # Re-baselined by Stage-1 gap item (d)(2) WI-13 (founder ruling D5, 2026-10-27): the oracle
     # is now the f015801 extraction plus WI-13's probe guards in the ping and tcp branches. HS-7
     # (tests/probe_unusable_verdict_proof.py) pins those branches' pre-WI-13 form to 02669cd.
@@ -648,7 +663,16 @@ try:
     # Re-baselined by Stage-1 gap item (d)(2) WI-16 (S1D2-S25-R1, -R2, -R4, 2026-11-07): the oracle now also
     # carries the ping and tcp branches' through-the-lab check under expect: pass and its end-of-window raise.
     # Re-baselined by §4.5-g WI-12 (45G-S9-R2, DC §14 item 8, 2026-12-20): now also the tcp branch's guest probe (REQ-45G-45).
-    WFP_ORACLE_SHA256 = "d4ae650721e1e4f62a5ddcb78a2db7afcf523e941375ac6be5215ea0d01b9d21"
+    # Re-baselined by Phase 2 pre-main repairs WI-4 (REQ-PMR-33, PBE-1b-10, ruling 22, 2026-12-28): the oracle now also
+    # carries the route_advertised_to wait's three edits: it keeps its last read's reason, a read with no answer is "not
+    # yet" and no longer raises, and the raise is at the end of the window. Nothing else in the function changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-6 (REQ-PMR-35, B20, PBE-1b-10, ruling 22, 2026-12-28): that wait takes the peer's
+    # addresses from _peer_declared_ips, and its reason names the neighbour. Nothing else in the function changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-7 (REQ-PMR-38, B24, PBE-1b-10, ruling 22, PMR-S4-R2, 2026-12-29): that wait hands
+    # over the peer and whether it is a must-not, and its reason names the read that decided. Nothing else changed.
+    # Re-baselined by Phase 2 pre-main repairs WI-8 (REQ-PMR-14, B26, PBE-1b-10, ruling 22, 2026-12-29): the evpn_bgp_session_up wait
+    # says whether it is a must-not. Nothing else in the function changed.
+    WFP_ORACLE_SHA256 = "c75e1363c0059d6da5febfd21364c9f92a506fe543de10d1949bf7fa593c1790"
     GUARD_RIT = '''\
         # Q20-3 (founder ruling (i) of 2026-10-02, an SP #1 bounded-scope amendment;
         # finding F-S20-1): a read the provider cannot vouch for (probe_ok False)

@@ -939,6 +939,10 @@ def _reconcile_bgp(rt: "Runtime", lab: str, node: str) -> None:
 # the equality instead.
 _ROUTING_DAEMON_WAIT_S = 30
 
+# Phase 2 pre-main repairs (REQ-PMR-8, -9; LD-N; DS-2): the bound of the wait for `bgpd`, its own. The longest wait a
+# lab has seen for an answer is 3.7 s after `up` returned, on a preconfigured node (the item's lab probe record 01).
+_BGPD_WAIT_S = 30
+
 
 def _declared_connected_prefixes(overlay: "Mapping[str, Any] | None") -> "list[str]":
     """The connected prefixes an applied overlay declares (S37-R9; BL-P2-4.5c-236).
@@ -1007,15 +1011,16 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
 
     COVERAGE LIMITS (PBE-P2-8), stated rather than implied:
       1. The read proves zebra answers and carries the declared connected
-         prefixes. It does not prove staticd or bgpd do; bgpd's readiness for
-         declared peers stays `convergence_wait`'s, and routes learned from a
-         peer are not waited for.
+         prefixes. It does not prove staticd or bgpd do: `_await_bgpd` follows
+         it on a node on which BGP is declared (REQ-PMR-8). The declared peers'
+         sessions stay `convergence_wait`'s, and routes learned from a peer are
+         not waited for.
       2. The daemons' gap was measured once, between 0 and 15 s; the declared
          prefixes' gap is measured by the S37-R10 pre-run. The 30 s bound is
          the precheck's, not a measured distribution.
-      3. Generated mode only. `_provision_preconfigured` applies with
-         `config reload`, which also restarts bgp; that path is unmeasured
-         and carries no wait.
+      3. Not made by `_provision_preconfigured`, which applies with `config
+         reload`: that also restarts bgp, and the path's own wait is
+         `_await_bgpd`, where BGP is declared (REQ-PMR-8).
     """
     want = sorted(set(expected or ()))
     deadline = time.time() + max(int(timeout), 0)
@@ -1064,6 +1069,80 @@ def _await_routing_daemon(rt: "Runtime", lab: str, node: str,
         t.get("required") or (
             "report this with the guest's `systemctl status bgp` and `docker ps -a` "
             "output"),
+    )
+
+
+def _bgp_declared(node_d: dict, *config_dbs: "Any") -> bool:
+    """Whether BGP is declared on the node (LD-M; REQ-PMR-8, -9). Any of these declares it:
+
+    - the node's topology entry has a `bgp` mapping, in either `sonic_mode`;
+    - the node is a participant of `fabric.evpn`: the engine handed it its session-set peers;
+    - one of `config_dbs`, the operator's own files, has an entry in `BGP_NEIGHBOR`: the `config_db.json` a preconfigured
+      node was given, and, after a candidate apply, the candidate.
+
+    No device is asked: the image has BGP neighbours of its own, which nobody declared."""
+    if isinstance(node_d.get("bgp"), dict) or _EVPN_SESSION_PEERS_KEY in node_d:
+        return True
+    tables = [doc.get("BGP_NEIGHBOR") for doc in config_dbs if isinstance(doc, dict)]
+    return any(isinstance(table, dict) and table for table in tables)
+
+
+def _given_config_db(node_d: dict) -> "Any":
+    """The `config_db.json` a preconfigured node was given; None on a generated node. None too if the file has gone or
+    does not parse since `up` read it: it then declares nothing here, and the topology and the candidate still can."""
+    if str(node_d.get("sonic_mode") or "generated") != "preconfigured":
+        return None
+    try:
+        with open(str(node_d.get("sonic_config_db") or ""), encoding="utf-8") as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return None
+
+
+def _await_bgpd(rt: "Runtime", lab: str, node: str, timeout: int = _BGPD_WAIT_S, after: str = "`up`") -> None:
+    """Bounded wait until the guest's `bgpd` answers one read (REQ-PMR-8, -9; B08 to B10; row BL-P2-4.5c-320).
+
+    WHY THIS EXISTS. Neither `systemctl restart bgp` nor `config reload` waits for `bgpd`, and the routing table can
+    answer before it does: in one generated boot of ten the first BGP read after `up` found `bgpd` not running, in the
+    same quarter of a second in which the table was served; on a preconfigured node every boot was so (lab probe record
+    01 §4.1). A test that reads BGP straight after `up` then read a daemon that was not answering.
+
+    PREDICATE: `_BGP_SUMMARY_ARGV`, the read of the convergence precheck and of the BGP kinds (PBE-P2-6), exits 0 and
+    prints a JSON object. `{}` is one: `bgpd` answers so before it has its neighbours (LD-O). Neither neighbours nor
+    `Established` are waited for. Any other exit, empty output, output that is not JSON, and JSON that is no object are
+    NOT-YET.
+
+    BOUND: `timeout` seconds (`_BGPD_WAIT_S`), polled every `_CONVERGENCE_POLL_INTERVAL_S`; at least one read is made.
+    At the bound the failure names the node, the daemon and the last result (U-7). `after` names what was waited after:
+    `up`, or a candidate apply. The callers ask `_bgp_declared` first, so a node that declares no BGP is not read (PB-4).
+
+    COVERAGE LIMIT (PBE-P2-8): an answer shows that `bgpd` answers, not that it has the declared neighbours. A read of
+    advertised routes in that moment can still find no list."""
+    deadline = time.time() + max(int(timeout), 0)
+    while True:
+        rc, out = _sonic_read(rt, lab, node, _BGP_SUMMARY_ARGV)
+        if rc != 0:
+            last = f"BGP summary read failed (rc {rc})"
+        elif not out.strip():
+            last = "empty BGP summary read"
+        else:
+            try:
+                if isinstance(json.loads(out), dict):
+                    return
+                last = "BGP summary read is no JSON object"
+            except ValueError:
+                last = "BGP summary read is not JSON"
+        if time.time() >= deadline:
+            break
+        time.sleep(_CONVERGENCE_POLL_INTERVAL_S)
+    _fail(
+        f"SONiC BGP daemon did not answer after {after}",
+        node,
+        f"`{shlex.join(_BGP_SUMMARY_ARGV)}` gave no answer from bgpd within {max(int(timeout), 0)}s; last result: {last}",
+        "BGP is declared on this node, and bgpd did not answer, so a BGP or route test on it would read a daemon that is "
+        "not answering",
+        "report this with the guest's `systemctl status bgp` and `docker ps -a` output, then run `cassian up "
+        "<topology.yaml> --reconfigure` again",
     )
 
 
@@ -1596,6 +1675,11 @@ def _provision_preconfigured(rt: "Runtime", lab: str, node: str,
 
     _verify_preconfigured_applied(rt, lab, node, declared)
 
+    # REQ-PMR-8 (B08): the reload restarted `bgpd` too. After the read-back, so that a file that was not applied is
+    # reported as before.
+    if _bgp_declared(node_d, declared):
+        _await_bgpd(rt, lab, node)
+
     return {"config_db.json": declared}
 
 
@@ -2034,6 +2118,11 @@ def provision(rt: "Runtime", lab: str, node: str, node_d: dict,
     _await_routing_daemon(rt, lab, node,
                           expected=_declared_connected_prefixes(overlay))
 
+    # REQ-PMR-8 (B08; BL-P2-4.5c-320): the routing table can answer before `bgpd` does. Where BGP is declared, wait,
+    # bounded, until `bgpd` has answered too; no other node gets a read.
+    if _bgp_declared(node_d):
+        _await_bgpd(rt, lab, node)
+
     # §4.5-e addendum 01, rule B21 (REQ-45E-65 to -71; 45E-S11-R1 to -R3): an EVPN participant's mapping holds the
     # fragment's entry (rule B20). Wait until bgpd holds a neighbour for each of the node's session-set peers, which
     # the engine handed it (rule B18; 45E-S24-R1 to -R4), push the fragment, read it back once, and wait for those
@@ -2426,8 +2515,8 @@ def _sonic_collect_bgp_as_path(rt, lab, node, req: "ObservationRequest") -> "Obs
 # `advertisedRoutes`: that, like any other shape, is a COLLECTION FAILURE --
 # `evidence["parse_error"]` named, the advertised set empty -- and never an
 # empty advertised set, which would let route_not_advertised_to pass against a
-# neighbour that does not exist (session-14 rulings note §3). Core turns a
-# parse_error with an empty set into its existing deterministic failure.
+# neighbour that does not exist (session-14 rulings note §3). The reader says so
+# itself: `probe_ok` False, and `list_state` for what it got (REQ-PMR-10, -12).
 #
 # Capability tokens for these two kinds are declared IMPL in
 # _SONIC_CAPABILITIES since H1-b2 script 2 (founder ruling 1 of 2026-09-29).
@@ -2440,45 +2529,90 @@ def _advertised_argv(peer_ip: str) -> tuple:
     return ("vtysh", "-c", f"show ip bgp neighbor {peer_ip} advertised-routes json")
 
 
-def _advertised_prefixes(raw: str) -> "tuple[list, str]":
-    """(sorted advertised prefixes, parse_error) from one advertised-routes read."""
+def _advertised_reply(rc, out) -> "tuple[str, list, str]":
+    """(list_state, sorted prefixes, parse_error) of one advertised-routes read (Phase 2 pre-main repairs WI-3; REQ-PMR-10,
+    -12; ruling 26). `list`: a JSON object under `advertisedRoutes`, an empty one included, whose every key is a prefix.
+    `no-list`: a JSON object without one, as for a neighbour the daemon cannot speak for; its `warning` goes into the
+    reason. `failed`: every other reply. Only `list` is an answer. The other provider's reader holds this same text."""
+    if rc != 0:
+        return "failed", [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return "failed", [], "vtysh printed nothing"
     try:
-        doc = json.loads((raw or "").strip() or "{}")
+        doc = json.loads(text)
+    except Exception:
+        return "failed", [], "vtysh output not parseable as JSON"
+    if not isinstance(doc, dict):
+        return "failed", [], "vtysh output is not a JSON object"
+    routes = doc.get("advertisedRoutes")
+    if not isinstance(routes, dict):
+        warning = str(doc.get("warning") or "").strip()
+        return "no-list", [], ("advertisedRoutes not present in advertised-routes json"
+                               + (f" (device warning: {warning})" if warning else ""))
+    for key in sorted(routes):
+        if not _normalize_prefix(key):
+            return "failed", [], f"advertised route key is not an IPv4 prefix: {key!r}"
+    return "list", sorted({_normalize_prefix(key) for key in routes}), ""
+
+
+def _established_sessions(rc, out) -> "tuple[list, str]":
+    """(sorted keys, parse_error) of the Established sessions in one `show bgp summary json` read: those of the IPv4 unicast
+    family's own list (Phase 2 pre-main repairs WI-7; REQ-PMR-38; B23, B24; change 5, ruling 32). A key is a neighbour's
+    address, or an interface name. A JSON object without that family is an answer: no such session. With a parse_error the
+    read gave no answer. The other provider's reader holds this same text.
+
+    COVERAGE LIMIT (PBE-P2-8): the family is read under `ipv4Unicast`, where FRR 8.4, 8.5.4 (sonic-vm:202405) and 10.7.1 print
+    it. Its list must be a `peers` object whose every entry has a `state`; any other form is no answer."""
+    if rc != 0:
+        return [], f"vtysh exited {rc}"
+    text = str(out or "").strip()
+    if not text:
+        return [], "vtysh printed nothing"
+    try:
+        doc = json.loads(text)
     except Exception:
         return [], "vtysh output not parseable as JSON"
-    routes = doc.get("advertisedRoutes") if isinstance(doc, dict) else None
-    if not isinstance(routes, dict):
-        warning = doc.get("warning") if isinstance(doc, dict) else None
-        if isinstance(warning, str) and warning.strip():
-            return [], ("advertisedRoutes not present in advertised-routes json "
-                        f"(device warning: {warning.strip()})")
-        return [], "advertisedRoutes not present in advertised-routes json"
-    found = set()
-    for key in routes:
-        norm = _normalize_prefix(str(key))
-        if not norm:
-            return [], "advertised route key is not an IPv4 prefix"
-        found.add(norm)
-    return sorted(found), ""
+    if not isinstance(doc, dict):
+        return [], "vtysh output is not a JSON object"
+    if "ipv4Unicast" not in doc:
+        return [], ""
+    family = doc["ipv4Unicast"]
+    peers = family.get("peers") if isinstance(family, dict) else None
+    if not isinstance(peers, dict):
+        return [], "the IPv4 unicast family of the BGP summary has no list of peers"
+    for key in sorted(peers):
+        if not isinstance(peers[key], dict) or not isinstance(peers[key].get("state"), str):
+            return [], f"the BGP summary gives no state for the peer {key!r}"
+    return sorted(key for key in peers if peers[key]["state"].strip().lower() == "established"), ""
 
 
 def _sonic_collect_advertised_routes(rt, lab, node, req: "ObservationRequest") -> "Observation":
-    """REQ-45D-13 / REQ-45D-14: the prefixes advertised to one neighbour."""
+    """REQ-45D-13 / REQ-45D-14: the prefixes advertised to one neighbour.
+
+    With `sessions` in the request, which core puts there for a must-not only (LD-I), the read is the node's session list
+    and not a neighbour's advertised routes."""
+    if req.params.get("sessions"):
+        rc, out = _sonic_read(rt, lab, node, _BGP_SUMMARY_ARGV)
+        established, parse_error = _established_sessions(rc, out)
+        return Observation(
+            kind=req.kind,
+            data={"established": established},
+            evidence={"cmd": "vtysh -c 'show bgp summary json'", "rc": rc, "parse_error": parse_error,
+                      "probe_ok": not parse_error},
+        )
     peer_ip = str(req.params.get("peer_ip") or "").strip()
     prefix = str(req.params.get("prefix") or "").strip()
     rc, out = _sonic_read(rt, lab, node, _advertised_argv(peer_ip))
-    probe_ok = (rc == 0)
-    advertised, parse_error = _advertised_prefixes(out)
-    # S1D2-S9-R2: output that is not JSON is no answer (probe_ok False).
-    if _output_is_not_json(out):
-        probe_ok = False
+    list_state, advertised, parse_error = _advertised_reply(rc, out)
     return Observation(
         kind=req.kind,
         data={"norm_prefix": prefix, "present": prefix in advertised, "advertised_prefixes": advertised},
         evidence=dict(
             {"cmd": f"vtysh -c 'show ip bgp neighbor {peer_ip} advertised-routes json'", "rc": rc,
              "parse_error": parse_error},
-            probe_ok=probe_ok,
+            probe_ok=(list_state == "list"),
+            list_state=list_state,
         ),
     )
 
@@ -2606,6 +2740,15 @@ def _sonic_collect_route_prefix(rt, lab, node, req: "ObservationRequest") -> "Ob
 _EVPN_SUMMARY_CMD = "vtysh -c 'show bgp l2vpn evpn summary json'"
 
 
+def _evpn_neighbor_no_answer(nbr: str, rc: "Any", printed: bool) -> str:
+    """The reason of a neighbour read that gave no answer (row 86; 45E-S14-R2): it names the read and the peer."""
+    if rc != 0:
+        return f"`vtysh` exited {rc} reading the EVPN neighbour {nbr}"
+    if not printed:
+        return f"the EVPN neighbour read for {nbr} printed nothing"
+    return f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+
+
 def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest") -> "Observation":
     """Rule B23: `evpn_bgp_session_up` on a SONiC vantage, read as FRR's handler reads it, plus the negotiated family.
 
@@ -2624,10 +2767,25 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
     failure (45E-S14-R2): `probe_ok` False, `present` False, `evidence.rc` the summary read's, the entries kept, the
     entry's `l2VpnEvpn` `no-answer` (45E-S14-R3), and a reason that names the read and the peer.
 
+    ONE NEIGHBOUR (Phase 2 pre-main repairs WI-8, REQ-PMR-14; B27; LD-K). A request with `neighbor`, an address or an
+    interface name that a summary gave, makes that one neighbour read and no other, as FRR's handler does: `present`
+    where it shows the family negotiated, `l2VpnEvpn` the value read.
+
     COVERAGE LIMIT (PBE-P2-8): the shapes are FRR 8.5.4's on sonic-vm:202405 (D26; probe record 01 §6.1, §6.3; the
     session-15 capture record §3). A read that exits 0 printing nothing is not told apart from one that printed only
     white space. A summary read that exits non-zero gives no entries, whatever it printed. STDOUT only (F-45C-C3-20).
     """
+    neighbor = str(req.params.get("neighbor") or "").strip()
+    if neighbor:
+        rc, raw = _sonic_read(rt, lab, node, tuple(_evpn_neighbor_argv(neighbor)))
+        answered = _evpn_json_answer(rc, raw) is not None
+        value = _evpn_capability_value(raw, neighbor) if answered else _EVPN_NO_ANSWER
+        return Observation(
+            kind=req.kind,
+            data={"neighbor": neighbor, "present": value == _EVPN_NEGOTIATED, "l2VpnEvpn": value},
+            evidence={"cmd": f"vtysh -c 'show bgp neighbors {neighbor} json'", "rc": rc, "probe_ok": answered,
+                      "parse_error": "" if answered else _evpn_neighbor_no_answer(neighbor, rc, bool((raw or "").strip()))},
+        )
     peer = str(req.params.get("peer") or "").strip()
     peer_ips = sorted({str(ip).strip() for ip in (req.params.get("peer_ips") or []) if str(ip).strip()})
     states, caps, info = _evpn_session_reads(rt, lab, node, peer_ips, peer_name=peer, detail=True)
@@ -2654,13 +2812,7 @@ def _sonic_collect_evpn_bgp_session_up(rt, lab, node, req: "ObservationRequest")
                 present = True
         entries.sort(key=lambda e: (e["neighbor"], e["peerName"], e["state"], e["node"]))
         for nbr in sorted(info["no_answer"]):
-            failed = info["no_answer"][nbr]
-            if failed["rc"] != 0:
-                parse_error = f"`vtysh` exited {failed['rc']} reading the EVPN neighbour {nbr}"
-            elif not failed["printed"]:
-                parse_error = f"the EVPN neighbour read for {nbr} printed nothing"
-            else:
-                parse_error = f"the EVPN neighbour read for {nbr} printed output that is not a JSON object"
+            parse_error = _evpn_neighbor_no_answer(nbr, **info["no_answer"][nbr])
             present = False
             break
     probe_ok = bool(info["answered"]) and not info["no_answer"]
@@ -2957,7 +3109,12 @@ def _evpn_block_found(running: str, peer_ips: "list[str] | tuple[str, ...]") -> 
     `neighbor <ip> activate` in the block, and, where the request carries a peer address, that peer's line: a
     `neighbor <ip> activate` for an address of `peer_ips`, the addresses the session check matches its peer by
     (rule B23; `cassian_nos_frr` L1124-L1126). The neighbour is taken as the guest prints it and compared as text:
-    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7)."""
+    the engine derives `peer_ips` in canonical form, as FRR prints an address (probe record 01 §7).
+
+    WHEN THE PEER'S LINE IS ASKED FOR (PMR-S5-R1, which reads REQ-45E-79 so): where `peer_ips` holds an address, which
+    `_evpn_read_back` hands over only for a peer whose EVPN session with the node the topology declares. The line may
+    stand at any of them: the peer's link addresses toward the node, or its `router_id`. With none, the block alone is
+    found. LIMIT: if a session that the topology does not declare loses its line, this does not see it."""
     block = _evpn_block_lines(running)
     if block is None or "advertise-all-vni" not in block:
         return False
@@ -3014,11 +3171,18 @@ def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest
     travels in the reason; `rc` is None, so the engine's return-code misuse check is not what reports it. An answer
     without the block gives the not-found observation with U8 as its reason (REQ-45E-79, -80).
 
+    THE PEER'S OWN LINE (PMR-S5-R1). A session check asks for it only where the topology declares an EVPN session
+    between the node and the peer, which the request says with `session_declared`; for any other peer the block alone is
+    enough. A request that does not say keeps the earlier rule: the line of an address the request carries. A request for
+    one neighbour's read carries no address of the peer, and asks for the block alone.
+
     It never pushes, restarts or waits (REQ-45E-81): a read-back that does not find the lines never re-applies them.
 
     COVERAGE LIMITS (PBE-P2-8). It sees that the lines are in the running configuration, not that FRR acted on them.
     It does not see a change that removes one peer's line and leaves the block, except the requested peer's line of
-    a session check. It does not see a loss between this read and the read it guards, within one test: with an empty
+    a session check on a session that the topology declares: if a session that it does not declare loses its line,
+    the read-back does not see it.
+    It does not see a loss between this read and the read it guards, within one test: with an empty
     JSON list the run then ends in the engine's misuse exit (exit 2, attributed to normalisation), and otherwise the
     test reads the JSON answer (S2-4); the next EVPN read reports the loss (U11). The engine never reads the text
     leg's own usability flag, so the text leg's read-back cannot fail a record by itself: for the MAC kinds the
@@ -3029,7 +3193,8 @@ def _evpn_read_back(rt: "Runtime", lab: str, node: str, req: "ObservationRequest
         return _evpn_read_back_failed(req, None, f"`vtysh` exited {rc} reading the running configuration")
     if not (running or "").strip():
         return _evpn_read_back_failed(req, 0, "the running configuration read printed nothing")
-    peer_ips = req.params.get("peer_ips") if req.kind == "evpn_bgp_session_up" else ()
+    declared = req.kind == "evpn_bgp_session_up" and req.params.get("session_declared", True)
+    peer_ips = req.params.get("peer_ips") if declared else ()
     if _evpn_block_found(running, peer_ips or ()):
         return None
     return _evpn_read_back_failed(req, 0, _EVPN_NOT_IN_RUNNING_CONFIG)
@@ -3710,7 +3875,8 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
     load`, never `-l`; the return code is recorded and decides nothing alone,
     LD-11) -> ConfigDB answering -> the routing daemons answering
     (`_await_routing_daemon`, `expected` = the candidate's declared connected
-    prefixes in generated mode, `()` in preconfigured mode) -> the read-back
+    prefixes in generated mode, `()` in preconfigured mode), and `bgpd` where
+    BGP is declared (`_await_bgpd`; REQ-PMR-9) -> the read-back
     (generated: the two clauses against the file on the guest; preconfigured:
     `_verify_preconfigured_applied`) -> (EVPN participant) the first wait with
     its shipped text, the push and the fragment's read-back -> the session step,
@@ -3816,6 +3982,12 @@ def candidate_apply(rt: "Runtime", lab: str, node: str, node_d: dict, topo: dict
         if marker in failure:
             readiness["missing_prefixes"] = failure.split(marker, 1)[1].split("\n", 1)[0].strip().split(", ")
         return not_ready(failure)
+    # REQ-PMR-9 (B09, B10): `bgpd` too, where the topology, the file `up` was given or the candidate declares BGP.
+    if _bgp_declared(node_d, doc, _given_config_db(node_d)):
+        _value, failure = _captured(_await_bgpd, rt, lab, node, after="the candidate apply")
+        if failure is not None:
+            readiness["vtysh"] = "bound"
+            return not_ready(failure)
     readiness["vtysh"] = "ok"
 
     # REQ-45F-23, -24: the read-back.

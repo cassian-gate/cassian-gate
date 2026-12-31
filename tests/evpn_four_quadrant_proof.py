@@ -22,6 +22,11 @@ FRR's real text parser, answered by a fake runtime. Quadrants, numbered as P-EXP
   Q3 expect fail, observed fail -> verdict pass, no observed_state
   Q4 expect fail, observed pass -> verdict fail, observed_state a dict of the kind's type
   FQ-SESS    evpn_bgp_session_up, the four quadrants.
+  FQ-ADDR    evpn_bgp_session_up, a failed must-not whose session is not at the first address of the peer that the read
+             lists (Phase 2 pre-main repairs WI-8; REQ-PMR-14; PO-7; PMR-S4-R2): `state` is that of the session that is
+             up, and not the idle entry's that comes before it. With the session at an address that the topology gives no
+             node, the record names that address in `error` and as `undeclared_address`, and `state` speaks of the peer.
+             The evaluator is told that a check is a must-not under expect: fail, and only there.
   FQ-PRES    evpn_mac_route_present, the four quadrants.
   FQ-ABS     evpn_mac_route_absent, the four quadrants.
   FQ-VNI     evpn_vni_route_present, the four quadrants.
@@ -115,12 +120,13 @@ class _Rt:
 
 def bind(engine_src):
     import cassian_engine
-    fn = next(n for n in ast.walk(ast.parse(engine_src))
-              if isinstance(n, ast.FunctionDef) and n.name == "run_invariant_test")
+    fn, ips = (next(n for n in ast.walk(ast.parse(engine_src)) if isinstance(n, ast.FunctionDef) and n.name == name)
+               for name in ("run_invariant_test", "_evpn_session_peer_ips"))
     body = "\n".join(ast.unparse(s) for s in fn.body)
     ns = dict(cassian_engine.__dict__)
     ns.update(time=_FakeTime, lab="fq", topo=TOPO)
     exec("def _rit(test_name, src, t, record_fn):\n" + textwrap.indent(body, "    "), ns)
+    exec(ast.unparse(ips), ns)
     return ns
 
 
@@ -153,6 +159,48 @@ def run(ns, kind, expect, present, valid=False, text=TEXT_EMPTY):
     except BaseException as exc:  # SystemExit included: an escape is red, never a pass
         verdict = "raised: %r" % (exc,)
     return verdict, rec, rt
+
+
+def addr(ns, label="FQ-ADDR"):
+    """See the header. The peer spine1 has a link with leaf2 at 172.16.0.2 and the router_id 10.255.0.1."""
+    ok, asked = True, []
+    link = {"neighbor": "172.16.0.2", "peerName": "", "state": "Idle", "node": NODE, "l2VpnEvpn": "not-read"}
+    up = {"neighbor": "192.0.2.9", "peerName": "", "state": "Established", "node": NODE, "l2VpnEvpn": "advertisedAndReceived"}
+    topo = dict(TOPO, nodes=[dict(TOPO["nodes"][0], router_id="10.255.0.1")] + TOPO["nodes"][1:],
+                links=[{"endpoints": ["leaf2:eth1", "spine1:eth1"], "ipv4": ["172.16.0.3/31", "172.16.0.2/31"]}])
+    mismatch = "evpn_bgp_session_up mismatch (expected fail, observed pass)"
+    keys = ["last_reset_reason", "peer", "source_node", "state", "type"]
+    for where, extra, state, error, more in (
+            ("another address of the peer", {}, "Established", mismatch, []),
+            ("an address of no node", {"undeclared_address": "192.0.2.9"}, "Idle",
+             mismatch + ": session up at 192.0.2.9, which the topology gives no node", ["undeclared_address"])):
+        def stub(*, inv_type, t, src, extra=extra):
+            asked.append((t["expect"], t.get("_must_not")))
+            found = [link, up] if t["expect"] == "fail" else [link]
+            state_ = dict({"peer": "spine1", "present": len(found) == 2, "neighbors": found}, **(extra if len(found) == 2 else {}))
+            return True, len(found) == 2, state_, {"cmd": "stub", "rc": 0, "parse_error": "", "neighbors": found}
+        ns["_evaluate_invariant_attempt"], ns["topo"] = stub, topo
+        got = {}
+        try:
+            for expect in ("pass", "fail"):
+                rec = got[expect] = {}
+                ns["_rit"]("fq", NODE, {"type": "evpn_bgp_session_up", "node": NODE, "peer": "spine1", "expect": expect},
+                           lambda **kw: rec.update(kw))
+        finally:
+            ns["topo"] = TOPO
+        os_ = got["fail"].get("observed_state") or {}
+        ok &= check("%s a failed must-not on a session at %s: state %s, the error%s, the payload's keys" % (
+            label, where, state, " names the address" if extra else " is the plain mismatch"),
+            got["fail"].get("verdict") == "fail" and got["fail"].get("error") == error and os_.get("state") == state
+            and sorted(os_) == sorted(keys + more) and os_.get("undeclared_address") == extra.get("undeclared_address"),
+            got["fail"])
+        ok &= check("%s the control, a must-pass on the idle session alone: state Idle, no address named (%s)" % (label, where),
+                    got["pass"].get("verdict") == "fail" and (got["pass"].get("observed_state") or {}).get("state") == "Idle"
+                    and got["pass"].get("error") == mismatch.replace("expected fail, observed pass", "expected pass, observed fail"),
+                    got["pass"])
+    ok &= check("%s the evaluator is told of a must-not under expect: fail only" % label,
+                asked == [("pass", False), ("fail", True)] * 2, asked)
+    return ok
 
 
 def _observed_inputs(kind, observed):
@@ -239,6 +287,7 @@ def main():
         engine_src = fh.read()
     ns = bind(engine_src)
     all_kinds(ns)
+    addr(ns)
     grace(ns)
     esc3(ns)
 

@@ -23,8 +23,8 @@ from cassian_runtime_container import (
     scenario_clear_fault_state,
 )
 
-# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol.
-from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection
+# LD-45C-R10 R1/R2: one bounded header-import line, one module; §4.5-g WI-14 adds the second symbol, REQ-PMR-3 the third.
+from cassian_model import nos_vm_node_refusal, nos_wait_for_bgp_rejection, refuse_noncanonical_prefix
 # §4.5-e addendum 01, rule B28 (45E-S23-R3): FRR's EVPN neighbour read, defined once in FRR's provider.
 from cassian_nos_frr import _frr_evpn_capability_value, _frr_evpn_neighbor_argv
 
@@ -1014,16 +1014,29 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
         if isinstance(n, dict) and isinstance(n.get("name"), str)
     }
 
-    def _refuse_capture_on_vm(where: str, *refs: tuple[str, str]) -> None:
-        """T-16: refuse a capture whose target names a vm-runtime node, by `node` or as either end of a link."""
-        for field, name in refs:
-            why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
-            if why is not None:
-                die(
-                    f"{where}.target: '{field}: {name}' names a node of type '{node_decl[name].get('type')}', where packet "
-                    f"capture is refused. Why: {why}. Valid: capture on a 'host' node, by 'node' and 'iface'.",
-                    code=2,
-                )
+    # REQ-PMR-19 (B36; rulings 5, 12): a capture is taken on a host, given by `node` and `iface`. The node's type decides, and
+    # its image is not looked at. A vm-runtime node keeps T-16's text, with its provider's own reason.
+    capture_valid = "Valid: capture on a 'host' node, by 'node' and 'iface'."
+
+    def _refuse_capture_on_node(where: str, field: str, name: str) -> None:
+        """U-8, the node: refuse a capture on a node that is no host."""
+        ntype = str((node_decl.get(name) or {}).get("type") or "").strip()
+        why = nos_vm_node_refusal(node_decl.get(name), "packet_capture")
+        if why is None and ntype.lower() == "host":
+            return
+        if why is None:
+            why = ("a capture needs tcpdump on the node, and Cassian Gate counts on it on 'host' nodes only, whatever image "
+                   "the node uses")
+        die(f"{where}.target: '{field}: {name}' names a node of type '{ntype}', where packet capture is refused. Why: {why}. "
+            f"{capture_valid}", code=2)
+
+    def _refuse_capture_on_link(where: str, a: str, b: str) -> None:
+        """U-8, the link form: refused on any node. An end that is a vm-runtime node is named with its own reason, as T-16 does."""
+        for field, name in (("a", a), ("b", b)):
+            if nos_vm_node_refusal(node_decl.get(name), "packet_capture") is not None:
+                _refuse_capture_on_node(where, field, name)
+        die(f"{where}.target: 'a: {a}, b: {b}' names a link, where packet capture is refused. Why: a capture runs on one node's "
+            f"interface, and a link names two. {capture_valid}", code=2)
 
     for si, sc in enumerate(scenarios, start=1):
         ctx = f"scenarios[{si}]"
@@ -1049,6 +1062,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
         if not isinstance(steps, list) or not steps:
             die(f"scenario '{sid}': 'steps' must be a non-empty list")
 
+        capture_at: int | None = None  # REQ-PMR-22 (B37): the step whose capture is still running, if one is
         for step_i, step in enumerate(steps, start=1):
             sctx = f"scenario '{sid}' step[{step_i}]"
 
@@ -1189,7 +1203,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     }
                     if node_s not in by_name:
                         die(f"{sctx}.pcap_start.target.node: unknown node '{node_s}'")
-                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("node", node_s))
+                    _refuse_capture_on_node(f"{sctx}.pcap_start", "node", node_s)
 
                     # iface must exist on that node in topo['links'] endpoints
                     links = topo.get("links", []) or []
@@ -1249,29 +1263,12 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         if not isinstance(b_if, str) or not b_if.strip():
                             die(f"{sctx}.pcap_start.target.b_if: must be a non-empty string")
 
-                    a = str(tgt.get("a") or "").strip()
-                    b = str(tgt.get("b") or "").strip()
-                    matches = _link_matches(a, b)
-                    _refuse_capture_on_vm(f"{sctx}.pcap_start", ("a", a), ("b", b))
+                    _refuse_capture_on_link(f"{sctx}.pcap_start", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                    if a_if is None and b_if is None:
-                        if len(matches) == 0:
-                            die(f"{sctx}.pcap_start.target: no declared link found between {a} and {b}")
-                        if len(matches) > 1:
-                            die(
-                                f"{sctx}.pcap_start.target: ambiguous links between {a} and {b} "
-                                f"({len(matches)} found); provide a_if/b_if"
-                            )
-                    else:
-                        a_if_s = str(a_if).strip()
-                        b_if_s = str(b_if).strip()
-                        if (a_if_s, b_if_s) not in matches:
-                            known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                            die(
-                                f"{sctx}.pcap_start.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                f"does not match any declared link between {a} and {b}. "
-                                f"Known links: {known}"
-                            )
+                if capture_at is not None:
+                    die(f"{sctx}.pcap_start: a capture is already running, started at step[{capture_at}]. Why: a scenario runs one "
+                        f"capture at a time. Valid: stop it with pcap_stop before step[{step_i}].", code=2)
+                capture_at = step_i
 
             # ---- pcap_stop ----
             if "pcap_stop" in step:
@@ -1329,7 +1326,7 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                         }
                         if node_s not in by_name:
                             die(f"{sctx}.pcap_stop.target.node: unknown node '{node_s}'")
-                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("node", node_s))
+                        _refuse_capture_on_node(f"{sctx}.pcap_stop", "node", node_s)
 
                         links = topo.get("links", []) or []
 
@@ -1386,29 +1383,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                             if not isinstance(b_if, str) or not b_if.strip():
                                 die(f"{sctx}.pcap_stop.target.b_if: must be a non-empty string")
 
-                        a = str(tgt.get("a") or "").strip()
-                        b = str(tgt.get("b") or "").strip()
-                        matches = _link_matches(a, b)
-                        _refuse_capture_on_vm(f"{sctx}.pcap_stop", ("a", a), ("b", b))
+                        _refuse_capture_on_link(f"{sctx}.pcap_stop", str(tgt["a"]).strip(), str(tgt["b"]).strip())
 
-                        if a_if is None and b_if is None:
-                            if len(matches) == 0:
-                                die(f"{sctx}.pcap_stop.target: no declared link found between {a} and {b}")
-                            if len(matches) > 1:
-                                die(
-                                    f"{sctx}.pcap_stop.target: ambiguous links between {a} and {b} "
-                                    f"({len(matches)} found); provide a_if/b_if"
-                                )
-                        else:
-                            a_if_s = str(a_if).strip()
-                            b_if_s = str(b_if).strip()
-                            if (a_if_s, b_if_s) not in matches:
-                                known = ", ".join([f"{a}:{x}<->{b}:{y}" for (x, y) in matches]) or "(none)"
-                                die(
-                                    f"{sctx}.pcap_stop.target: provided {a}:{a_if_s}<->{b}:{b_if_s} "
-                                    f"does not match any declared link between {a} and {b}. "
-                                    f"Known links: {known}"
-                                )
+                capture_at = None
 
             # ---- run ----
             if "run" in step:
@@ -1615,7 +1592,16 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
 
                     if not isinstance(prefix, str) or not prefix.strip():
                         die(f"{sctx}.fault.{action}.prefix: must be a non-empty string")
-                    _normalize_prefix(prefix.strip())
+                    # REQ-PMR-4 (B03; U-18, U-19): the one prefix rule, and a value that names no network is refused.
+                    refuse_noncanonical_prefix(
+                        prefix, f"{sctx}.fault.{action}.prefix", ipv4_only=f"the fault {action} is IPv4 only"
+                    )
+                    if _normalize_prefix(prefix.strip()) is None:
+                        die(
+                            f"{sctx}.fault.{action}.prefix: '{prefix}' is not a prefix. Why: the fault drops one network, "
+                            "and this names none. Valid: an IPv4 prefix with its mask, for example '192.0.2.0/24'.",
+                            code=2,
+                        )
 
                 else:
                     # interface_down / interface_up
@@ -1932,6 +1918,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -1974,6 +1963,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -1992,6 +1984,9 @@ def validate_scenarios(topo: dict[str, Any]) -> None:
                     pfx = wf.get("prefix")
                     if not isinstance(pfx, str) or not pfx.strip():
                         die(f"{sctx}.wait_for.prefix: must be a non-empty string CIDR")
+                    refuse_noncanonical_prefix(
+                        pfx, f"{sctx}.wait_for.prefix", ipv4_only=f"a wait_for of type '{t}' is IPv4 only"
+                    )
                     norm = _normalize_prefix(pfx.strip())
                     if not norm:
                         die(f"{sctx}.wait_for.prefix: invalid CIDR {pfx!r}")
@@ -2892,17 +2887,22 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         want_set = set(want_list)
 
         missing = sorted(want_set - available_set)
+        # An id that the topology does not have is an input error, 2, on every command (PMR-S1-R2; for the last refusal of
+        # this function, PMR-S6-R1).
         if missing:
             if not available_ids:
                 die(
-                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})"
+                    f"no scenarios are defined in this topology (requested: {', '.join(missing)})",
+                    code=2,
                 )
             if len(missing) == 1:
                 die(
-                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}"
+                    f"scenario id '{missing[0]}' not found. Valid scenario ids: {', '.join(available_ids)}",
+                    code=2,
                 )
             die(
-                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}"
+                f"scenario ids not found: {', '.join(missing)}. Valid scenario ids: {', '.join(available_ids)}",
+                code=2,
             )
 
         scenarios = [s for s in scenarios_all if str(s.get("id", "")).strip() in want_set]
@@ -2950,7 +2950,7 @@ def validate_scenario_run_refs_or_die(topo: dict, scenario_ids: list[str] | None
         missing = [sid for sid in (str(x) for x in scenario_ids) if sid not in topo_ids]
         if missing:
             missing_sorted = ", ".join(sorted(missing))
-            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}")
+            die(f"ERROR: requested scenario id(s) not found in topology: {missing_sorted}", code=2)
 
 def _fmt_dur_s(dur_ms: object) -> str:
     try:

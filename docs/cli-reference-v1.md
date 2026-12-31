@@ -125,7 +125,7 @@ Behavior:
 **FRR-only.** `cassian vty` is a vtysh shortcut. If `<node>` resolves to any
 node type other than `frr`, the command exits `2` before running anything. On a
 container node it redirects you to `cassian exec <lab> <node> "<command>"`, which
-is NOS-agnostic and allow-listed. On a vm-runtime node it does not offer
+is NOS-agnostic. On a vm-runtime node it does not offer
 `cassian exec`, which reaches the node's launcher container, not the NOS; its
 `Next:` lines read:
 
@@ -195,7 +195,9 @@ Notes:
 **Purpose:** Run declared tests and scenarios. The single positional argument accepts **two forms** with distinct semantics, selected by whether the value is a topology file path:
 
 * **`cassian test <topology.yaml>` (gate mode)** — when the positional ends in `.yaml`/`.yml`, runs an **authoritative clean-state gate** (`up → test → down`) using the topology name (or filename stem). This is the authoritative gate path.
-* **`cassian test <lab>` (lab-test mode)** — when the positional is a lab name, runs the declared tests and scenarios against an **existing** `labs/clab-<lab>/` artifact set (no deploy/teardown). This does not perform the clean-state gate cycle.
+* **`cassian test <lab>` (lab-test mode)** — when the positional is a lab name, runs the declared tests and scenarios against an **existing** `labs/clab-<lab>/` artifact set (no deploy/teardown). This does not perform the clean-state gate cycle.  
+  A kept lab gives no further verdict once a scenario has injected a fault, whether the fault is undone or not. Every later `cassian test <lab>` is refused with exit code `2`, and so is `cassian run <topology.yaml> --keep` on a lab that is up, until you rebuild the lab with `cassian up <topology.yaml> --reconfigure`.  
+  The file `labs/<lab>.lab-mark.json` says which deployment the lab is and whether a fault was injected. `cassian up` writes it after a deploy. A lab where it is missing, cannot be read or belongs to another deployment is refused in the same way; a lab that an older version brought up has none. Do not edit it. If it cannot be written, `cassian up` fails with exit code `1`, and a scenario's fault is not applied: the scenario fails. The whole reason is in `results.json`; the terminal may cut it, or name only the step.
 
 **Authority:** Gate mode (`<topology.yaml>`) is the authoritative clean-state gate (`up → test → down`); lab-test mode (`<lab>`) runs tests against pre-existing lab artifacts. The contract remains binding in both.
 
@@ -235,7 +237,9 @@ Scenario flags:
   Run only this scenario ID (`scenarios[*].id`).
 
 * `--all-scenarios`  
-  Run all scenarios after steady-state tests.
+  Run all scenarios in place of the declared tests.
+  No scenario may come after one that injects a fault, whether the fault is undone or not. Such a run is refused with exit code `2` before any lab is deployed, and the message names both scenarios and the fault. Run those scenarios one by one, each with `--scenario <id>`. The last scenario may inject a fault. Every fault counts except `link_up` and `interface_up`, which only bring something back up.
+  The rule is the same for `cassian run`, for a two-run and for `cassian replay --gate`.
 
 * `--scenario-verbose`  
   Print each scenario step as it runs (human-only; does not change artifacts).
@@ -321,6 +325,8 @@ With `--two-run` alone, a positional topology or lab name is ignored: both runs 
 
 With `--two-run-baseline-topology`, a refusal exits with code 2. Before any lab is deployed, `cassian test` refuses when `--two-run` or `--two-run-topology` is missing, when a positional argument is given, when either topology file cannot be read or is refused by the validator or the resolver, when `--candidate-config` is refused for the change topology, or when the two topologies are not the same logical network. After the two runs, a mismatch between them is refused too.
 
+In both modes, a topology file with a scenario that is wrong, or that `--all-scenarios` would run after a fault, is refused with exit code `2` before any lab is deployed.
+
 The bundle is written to `labs/clab-<name>/two_run/`, named after the `--two-run-topology` topology, in both modes: `baseline/` and `change/` hold each run's records, and `diff/` the evidence-only diff summary. What the change run's `results.json` records about the comparison is described in [Audit-Grade Evidence](audit-grade-evidence.md).
 
 A two-run given a baseline topology shows whether the declared tests and scenarios give the same results on the change network as on the baseline network; it says nothing about behaviour no test declares.
@@ -401,7 +407,7 @@ On a vm-runtime node `cassian exec` runs the command in the node's launcher cont
 
 Supported surfaces on a vm-runtime node: lifecycle (`up` / `status` / `down`), node readiness, **ping tests** (executed against the guest), **`exec` tests** that run a read-only command on the guest (on `sonic-vm`: `show …` or `vtysh -c "show …"`; refused: show followed by any leading part of "techsupport", from "t" to "techsupport", in any letter case, that is `t`, `te`, `tec`, `tech`, `techs`, `techsu`, `techsup`, `techsupp`, `techsuppo`, `techsuppor` and `techsupport`. The refusal applies to the `show` form, and a `vtysh -c` command is not refused by it), and each test kind and invariant type the node's NOS provider declares implemented. The set is **derived**, not maintained by hand: validation reads the provider's capability declarations, and its rejection message lists what the node type refuses. For `sonic-vm` the provider declares implemented the `bgp_neighbor` and `route_prefix` tests, `tcp` tests whose `src` is the node (the connection is attempted from the guest), and the invariant types `bgp_session_up`, `bgp_localpref_equals`, `bgp_med_equals`, `bgp_community`, `bgp_as_path`, `route_present`, `route_absent`, `route_advertised_to`, `route_not_advertised_to`, `evpn_bgp_session_up`, `evpn_vni_route_present`, `evpn_mac_route_present` and `evpn_mac_route_absent`. It refuses `tcp` tests whose `dst` is the node and the invariant types `evpn_mac_route_valid`, `interface_state` and `ospf_neighbor_up` (DC v2.1 §10); they are rejected at validation time with exit code `2`. An `ospf_neighbor_up` invariant whose `src` is a `sonic-vm` node is rejected at validation time with a deterministic unsupported error naming the invariant and the node (exit code `2`): OSPF on SONiC is not supported in this release; point `src` at an `frr` node, or remove the invariant. A `sonic-vm` node declared with an explicit `runtime: container` is rejected at validation time with exit code `2` (set `runtime: vm`, or omit it). Guest `copy_to_node` works (the bytes go to the guest on the remote shell's stdin and are checked against the guest's `sha256sum`); guest `copy_from_node` is not supported, because no product path needs to read a guest file back; `substrate_copy_from` works; `substrate_copy_to` is intentionally absent (demand-led).
 
-On a `sonic-vm` node whose configuration Cassian Gate generates (`sonic_mode: generated`, the default), `bgp.route_maps`, a neighbour's `ipv4_unicast.route_map_in`, `ospf`, `static_routes`, and every `networks` entry other than the node's own loopback (`<router_id>/32`) are rejected at validation time with exit code `2`: Cassian Gate renders none of them on SONiC. The own-loopback entry is accepted, because the guest advertises it by itself. On a preconfigured node (`sonic_mode: preconfigured`) validation accepts these keys, and Cassian Gate generates nothing from them: the `config_db.json` file you supply is the node's configuration. The fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at validation time with exit code `2`.
+On a `sonic-vm` node whose configuration Cassian Gate generates (`sonic_mode: generated`, the default), `bgp.route_maps`, a neighbour's `ipv4_unicast.route_map_in`, `ospf`, `static_routes`, and every `networks` entry other than the node's own loopback (`<router_id>/32`) are rejected at validation time with exit code `2`: Cassian Gate renders none of them on SONiC. The own-loopback entry is accepted, because the guest advertises it by itself. On a preconfigured node (`sonic_mode: preconfigured`) validation accepts these keys, and Cassian Gate generates nothing from them: the `config_db.json` file you supply is the node's configuration. The fault `prefix_blackhole` on a `sonic-vm` node, and a packet capture (`pcap_start`, or a `pcap_stop` that names a target) whose target is a `sonic-vm` node, by name or as either end of a link, are rejected at validation time with exit code `2`. A capture is taken on a `host` node only: the rule is in the [cheatsheet](cheatsheet.md), under "`pcap_start` and `pcap_stop`".
 
 On a `sonic-vm` node that is a leaf of `fabric.evpn`, `bgp.neighbors`, and an `asn` other than `fabric.evpn.asn`, are rejected at validation time with exit code `2`: the leaf's BGP is built from the fabric alone. `sonic_mode: preconfigured` is rejected there too.
 
