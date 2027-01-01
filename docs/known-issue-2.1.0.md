@@ -1,6 +1,6 @@
 # Known problem in 2.1.0: some PASS verdicts can be wrong
 
-*Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day. Row 1 was extended and row 9 added on 27 December 2026.*
+*Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day. Row 1 was extended and row 9 added on 27 December 2026. Rows 10 to 12 were added on 1 January 2027.*
 
 Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks one of your declared tests. We found this in our own testing.
 
@@ -19,8 +19,11 @@ Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks o
 | **7. `ping` or `tcp` has `expect: pass`, and the target answers only through the container management network.** The path you wanted to test can be down. | For `ping`, set `src_if` to the node's lab interface, for example `src_if: eth1`. A `tcp` test ignores `src_if` in 2.1.0, so don't take its PASS alone as proof of the path. |
 | **8. `expect` is misspelled in a `ping`, `tcp`, `bgp_neighbor` or `exec` test.** `cassian validate` accepts it, and the test runs as `expect: pass`. | Write exactly `pass` or `fail`. |
 | **9. `route_not_advertised_to`, or `route_advertised_to` with `expect: fail`, checks two routers that share more than one link, or whose BGP session runs between loopbacks.** The test looks at only one of the peer's link addresses. It misses a route that is advertised over another session, and it passes when there is no BGP session at that address at all. This can happen with the configuration that Cassian Gate generates. | On the peer, add `route_absent` for the same prefix. It fails when the route arrives by any path, also from another router. It doesn't see a route that the peer itself refuses. |
+| **10. `ping` or `tcp` has `expect: fail`, and runs between two `host` nodes that one link joins directly.** Cassian Gate gives neither host its address, so nothing gets through and the test passes. | Put an `frr` node between the two hosts. |
+| **11. `route_not_advertised_to`, or `route_advertised_to` with `expect: fail`, names a peer whose BGP session is configured under an interface name (BGP unnumbered, for example `neighbor eth1 interface remote-as external`).** `cassian up` removes the IPv6 link-local address that such a session needs, so the session usually stays down in the lab, and no route is advertised. When the session does come up, the test can miss a route that is advertised in it. | In the lab, configure the session with the peer's IPv4 address, for example `neighbor 192.0.2.1 remote-as 65002`. Next to the test, add `route_advertised_to` for a prefix that must be advertised. It fails when the session is down. |
+| **12. One of the two tests in row 11 checks the default route `0.0.0.0/0`, and the router sends it with `default-originate`.** FRR doesn't list that route with the other advertised routes, so the test misses it. | On the peer, add an `exec` test with the command `vtysh -c "show ip bgp 0.0.0.0/0"` and the assertion `contains: "Network not in table"`. It fails when the peer has a default route from BGP, also from another router. Don't use `route_absent` for this: in a lab, the router already has a default route through the management network, so that test fails either way. |
 
-Rows 2, 4, 5, 6, 7 and 9 also apply to `wait_for` steps in scenarios.
+Rows 2, 4, 5, 6, 7 and 9 to 12 also apply to `wait_for` steps in scenarios.
 
 ## One run doesn't cover both tests and scenarios
 
@@ -32,4 +35,4 @@ The fixes will be in the next release. It has no date yet, and there will be no 
 
 ## How we know
 
-We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. For row 9 we also ran it against two real FRR routers. These are the cases we know of. There may be others.
+We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. For row 9 we also ran it against two real FRR routers, and for rows 10 to 12 in labs with real FRR routers and hosts. These are the cases we know of. There may be others.
