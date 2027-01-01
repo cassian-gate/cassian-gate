@@ -1561,7 +1561,7 @@
 
 
 <h1 id="known-problem-in-210-some-pass-verdicts-can-be-wrong">Known problem in 2.1.0: some PASS verdicts can be wrong</h1>
-<p><em>Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day. Row 1 was extended and row 9 added on 27 December 2026.</em></p>
+<p><em>Applies to Cassian Gate 2.1.0. Published 26 December 2026. Rows 2 and 5 were completed later that day. Row 1 was extended and row 9 added on 27 December 2026. Rows 10 to 12 were added on 1 January 2027.</em></p>
 <p>Cassian Gate 2.1.0 can report PASS, with exit code 0, on a network that breaks one of your declared tests. We found this in our own testing.</p>
 <p><strong>Who is affected.</strong> Anyone who runs 2.1.0 with a test that matches a row in the table below. Most rows are about tests that check that something is <em>not</em> there: <code>expect: fail</code>, <code>route_absent</code> and <code>route_not_advertised_to</code>. Version 2.0.2 gives the same wrong PASS in most of these cases, so going back to it doesn't help.</p>
 <p><strong>What to do.</strong> Compare your topologies with the table and change the tests that match. If you relied on a PASS from one of those tests, run it again after the change.</p>
@@ -1609,15 +1609,27 @@
 <td><strong>9. <code>route_not_advertised_to</code>, or <code>route_advertised_to</code> with <code>expect: fail</code>, checks two routers that share more than one link, or whose BGP session runs between loopbacks.</strong> The test looks at only one of the peer's link addresses. It misses a route that is advertised over another session, and it passes when there is no BGP session at that address at all. This can happen with the configuration that Cassian Gate generates.</td>
 <td>On the peer, add <code>route_absent</code> for the same prefix. It fails when the route arrives by any path, also from another router. It doesn't see a route that the peer itself refuses.</td>
 </tr>
+<tr>
+<td><strong>10. <code>ping</code> or <code>tcp</code> has <code>expect: fail</code>, and runs between two <code>host</code> nodes that one link joins directly.</strong> Cassian Gate gives neither host its address, so nothing gets through and the test passes.</td>
+<td>Put an <code>frr</code> node between the two hosts.</td>
+</tr>
+<tr>
+<td><strong>11. <code>route_not_advertised_to</code>, or <code>route_advertised_to</code> with <code>expect: fail</code>, names a peer whose BGP session is configured under an interface name (BGP unnumbered, for example <code>neighbor eth1 interface remote-as external</code>).</strong> <code>cassian up</code> removes the IPv6 link-local address that such a session needs, so the session usually stays down in the lab, and no route is advertised. When the session does come up, the test can miss a route that is advertised in it.</td>
+<td>In the lab, configure the session with the peer's IPv4 address, for example <code>neighbor 192.0.2.1 remote-as 65002</code>. Next to the test, add <code>route_advertised_to</code> for a prefix that must be advertised. It fails when the session is down.</td>
+</tr>
+<tr>
+<td><strong>12. One of the two tests in row 11 checks the default route <code>0.0.0.0/0</code>, and the router sends it with <code>default-originate</code>.</strong> FRR doesn't list that route with the other advertised routes, so the test misses it.</td>
+<td>On the peer, add an <code>exec</code> test with the command <code>vtysh -c "show ip bgp 0.0.0.0/0"</code> and the assertion <code>contains: "Network not in table"</code>. It fails when the peer has a default route from BGP, also from another router. Don't use <code>route_absent</code> for this: in a lab, the router already has a default route through the management network, so that test fails either way.</td>
+</tr>
 </tbody>
 </table>
-<p>Rows 2, 4, 5, 6, 7 and 9 also apply to <code>wait_for</code> steps in scenarios.</p>
+<p>Rows 2, 4, 5, 6, 7 and 9 to 12 also apply to <code>wait_for</code> steps in scenarios.</p>
 <h2 id="one-run-doesnt-cover-both-tests-and-scenarios">One run doesn't cover both tests and scenarios</h2>
 <p><code>cassian test &lt;topology.yaml&gt;</code> runs the declared tests and no scenarios. With <code>--scenario</code> or <code>--all-scenarios</code> it runs scenarios and skips the declared tests. The <a href="../cli-reference-v1/">CLI reference</a> says that <code>--all-scenarios</code> runs after the steady-state tests; that is wrong. If your topology has both, run both.</p>
 <h2 id="when-it-will-be-fixed">When it will be fixed</h2>
 <p>The fixes will be in the next release. It has no date yet, and there will be no 2.1.1: the fixes depend on changes made to the engine since 2.1.0. We will update this page when the release is out.</p>
 <h2 id="how-we-know">How we know</h2>
-<p>We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. For row 9 we also ran it against two real FRR routers. These are the cases we know of. There may be others.</p>
+<p>We ran 2.1.0 against simulated router answers and checked its verdict in each case, next to similar cases where the verdict is right. For row 9 we also ran it against two real FRR routers, and for rows 10 to 12 in labs with real FRR routers and hosts. These are the cases we know of. There may be others.</p>
 
 
 
